@@ -177,7 +177,7 @@ priv fn parse_directives(mut p: Parser, simple: bool) fails { Bail } {
 
 priv fn parse_arrow(mut p: Parser, start: u32, parameters: u32, asynchronous: bool, no_in: bool) -> u32 fails { Bail } {
   advance(mut p)?
-  let frame = enter_function(mut p, Context { function: true, generator: false, asynchronous, ..p.context })
+  let frame = enter_function(mut p, Context { function: true, generator: false, asynchronous, static_block: false, ..p.context })
   let expression = !at(p, .LeftBrace)
   let c = if expression {
     let names = parameter_names(p, parameters)

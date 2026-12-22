@@ -243,6 +243,13 @@ priv fn parse_identifier_statement(mut p: Parser, position: Position) -> u32 fai
       return parse_declaration_statement(mut p, .Let)?
     }
   }
+  if p.context.field_initializer && at_name(p, ATOM_ARGUMENTS) {
+    let next = peek(mut p)?
+    if next.kind == .Colon {
+      let label = parse_label_name(mut p)?
+      return parse_labeled(mut p, start, label, position)?
+    }
+  }
   if at_name(p, ATOM_ASYNC) {
     let next = peek(mut p)?
     if next.kind == .Function && next.flags & TOKEN_NEWLINE == 0 {
@@ -260,6 +267,14 @@ priv fn parse_identifier_statement(mut p: Parser, position: Position) -> u32 fai
     return parse_declaration_statement(mut p, using_)?
   }
   parse_expression_statement(mut p, position)?
+}
+
+priv fn parse_label_name(mut p: Parser) -> u32 fails { Bail } {
+  let context = p.context
+  p.context.field_initializer = false
+  let id = parse_identifier(mut p)?
+  p.context = context
+  id
 }
 
 priv fn using_declaration(mut p: Parser, loop_: bool) -> Op fails { Bail } {
@@ -367,7 +382,7 @@ priv fn parse_jump(mut p: Parser) -> u32 fails { Bail } {
   let token = p.token
   let is_break = token.kind == .Break
   advance(mut p)?
-  let a = if at(p, .Semicolon) || can_insert_semicolon(p) { NONE } else { parse_identifier(mut p)? }
+  let a = if at(p, .Semicolon) || can_insert_semicolon(p) { NONE } else { parse_label_name(mut p)? }
   let atom = if a == NONE { ATOM_EMPTY } else { node_at(p, a).a }
   let found = false
   for i in p.label_base..p.labels.len() {
@@ -545,14 +560,17 @@ priv fn parse_for(mut p: Parser) -> u32 fails { Bail } {
   } else {
     let saved = p.cover
     p.cover = Cover {}
-    let left = parse_expression_cover(mut p, true)?
+    let next = if awaited && at_name(p, ATOM_ASYNC) { peek(mut p)? } else { p.token }
+    let left = if awaited && next.kind == .Identifier && next.atom == ATOM_OF { parse_identifier(mut p)? } else { parse_expression_cover(mut p, true)? }
     if at(p, .In) || at_name(p, ATOM_OF) {
       let node = node_at(p, left)
       let bare = head.kind == .Identifier && head.flags & TOKEN_ESCAPED == 0
       if at_name(p, ATOM_OF) && bare && (head.atom == ATOM_LET || !awaited && head.atom == ATOM_ASYNC && node.kind == .Identifier && !node.has(FLAG_PARENTHESIZED)) {
         report(mut p, head.start, head.end, "`for` head cannot start with this name")
       }
-      if node.kind == .Assign { report_node(mut p, left, "invalid assignment target") } else { to_pattern(mut p, left, false) }
+      if is_call_target(p, left) {
+        settle(mut p)
+      } else if node.kind == .Assign { report_node(mut p, left, "invalid assignment target") } else { to_pattern(mut p, left, false) }
       p.cover = saved
       parse_for_each(mut p, start, left, awaited)?
     } else {

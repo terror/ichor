@@ -82,12 +82,13 @@ priv fn parse_assign_cover(mut p: Parser, no_in: bool) -> u32 fails { Bail } {
     p.depth -= 1
     return left
   }
-  if plain {
+  if plain && !is_call_target(p, left) {
     to_pattern(mut p, left, false)
     p.cover = Cover {}
   } else {
     settle(mut p)
-    check_simple_target(mut p, left)
+    let logical = op == .And || op == .Or || op == .Coalesce
+    if logical || !is_call_target(p, left) { check_simple_target(mut p, left) }
   }
   advance(mut p)?
   let right = parse_assign(mut p, no_in)?
@@ -210,7 +211,7 @@ priv fn parse_unary(mut p: Parser) -> u32 fails { Bail } {
     advance(mut p)?
     let a = parse_unary(mut p)?
     settle(mut p)
-    check_simple_target(mut p, a)
+    if !is_call_target(p, a) { check_simple_target(mut p, a) }
     p.depth -= 1
     let span = since(p, start)
     return push_node(mut p, Node { kind: .Update, op, flags: FLAG_PREFIX, span, a })
@@ -219,7 +220,7 @@ priv fn parse_unary(mut p: Parser) -> u32 fails { Bail } {
   let a = parse_subscripts(mut p, start, base, false)?
   if (at(p, .PlusPlus) || at(p, .MinusMinus)) && !newline_before(p) && !is_open_arrow(p, a) {
     settle(mut p)
-    check_simple_target(mut p, a)
+    if !is_call_target(p, a) { check_simple_target(mut p, a) }
     let op = if at(p, .PlusPlus) { Op.Increment } else { Op.Decrement }
     advance(mut p)?
     let span = since(p, start)
@@ -391,6 +392,12 @@ priv fn merge_positions(mut p: Parser, saved: Positions) {
   if saved.await_name_at != NO_POSITION { p.await_name_at = saved.await_name_at }
 }
 
+priv fn leave_arrow_head(mut p: Parser, saved: Positions) {
+  let await_name_at = p.await_name_at
+  put_positions(mut p, saved)
+  if p.await_name_at == NO_POSITION { p.await_name_at = await_name_at }
+}
+
 priv fn check_parameter_expressions(mut p: Parser) {
   let yield_at = p.yield_at
   let await_at = p.await_at
@@ -429,7 +436,7 @@ priv fn parse_async_call(mut p: Parser, start: u32, callee: u32) -> u32 fails { 
     p.cover = Cover {}
     patterns_from(mut p, mark)
     let parameters = take_list(mut p, mark)
-    put_positions(mut p, saved)
+    leave_arrow_head(mut p, saved)
     return parse_arrow(mut p, start, parameters, true, false)?
   }
   settle(mut p)
@@ -566,7 +573,7 @@ priv fn check_identifier(mut p: Parser, atom: u32, span: Span) {
       let name = std.text.from_utf8_lossy(p.atoms.text(atom))
       report(mut p, span.start, span.end, "`$name` is reserved in strict mode")
     }
-  } else if atom == ATOM_ARGUMENTS && (p.context.field_initializer || p.context.static_block) {
+  } else if atom == ATOM_ARGUMENTS && (p.context.field_initializer) {
     report(mut p, span.start, span.end, "`arguments` is not allowed in a class initializer")
   }
 }
@@ -612,7 +619,7 @@ priv fn parse_paren(mut p: Parser) -> u32 fails { Bail } {
     p.cover = cover
     patterns_from(mut p, mark)
     let parameters = take_list(mut p, mark)
-    put_positions(mut p, positions)
+    leave_arrow_head(mut p, positions)
     return parse_arrow(mut p, start, parameters, false, false)?
   }
   if count == 0 || trailing || rest {

@@ -204,6 +204,8 @@ priv fn parse_pattern_property(mut p: Parser) -> u32 fails { Bail } {
   push_node(mut p, Node { kind: .Property, op: .Init, flags, span, a, b })
 }
 
+priv fn is_call_target(p: Parser, id: u32) -> bool { node_at(p, id).kind == .Call && !p.context.strict }
+
 priv fn check_simple_target(mut p: Parser, id: u32) {
   match node_at(p, id).kind {
     .Identifier => check_binding_name(mut p, id)

@@ -75,7 +75,6 @@ priv fn parse_class(mut p: Parser, start: u32, kind: NodeKind, optional: bool) -
     }
     NONE
   }
-  p.private_scopes.push(PrivateScope { declared: Map.new(), used: [] })
   let b = if eat(mut p, .Extends)? {
     let base = p.token.start
     p.arrow_at = NO_POSITION
@@ -89,6 +88,7 @@ priv fn parse_class(mut p: Parser, start: u32, kind: NodeKind, optional: bool) -
   } else {
     NONE
   }
+  p.private_scopes.push(PrivateScope { declared: Map.new(), used: [] })
   let c = parse_class_body(mut p, b != NONE)?
   resolve_private_names(mut p)
   p.context.strict = strict
@@ -177,7 +177,7 @@ priv fn initializer_context(p: Parser) -> Context { Context { strict: true, modu
 
 priv fn parse_static_block(mut p: Parser, start: u32) -> u32 fails { Bail } {
   advance(mut p)?
-  let context = Context { new_target: true, super_property: true, static_block: true, ..initializer_context(p) }
+  let context = Context { new_target: true, super_property: true, static_block: true, field_initializer: true, ..initializer_context(p) }
   let frame = enter_function(mut p, context)
   let mark = p.pending.len()
   parse_statement_list(mut p)?
