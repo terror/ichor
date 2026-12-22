@@ -2,5 +2,72 @@ set dotenv-load
 
 export EDITOR := 'nvim'
 
+test262-commit := '3bdf15a6e251c469fea90cc613486b84272785a7'
+
 default:
   just --list
+
+all: lint test
+
+[group: 'dev']
+build:
+  blood build ichor.shell.main -o vendor/ichor
+
+[group: 'check']
+ci: lint test generate-check conformance estree
+
+[group: 'test']
+conformance: fetch-test262
+  blood build ichor.test262.main -o vendor/ichor-test262
+  ./vendor/ichor-test262 vendor/test262/test
+
+[group: 'test']
+estree: build fetch-packages
+  node --stack-size=8000 tools/estree.mjs vendor/ichor \
+    vendor/packages/node_modules/acorn/dist/acorn.mjs \
+    vendor/packages/node_modules/@babel/standalone/babel.js \
+    vendor/packages/node_modules/d3/dist/d3.js \
+    vendor/packages/node_modules/jquery/dist/jquery.js \
+    vendor/packages/node_modules/lodash/lodash.js \
+    vendor/packages/node_modules/moment/moment.js \
+    vendor/packages/node_modules/react-dom/cjs/react-dom-client.development.js \
+    vendor/packages/node_modules/three/build/three.module.js \
+    vendor/packages/node_modules/vue/dist/vue.global.js
+
+[group: 'dev']
+fetch-packages:
+  mkdir -p vendor/packages
+  npm install --prefix vendor/packages --no-audit --no-fund --ignore-scripts --legacy-peer-deps \
+    acorn@8.19.2 \
+    react-dom@19.3.1 \
+    lodash@4.18.1 \
+    three@0.188.0 \
+    vue@3.5.48 \
+    jquery@4.1.0 \
+    d3@7.9.2 \
+    moment@2.31.0 \
+    @babel/standalone@8.1.9
+
+[group: 'dev']
+fetch-test262:
+  mkdir -p vendor/test262
+  git -C vendor/test262 init --quiet
+  git -C vendor/test262 fetch --quiet --depth 1 https://github.com/tc39/test262.git {{ test262-commit }}
+  git -C vendor/test262 checkout --quiet {{ test262-commit }}
+
+[group: 'dev']
+generate: fetch-test262
+  node tools/properties.mjs vendor/test262 syntax/src/regex_properties.blood
+  node tools/unicode.mjs syntax/src/unicode_tables.blood
+
+[group: 'check']
+generate-check: generate
+  git diff --exit-code -- syntax/src
+
+[group: 'check']
+lint:
+  blood lint
+
+[group: 'test']
+test:
+  blood test
