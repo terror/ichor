@@ -1,0 +1,133 @@
+namespace ichor.test262
+
+priv const MAX_SLICES: u64 = 2000
+priv const COMPLETE: str = "Test262:AsyncTestComplete"
+
+priv const MISSING: [str; 32] = [
+  "Atomics",
+  "Atomics.pause",
+  "Atomics.waitAsync",
+  "SharedArrayBuffer",
+  "Temporal",
+  "Intl.DateTimeFormat-datetimestyle",
+  "Intl.DateTimeFormat-dayPeriod",
+  "Intl.DateTimeFormat-extend-timezonename",
+  "Intl.DateTimeFormat-formatRange",
+  "Intl.DateTimeFormat-fractionalSecondDigits",
+  "Intl.DisplayNames",
+  "Intl.DisplayNames-v2",
+  "Intl.DurationFormat",
+  "Intl.Locale",
+  "Intl.ListFormat",
+  "Intl.RelativeTimeFormat",
+  "Intl.Segmenter",
+  "Intl-enumeration",
+  "canonical-tz",
+  "cross-realm",
+  "CanBlockIsFalse",
+  "CanBlockIsTrue",
+  "upsert",
+  "uint8array-base64",
+  "import-attributes",
+  "json-modules",
+  "json-parse-with-source",
+  "explicit-resource-management",
+  "ShadowRealm",
+  "IsHTMLDDA",
+  "caller",
+  "host-gc-required",
+]
+
+pub fn Metadata.is_later(metadata: Metadata) -> bool {
+  if metadata.is_proposal() { return true }
+  for feature in metadata.features {
+    for name in MISSING {
+      if feature == name { return true }
+    }
+  }
+  metadata.has("CanBlockIsFalse") || metadata.has("CanBlockIsTrue")
+}
+
+priv struct Outcome {
+  error: Option<str>
+  message: str
+  complete: bool
+  finished: bool
+}
+
+priv fn run_script(mut vm: ichor.Vm, source: str, module: bool) -> Outcome {
+  vm.uncaught = .None
+  let bytes = std.bytes.of_str(source)
+  if vm.start(bytes, module) is .Some(failure) { return Outcome { error: .Some("SyntaxError"), message: failure.message, complete: false, finished: true } }
+  let finished = false
+  for _ in 0..MAX_SLICES {
+    match vm.advance(20000) {
+      .Running => {}
+      .Waiting { delay } => { vm.now += delay }
+      .Finished => {
+        finished = true
+        break
+      }
+    }
+  }
+  let message = ""
+  let complete = false
+  for line in vm.take_output() {
+    let text = ""
+    for part in line.parts { text.push(part.text) }
+    if text == COMPLETE { complete = true } else if message.is_empty() { message = text.replace("\n", " ") }
+  }
+  let error = std.mem.replace(mut vm.uncaught, Option<str>.None)
+  Outcome { error, message, complete, finished }
+}
+
+priv fn run_variant(source: str, metadata: Metadata, harness: Map<str, str>, label: str) -> Verdict {
+  let vm = ichor.Vm.new()
+  if !metadata.has("raw") {
+    let includes: Vec<str> = ["assert.js", "sta.js"]
+    if metadata.has("async") { includes.push("doneprintHandle.js") }
+    for include in metadata.includes { includes.push(include.clone()) }
+    let prefix = run_script(mut vm, "var print = console.log.bind(console), $262 = { global: globalThis }", false)
+    if prefix.error is .Some(_) { return .Fail("$label: ${prefix.message}") }
+    for include in includes {
+      let text = harness.get(include) ?? ""
+      let outcome = run_script(mut vm, text, false)
+      if outcome.error is .Some(_) { return .Fail("$label: $include: ${outcome.message}") }
+    }
+  }
+  let outcome = run_script(mut vm, source, metadata.has("module"))
+  let message = outcome.message
+  if !outcome.finished { return .Fail("$label: ran for too long") }
+  if metadata.phase != .None {
+    let expected = metadata.error
+    if outcome.error is .Some(error) {
+      return if error == expected { .Pass } else { .Fail("$label: expected $expected: $message") }
+    }
+    return .Fail("$label: expected $expected")
+  }
+  if outcome.error is .Some(_) { return .Fail("$label: $message") }
+  if metadata.has("async") && !outcome.complete { return .Fail("$label: did not complete: $message") }
+  .Pass
+}
+
+pub fn check_execution(source: str, harness: Map<str, str>) -> Verdict {
+  let metadata = parse_metadata(source)
+  if metadata.is_later() { return .Skip }
+  if metadata.has("module") { return run_variant(source, metadata, harness, "module") }
+  if !metadata.has("onlyStrict") {
+    let verdict = run_variant(source, metadata, harness, "sloppy")
+    if !(verdict is .Pass) { return verdict }
+  }
+  if metadata.has("noStrict") || metadata.has("raw") { return .Pass }
+  run_variant("\"use strict\";\n$source", metadata, harness, "strict")
+}
+
+test "execution verdicts" {
+  let harness = Map<str, str>.new()
+  assert check_execution("foo", harness) is .Fail(_)
+  assert check_execution("var foo", harness) is .Pass
+  assert check_execution("/*---\nnegative:\n  phase: runtime\n  type: ReferenceError\n---*/ foo", harness) is .Pass
+  assert check_execution("/*---\nflags: [async]\n---*/ print('Test262:AsyncTestComplete')", harness) is .Pass
+  assert check_execution("/*---\nflags: [async]\n---*/", harness) is .Fail(_)
+  assert check_execution("/*---\nfeatures: [Temporal]\n---*/ foo", harness) is .Skip
+}

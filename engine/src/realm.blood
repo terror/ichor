@@ -257,6 +257,7 @@ pub fn Vm.new() -> Vm {
     main: false,
     completion: UNDEFINED,
     failure: .None,
+    uncaught: .None,
   }
   build_realm(mut vm)
   vm.heap.allocated = 0

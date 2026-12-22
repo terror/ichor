@@ -71,6 +71,7 @@ priv fn report(mut vm: Vm) {
   let Shown { parts, .. } = move head
   vm.output.push(Line { level: .Error, parts, position, depth: 0 })
   vm.groups = 0
+  vm.uncaught = .Some(constructor_name(mut vm, error))
 }
 
 priv fn thrown_position(mut vm: Vm, error: Value) -> i64 {

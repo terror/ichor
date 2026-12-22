@@ -197,6 +197,7 @@ pub struct Vm {
   priv main: bool
   priv completion: Value
   priv failure: Option<Failure>
+  pub uncaught: Option<str>
 }
 
 @derive(Copy)

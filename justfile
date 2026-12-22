@@ -19,7 +19,7 @@ ci: lint test generate-check conformance estree
 [group: 'test']
 conformance: fetch-test262
   blood build ichor.test262.main -o vendor/ichor-test262
-  ./vendor/ichor-test262 vendor/test262/test
+  ./vendor/ichor-test262 parse vendor/test262/test
 
 [group: 'test']
 estree: build fetch-packages

@@ -23,15 +23,30 @@ priv fn report(paths: Vec<str>, verdicts: Vec<Verdict>) -> u8 needs { std.sys.St
   if failed == 0 { 0 } else { 1 }
 }
 
+priv fn load_harness(root: str) -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+  let harness = Map<str, str>.new()
+  for path in collect(root)? {
+    let name = path[root.len() + 1..].clone()
+    harness.insert(name, read(path))
+  }
+  harness
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
   let arguments = std.os.args()
-  if arguments.len() != 1 {
-    std.sys.Stdio.eprintln("usage: ichor-test262 PATH")
+  if arguments.len() < 2 || arguments[0] != "parse" && arguments[0] != "run" {
+    std.sys.Stdio.eprintln("usage: ichor-test262 parse PATH...\n       ichor-test262 run ROOT PATH...")
     return 2
   }
-  let paths = collect(arguments[0])?
+  let run = arguments[0] == "run"
+  let paths: Vec<str> = []
+  let first: u64 = if run { 2 } else { 1 }
+  for i in first..arguments.len() {
+    for path in collect(arguments[i])? { paths.push(path.clone()) }
+  }
+  let harness = if run { load_harness(std.path.join(arguments[1], "harness"))? } else { Map<str, str>.new() }
   let verdicts = provide { std.tasks.PoolTasks } {
-    std.tasks.par_map_dynamic(paths, 16) { path => check_syntax(read(path)) }
+    std.tasks.par_map_dynamic(paths, 16) { path => if run { check_execution(read(path), harness) } else { check_syntax(read(path)) } }
   }
   report(paths, verdicts)?
 }
