@@ -1,0 +1,10 @@
+namespace ichor.wasm
+
+@export("ichor_inspect")
+pub fn ichor_inspect(source: [u8], module: u32, mut out: [u8]) -> u32 {
+  let result = inspect(source, if module == 0 { .Script } else { .Module })
+  if result.len() <= out.len() {
+    for i in 0..result.len() { out[i] = result[i] }
+  }
+  result.len().to_u32()
+}

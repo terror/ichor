@@ -50,7 +50,7 @@ pub fn Tree.estree(tree: Tree, options: EstreeOptions) -> Vec<u8> {
   w.out
 }
 
-priv fn utf16_offsets(source: [u8]) -> Vec<u32> {
+pub fn utf16_offsets(source: [u8]) -> Vec<u32> {
   let offsets = Vec.with_capacity<u32>(source.len() + 1)
   let units: u32 = 0
   for i in 0..source.len() {
@@ -78,7 +78,7 @@ priv fn write_unit(mut out: Vec<u8>, unit: u32) {
   out.push(hex_digit(unit & 15))
 }
 
-priv fn write_string(mut out: Vec<u8>, text: [u8]) {
+pub fn write_string(mut out: Vec<u8>, text: [u8]) {
   out.push('"')
   let i: u64 = 0
   while i < text.len() {

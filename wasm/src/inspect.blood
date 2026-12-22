@@ -1,0 +1,76 @@
+namespace ichor.wasm
+
+pub fn inspect(source: [u8], kind: ichor.syntax.SourceKind) -> Vec<u8> {
+  let output = ichor.syntax.parse_bytes(source, ichor.syntax.Options { kind })
+  let offsets = ichor.syntax.utf16_offsets(source)
+  let out: Vec<u8> = []
+  out.push_bytes("{\"errors\":")
+  write_errors(mut out, output.errors, offsets)
+  out.push_bytes(",\"tree\":")
+  out.push_bytes(output.tree.estree(ichor.syntax.EstreeOptions { utf16: true }))
+  out.push_bytes(",\"scopes\":")
+  write_scopes(mut out, output.tree, offsets)
+  out.push('}')
+  out
+}
+
+priv fn write_span(mut out: Vec<u8>, span: ichor.syntax.Span, offsets: Vec<u32>) {
+  let start = offsets[span.start.to_u64()]
+  let end = offsets[span.end.to_u64()]
+  out.push_bytes("\"start\":$start,\"end\":$end")
+}
+
+priv fn write_errors(mut out: Vec<u8>, errors: Vec<ichor.syntax.Error>, offsets: Vec<u32>) {
+  out.push('[')
+  for i in 0..errors.len() {
+    if i > 0 { out.push(',') }
+    out.push('{')
+    write_span(mut out, errors[i].span, offsets)
+    out.push_bytes(",\"message\":")
+    ichor.syntax.write_string(mut out, errors[i].message)
+    out.push('}')
+  }
+  out.push(']')
+}
+
+priv fn write_scopes(mut out: Vec<u8>, tree: ichor.syntax.Tree, offsets: Vec<u32>) {
+  let result = ichor.syntax.analyze(tree)
+  out.push('[')
+  for i in 1..result.scopes.len() {
+    let scope = result.scopes[i]
+    let kind = "${scope.kind}".replace("ScopeKind.", "")
+    if i > 1 { out.push(',') }
+    out.push_bytes("{\"kind\":\"$kind\",\"parent\":${scope.parent},")
+    write_span(mut out, scope_span(tree, result, i), offsets)
+    out.push_bytes(",\"variables\":[")
+    write_variables(mut out, tree, result, scope.first, offsets)
+    out.push_bytes("]}")
+  }
+  out.push(']')
+}
+
+priv fn scope_span(tree: ichor.syntax.Tree, result: ichor.syntax.Scopes, id: u64) -> ichor.syntax.Span {
+  let scope = result.scopes[id]
+  if scope.node != ichor.syntax.NONE || id + 1 >= result.scopes.len() { return tree.node(scope.node).span }
+  tree.node(result.scopes[id + 1].node).span
+}
+
+priv fn write_variables(mut out: Vec<u8>, tree: ichor.syntax.Tree, result: ichor.syntax.Scopes, first: u32, offsets: Vec<u32>) {
+  let id = first
+  while id != 0 {
+    let variable = result.variables[id.to_u64()]
+    let kind = "${variable.kind}".replace("VariableKind.", "")
+    if id != first { out.push(',') }
+    out.push_bytes("{\"name\":")
+    ichor.syntax.write_string(mut out, tree.text(variable.name))
+    out.push_bytes(",\"kind\":\"$kind\",\"captured\":${variable.captured},")
+    write_span(mut out, tree.node(variable.node).span, offsets)
+    out.push('}')
+    id = variable.next
+  }
+}
+
+test "inspection" {
+  assert std.text.from_utf8_lossy(inspect("é; let", .Script)) == ""
+  assert std.text.from_utf8_lossy(inspect("(function f() {})", .Script)) == ""
+}
