@@ -44,6 +44,7 @@ pub struct Object {
   pub inner: Value = UNDEFINED
 }
 
+@derive(Copy)
 pub struct Symbol {
   pub description: Value
   pub private: bool = false

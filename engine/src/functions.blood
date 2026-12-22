@@ -206,6 +206,7 @@ priv fn open_body(mut c: Compiler, parameters: u32, body: u32) {
   }
 }
 
+@derive(Copy)
 priv struct Element {
   id: u32
   key: u32

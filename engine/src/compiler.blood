@@ -205,12 +205,13 @@ priv fn leave_function(mut c: Compiler) -> u32 fails { CompileError } {
     code.constants = first.to_u32()
     code.keys = c.program.keys.len().to_u32()
     code.source = (c.program.sources.len() - 1).to_u32()
-    for i in 0..code.handlers.len() {
-      code.handlers[i].start += code.entry
-      code.handlers[i].end += code.entry
-      code.handlers[i].target += code.entry
+    let offset = code.entry
+    for handler in mut code.handlers {
+      handler.start += offset
+      handler.end += offset
+      handler.target += offset
     }
-    for i in 0..code.callees.len() { code.callees[i].pc += code.entry }
+    for callee in mut code.callees { callee.pc += offset }
     for source in instructions {
       let instruction = source
       if relocates(instruction.op) || instruction.op == .Constant {
