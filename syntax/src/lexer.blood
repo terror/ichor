@@ -287,7 +287,7 @@ priv fn scan_identifier_slow(mut p: Parser, start: u64) -> bool fails { Bail } {
         fatal_at(mut p, at, at + 1, "expected a unicode escape sequence")?
       }
       p.position += 2
-      let value = scan_unicode_escape(mut p)?
+      let value = scan_unicode_escape(mut p)
       if value is .None {
         fatal_at(mut p, at, p.position, "invalid unicode escape sequence")?
       }
@@ -309,7 +309,7 @@ priv fn scan_identifier_slow(mut p: Parser, start: u64) -> bool fails { Bail } {
 }
 
 @overflow(wrap)
-priv fn scan_unicode_escape(mut p: Parser) -> Option<u32> fails { Bail } {
+priv fn scan_unicode_escape(mut p: Parser) -> Option<u32> {
   if p.source[p.position] == '{' {
     let at = p.position + 1
     let value: u32 = 0
@@ -504,7 +504,7 @@ priv fn finish_number(mut p: Parser) fails { Bail } {
 @derive(Copy, Eq)
 priv enum Escape { Valid, Octal, Invalid }
 
-priv fn scan_escape(mut p: Parser) -> Escape fails { Bail } {
+priv fn scan_escape(mut p: Parser) -> Escape {
   let byte = p.source[p.position + 1]
   p.position += 2
   let simple: u8 = match byte {
@@ -536,7 +536,7 @@ priv fn scan_escape(mut p: Parser) -> Escape fails { Bail } {
       }
     }
     'u' => {
-      let value = scan_unicode_escape(mut p)?
+      let value = scan_unicode_escape(mut p)
       if value is .Some(value) {
         push_scalar(mut p.scratch, value)
         .Valid
@@ -601,7 +601,7 @@ priv fn scan_string(mut p: Parser, quote: u8) fails { Bail } {
     if byte == quote { break }
     if byte == '\\' {
       let at = p.position
-      match scan_escape(mut p)? {
+      match scan_escape(mut p) {
         .Valid => {}
         .Octal => p.token.flags |= TOKEN_OCTAL
         .Invalid => fatal_at(mut p, at, p.position, "invalid escape sequence")?
@@ -643,7 +643,7 @@ priv fn scan_template(mut p: Parser) fails { Bail } {
     }
     if byte == '$' && p.source[p.position + 1] == '{' { break }
     if byte == '\\' {
-      if scan_escape(mut p)? != .Valid { p.token.flags |= TOKEN_UNCOOKED }
+      if scan_escape(mut p) != .Valid { p.token.flags |= TOKEN_UNCOOKED }
     } else if byte == '\r' {
       p.scratch.push('\n')
       p.position += if p.source[p.position + 1] == '\n' { 2 } else { 1 }

@@ -173,7 +173,7 @@ priv fn parse_export_default(mut p: Parser, start: u32) -> u32 fails { Bail } {
     .Function => parse_function_declaration(mut p, inner, false, true, false)?
     .Class => parse_class(mut p, inner, .ClassDeclaration, true)?
     _ => {
-      let next = if at_name(p, ATOM_ASYNC) { peek(mut p)? } else { p.token }
+      let next = if at_name(p, ATOM_ASYNC) { peek(mut p) } else { p.token }
       if next.kind == .Function && next.flags & TOKEN_NEWLINE == 0 {
         advance(mut p)?
         parse_function_declaration(mut p, inner, true, true, false)?

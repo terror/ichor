@@ -118,7 +118,7 @@ priv fn parse_class_body(mut p: Parser, derived: bool) -> u32 fails { Bail } {
 
 priv fn parse_class_member(mut p: Parser, derived: bool) -> u32 fails { Bail } {
   let start = p.token.start
-  let static_ = at_name(p, ATOM_STATIC) && match peek(mut p)?.kind {
+  let static_ = at_name(p, ATOM_STATIC) && match peek(mut p).kind {
     .LeftParen | .Equal | .Semicolon | .RightBrace | .End => false
     _ => true
   }
@@ -180,7 +180,7 @@ priv fn parse_static_block(mut p: Parser, start: u32) -> u32 fails { Bail } {
   let context = Context { new_target: true, super_property: true, static_block: true, field_initializer: true, ..initializer_context(p) }
   let frame = enter_function(mut p, context)
   let mark = p.pending.len()
-  parse_statement_list(mut p)?
+  parse_statement_list(mut p)
   leave_function(mut p, frame)
   expect(mut p, .RightBrace)?
   let a = take_list(mut p, mark)

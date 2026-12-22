@@ -20,6 +20,7 @@ pub struct Output {
   pub errors: Vec<Error>
 }
 
+@derive(Copy)
 priv struct Bail {}
 
 priv const PADDING: u64 = 4
@@ -108,7 +109,6 @@ priv struct Parser {
   unresolved_exports: Vec<NameUse>
 }
 
-@derive(Copy)
 priv struct Checkpoint {
   position: u64
   token: Token
@@ -321,7 +321,7 @@ priv fn semicolon(mut p: Parser) fails { Bail } {
   fail Bail {}
 }
 
-priv fn peek(mut p: Parser) -> Token fails { Bail } {
+priv fn peek(mut p: Parser) -> Token {
   let position = p.position
   let token = p.token
   let errors = p.errors.len()

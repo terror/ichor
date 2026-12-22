@@ -148,7 +148,7 @@ priv fn parse_function_body(mut p: Parser, id: u32, parameters: u32, unique: boo
   parse_directives(mut p, simple)?
   check_parameters(mut p, names, duplicate, unique || !simple, was_strict)
   if p.context.strict && id != NONE { check_strict_name(mut p, id, was_strict) }
-  parse_statement_list(mut p)?
+  parse_statement_list(mut p)
   expect(mut p, .RightBrace)?
   let a = take_list(mut p, mark)
   let span = since(p, start)

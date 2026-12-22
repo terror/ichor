@@ -184,7 +184,7 @@ priv fn parse_object_pattern(mut p: Parser) -> u32 fails { Bail } {
 priv fn parse_pattern_property(mut p: Parser) -> u32 fails { Bail } {
   let start = p.token.start
   let shorthand = if at(p, .Identifier) {
-    let next = peek(mut p)?
+    let next = peek(mut p)
     next.kind != .Colon
   } else {
     false

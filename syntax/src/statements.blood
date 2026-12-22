@@ -11,7 +11,7 @@ priv fn parse_program(mut p: Parser) -> u32 {
   try { scan(mut p)? } catch { Bail {} => skip_character(mut p) }
   try { parse_directives(mut p, true)? } catch { Bail {} => synchronize(mut p) }
   while !at(p, .End) {
-    try { parse_statement_list(mut p)? } catch { Bail {} => synchronize(mut p) }
+    parse_statement_list(mut p)
     if at(p, .RightBrace) {
       unexpected(mut p)
       skip_token(mut p)
@@ -65,7 +65,6 @@ priv fn synchronize(mut p: Parser) {
   }
 }
 
-@derive(Copy)
 priv struct Anchor {
   pending: u64
   scopes: u64
@@ -104,7 +103,7 @@ priv fn rewind(mut p: Parser, saved: Anchor) {
   put_positions(mut p, saved.positions)
 }
 
-priv fn parse_statement_list(mut p: Parser) fails { Bail } {
+priv fn parse_statement_list(mut p: Parser) {
   while !at(p, .RightBrace) && !at(p, .End) {
     let start = p.token.start
     let saved = anchor(p)
@@ -211,7 +210,7 @@ priv fn parse_statement_at(mut p: Parser, position: Position) -> u32 fails { Bai
       push_node(mut p, Node { kind: .Debugger, span })
     }
     .Import => {
-      let next = peek(mut p)?
+      let next = peek(mut p)
       if next.kind == .LeftParen || next.kind == .Dot { return parse_expression_statement(mut p, position)? }
       check_module_item(mut p, position)
       parse_import(mut p)?
@@ -236,7 +235,7 @@ priv fn check_module_item(mut p: Parser, position: Position) {
 priv fn parse_identifier_statement(mut p: Parser, position: Position) -> u32 fails { Bail } {
   let start = p.token.start
   if at_name(p, ATOM_LET) {
-    let next = peek(mut p)?
+    let next = peek(mut p)
     let newline = next.flags & TOKEN_NEWLINE != 0
     if next.kind == .LeftBracket || (next.kind == .LeftBrace || next.kind == .Identifier || next.kind == .EscapedKeyword) && (position == .List || !newline) {
       require_list(mut p, position)
@@ -244,14 +243,14 @@ priv fn parse_identifier_statement(mut p: Parser, position: Position) -> u32 fai
     }
   }
   if p.context.field_initializer && at_name(p, ATOM_ARGUMENTS) {
-    let next = peek(mut p)?
+    let next = peek(mut p)
     if next.kind == .Colon {
       let label = parse_label_name(mut p)?
       return parse_labeled(mut p, start, label, position)?
     }
   }
   if at_name(p, ATOM_ASYNC) {
-    let next = peek(mut p)?
+    let next = peek(mut p)
     if next.kind == .Function && next.flags & TOKEN_NEWLINE == 0 {
       if position != .List { report_token(mut p, "async function cannot be declared here") }
       advance(mut p)?
@@ -280,13 +279,13 @@ priv fn parse_label_name(mut p: Parser) -> u32 fails { Bail } {
 priv fn using_declaration(mut p: Parser, loop_: bool) -> Op fails { Bail } {
   let asynchronous = p.context.asynchronous && at_name(p, ATOM_AWAIT)
   if !asynchronous && !at_name(p, ATOM_USING) { return .None }
-  let next = peek(mut p)?
+  let next = peek(mut p)
   if next.kind != .Identifier || next.flags & TOKEN_NEWLINE != 0 { return .None }
   if !asynchronous {
     if loop_ && next.atom == ATOM_OF {
       let saved = checkpoint(p)
       advance(mut p)?
-      let after = peek(mut p)?
+      let after = peek(mut p)
       restore(mut p, saved)
       return if after.kind == .Equal || after.kind == .Semicolon || after.kind == .Colon { .Using } else { .None }
     }
@@ -295,7 +294,7 @@ priv fn using_declaration(mut p: Parser, loop_: bool) -> Op fails { Bail } {
   if next.atom != ATOM_USING || next.flags & TOKEN_ESCAPED != 0 { return .None }
   let saved = checkpoint(p)
   advance(mut p)?
-  let after = peek(mut p)?
+  let after = peek(mut p)
   restore(mut p, saved)
   if after.kind == .Identifier && after.flags & TOKEN_NEWLINE == 0 { .AwaitUsing } else { .None }
 }
@@ -346,7 +345,7 @@ priv fn parse_block(mut p: Parser, scoped: bool) -> u32 fails { Bail } {
   expect(mut p, .LeftBrace)?
   if scoped { enter_scope(mut p, false) }
   let mark = p.pending.len()
-  parse_statement_list(mut p)?
+  parse_statement_list(mut p)
   if scoped { exit_scope(mut p) }
   expect(mut p, .RightBrace)?
   let a = take_list(mut p, mark)
@@ -525,7 +524,7 @@ priv fn for_declaration(mut p: Parser) -> Op fails { Bail } {
   if at(p, .Var) { return .Var }
   if at(p, .Const) { return .Const }
   if at_name(p, ATOM_LET) {
-    let next = peek(mut p)?
+    let next = peek(mut p)
     let binds = next.kind == .LeftBracket || next.kind == .LeftBrace || next.kind == .Identifier || next.kind == .EscapedKeyword
     return if binds { .Let } else { .None }
   }
@@ -560,7 +559,7 @@ priv fn parse_for(mut p: Parser) -> u32 fails { Bail } {
   } else {
     let saved = p.cover
     p.cover = Cover {}
-    let next = if awaited && at_name(p, ATOM_ASYNC) { peek(mut p)? } else { p.token }
+    let next = if awaited && at_name(p, ATOM_ASYNC) { peek(mut p) } else { p.token }
     let left = if awaited && next.kind == .Identifier && next.atom == ATOM_OF { parse_identifier(mut p)? } else { parse_expression_cover(mut p, true)? }
     if at(p, .In) || at_name(p, ATOM_OF) {
       let node = node_at(p, left)

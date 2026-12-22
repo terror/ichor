@@ -515,7 +515,7 @@ priv fn parse_identifier_expression(mut p: Parser) -> u32 fails { Bail } {
   let start = p.token.start
   let arrow = p.arrow_at == start
   if at_name(p, ATOM_ASYNC) {
-    let next = peek(mut p)?
+    let next = peek(mut p)
     if next.flags & TOKEN_NEWLINE == 0 {
       if next.kind == .Function {
         advance(mut p)?
@@ -713,7 +713,7 @@ priv fn parse_modifiers(mut p: Parser, class: bool) -> Modifiers fails { Bail } 
   let atom = p.token.atom
   let accessor = at_name(p, ATOM_GET) || at_name(p, ATOM_SET)
   if !accessor && !at_name(p, ATOM_ASYNC) { return Modifiers {} }
-  let next = peek(mut p)?
+  let next = peek(mut p)
   let newline = next.flags & TOKEN_NEWLINE != 0
   let name = match next.kind {
     .Comma | .Colon | .LeftParen | .RightBrace | .Equal | .End => true
