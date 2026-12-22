@@ -20,6 +20,31 @@ export type Inspection = {
   scopes: Scope[];
 };
 
+export type Level =
+  'log' | 'info' | 'warn' | 'error' | 'debug' | 'result' | 'clear';
+
+export type PartKind =
+  | 'plain'
+  | 'string'
+  | 'number'
+  | 'keyword'
+  | 'symbol'
+  | 'function'
+  | 'muted'
+  | 'error';
+
+export type Line = {
+  level: Level;
+  depth: number;
+  position: number;
+  parts: [PartKind, string][];
+};
+
+export type Session = {
+  advance: (budget: number) => number;
+  output: () => Line[];
+};
+
 export type Inspect = (source: string, kind: Kind) => Inspection;
 
 type Exports = {
@@ -27,6 +52,7 @@ type Exports = {
   __wasm_call_ctors: () => void;
   blood_alloc: (size: number, align: number) => number;
   blood_free: (pointer: number, size: number) => void;
+  ichor_advance: (session: bigint, budget: number, now: number) => number;
   ichor_inspect: (
     source: number,
     length: number,
@@ -34,14 +60,26 @@ type Exports = {
     out: number,
     capacity: number
   ) => number;
+  ichor_output: (session: bigint, out: number, capacity: number) => number;
+  ichor_start: (
+    source: number,
+    length: number,
+    module: number,
+    now: number,
+    zone: number,
+    seed: number
+  ) => bigint;
 };
 
 const ALIGN = 16;
 
+export const RUNNING = -1;
+export const FINISHED = -2;
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-function instantiate(module: WebAssembly.Module): Inspect {
+function connect(module: WebAssembly.Module) {
   const instance = new WebAssembly.Instance(module, {});
   const wasm = instance.exports as unknown as Exports;
 
@@ -60,36 +98,79 @@ function instantiate(module: WebAssembly.Module): Inspect {
   let capacity = 1 << 16;
   let out = alloc(capacity);
 
-  return (source, kind) => {
-    const bytes = encoder.encode(source);
-    const size = bytes.length + 1;
-    const input = alloc(size);
+  return {
+    wasm,
+    read(write: (out: number, capacity: number) => number) {
+      let length = write(out, capacity) >>> 0;
 
-    new Uint8Array(wasm.memory.buffer).set(bytes, input);
+      if (length > capacity) {
+        wasm.blood_free(out, capacity);
+        capacity = length * 2;
+        out = alloc(capacity);
+        length = write(out, capacity) >>> 0;
+      }
 
-    const run = () =>
-      wasm.ichor_inspect(
-        input,
-        bytes.length,
-        kind === 'module' ? 1 : 0,
-        out,
-        capacity
-      ) >>> 0;
+      return JSON.parse(
+        decoder.decode(new Uint8Array(wasm.memory.buffer, out, length))
+      );
+    },
+    send<T>(source: string, call: (pointer: number, length: number) => T): T {
+      const bytes = encoder.encode(source);
+      const size = bytes.length + 1;
+      const pointer = alloc(size);
 
-    let length = run();
+      new Uint8Array(wasm.memory.buffer).set(bytes, pointer);
 
-    if (length > capacity) {
-      wasm.blood_free(out, capacity);
-      capacity = length * 2;
-      out = alloc(capacity);
-      length = run();
-    }
+      const result = call(pointer, bytes.length);
 
-    wasm.blood_free(input, size);
+      wasm.blood_free(pointer, size);
 
-    return JSON.parse(
-      decoder.decode(new Uint8Array(wasm.memory.buffer, out, length))
+      return result;
+    },
+  };
+}
+
+function instantiate(module: WebAssembly.Module): Inspect {
+  const { wasm, read, send } = connect(module);
+
+  return (source, kind) =>
+    send(source, (pointer, length) =>
+      read((out, capacity) =>
+        wasm.ichor_inspect(
+          pointer,
+          length,
+          kind === 'module' ? 1 : 0,
+          out,
+          capacity
+        )
+      )
     );
+}
+
+const now = () => performance.timeOrigin + performance.now();
+
+export function createSession(
+  module: WebAssembly.Module,
+  source: string,
+  kind: Kind
+): Session {
+  const { wasm, read, send } = connect(module);
+
+  const session = send(source, (pointer, length) =>
+    wasm.ichor_start(
+      pointer,
+      length,
+      kind === 'module' ? 1 : 0,
+      now(),
+      new Date().getTimezoneOffset(),
+      crypto.getRandomValues(new Uint32Array(1))[0]
+    )
+  );
+
+  return {
+    advance: (budget) => wasm.ichor_advance(session, budget, now()),
+    output: () =>
+      read((out, capacity) => wasm.ichor_output(session, out, capacity)),
   };
 }
 
@@ -116,12 +197,12 @@ export function createInspect(module: WebAssembly.Module): Inspect {
   };
 }
 
-export async function loadInspect(url: string): Promise<Inspect> {
+export async function loadModule(url: string): Promise<WebAssembly.Module> {
   const response = await fetch(url);
 
   if (!response.ok) {
     throw new Error(`failed to load ${url}: ${response.status}`);
   }
 
-  return createInspect(await WebAssembly.compile(await response.arrayBuffer()));
+  return WebAssembly.compile(await response.arrayBuffer());
 }

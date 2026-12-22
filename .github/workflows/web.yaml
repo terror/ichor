@@ -43,7 +43,7 @@ jobs:
         rm install.sh
         echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-    - name: Build parser
+    - name: Build engine
       run: just wasm
 
     - name: Install dependencies

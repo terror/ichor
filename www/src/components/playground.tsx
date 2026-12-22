@@ -1,19 +1,28 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 
 import {
-  type Inspect,
   type Inspection,
   type Kind,
-  loadInspect,
+  createInspect,
+  loadModule,
 } from '../lib/ichor';
 import { describePosition } from '../lib/position';
 import { type Row, rowAt, scopeRows, treeRows } from '../lib/rows';
-import { SAMPLE } from '../lib/sample';
+import { type Run, Runner } from '../lib/runner';
+import { SAMPLES } from '../lib/samples';
 import { Choice } from './choice';
+import { Console } from './console';
 import { Editor, type EditorHandle } from './editor';
 import { Rows } from './rows';
 
-type View = 'tree' | 'scopes';
+type View = 'console' | 'tree' | 'scopes';
 
 const KINDS = [
   { label: 'Script', value: 'script' },
@@ -21,6 +30,7 @@ const KINDS = [
 ] as const;
 
 const VIEWS = [
+  { label: 'Console', value: 'console' },
   { label: 'Tree', value: 'tree' },
   { label: 'Scopes', value: 'scopes' },
 ] as const;
@@ -29,23 +39,52 @@ const NOTHING: Inspection = { errors: [], tree: null, scopes: [] };
 
 const EXPANDED: ReadonlySet<string> = new Set();
 
+function describeRun({ elapsed, state }: Run): string {
+  switch (state) {
+    case 'idle':
+      return '';
+    case 'running':
+      return 'running';
+    case 'stopped':
+      return 'stopped';
+    case 'finished':
+      return elapsed < 1000
+        ? `${elapsed.toFixed(elapsed < 10 ? 1 : 0)} ms`
+        : `${(elapsed / 1000).toFixed(1)} s`;
+  }
+}
+
 export function Playground() {
   const editor = useRef<EditorHandle>(null);
-  const [inspect, setInspect] = useState<Inspect | null>(null);
+  const [runner] = useState(() => new Runner());
+  const run = useSyncExternalStore(runner.subscribe, runner.snapshot);
+  const [module, setModule] = useState<WebAssembly.Module | null>(null);
+  const [sample, setSample] = useState(SAMPLES[0]);
+  const [started, setStarted] = useState(SAMPLES[0].source);
   const [failed, setFailed] = useState(false);
-  const [source, setSource] = useState(SAMPLE);
+  const [source, setSource] = useState(SAMPLES[0].source);
   const [kind, setKind] = useState<Kind>('script');
-  const [view, setView] = useState<View>('tree');
+  const [view, setView] = useState<View>('console');
   const [collapsed, setCollapsed] = useState(EXPANDED);
   const [cursor, setCursor] = useState<number | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [hovered, setHovered] = useState<Row | null>(null);
 
   useEffect(() => {
-    loadInspect(`${import.meta.env.BASE_URL}ichor.wasm`)
-      .then((inspect) => setInspect(() => inspect))
+    loadModule(`${import.meta.env.BASE_URL}ichor.wasm`)
+      .then((module) => {
+        setModule(module);
+        runner.start({ module, source: SAMPLES[0].source, kind: 'script' });
+      })
       .catch(() => setFailed(true));
-  }, []);
+
+    return runner.close;
+  }, [runner]);
+
+  const inspect = useMemo(
+    () => (module === null ? null : createInspect(module)),
+    [module]
+  );
 
   const deferred = useDeferredValue(source);
 
@@ -74,6 +113,27 @@ export function Playground() {
     setSource(next);
     setHovered(null);
     setPicked(null);
+  };
+
+  const start = (source: string, kind: Kind) => {
+    if (module !== null) {
+      runner.start({ module, source, kind });
+      setStarted(source);
+      setView('console');
+      setHovered(null);
+      setPicked(null);
+    }
+  };
+
+  const open = (name: string) => {
+    const next = SAMPLES.find((sample) => sample.name === name)!;
+
+    setSample(next);
+    change(next.source);
+    setKind('script');
+    setCollapsed(EXPANDED);
+    setCursor(null);
+    start(next.source, 'script');
   };
 
   const show = (next: View) => {
@@ -112,10 +172,37 @@ export function Playground() {
             options={KINDS}
             value={kind}
             onChange={setKind}
-          />
+          >
+            <div className='flex items-center gap-2'>
+              <select
+                aria-label='Example'
+                value={sample.name}
+                onChange={(event) => open(event.target.value)}
+                className='text-ink-3 hover:text-ink h-7 max-w-[13ch] cursor-pointer bg-transparent transition-colors'
+              >
+                {SAMPLES.map(({ name }) => (
+                  <option key={name}>{name}</option>
+                ))}
+              </select>
+              <button
+                type='button'
+                title='Ctrl+Enter or ⌘+Enter'
+                disabled={module === null}
+                onClick={
+                  run.state === 'running'
+                    ? runner.stop
+                    : () => start(source, kind)
+                }
+                className='bg-ink h-7 w-14 rounded-[6px] font-bold text-black transition-opacity hover:opacity-90 disabled:opacity-40'
+              >
+                {run.state === 'running' ? 'Stop' : 'Run'}
+              </button>
+            </div>
+          </Choice>
           <Editor
+            key={sample.name}
             ref={editor}
-            initial={SAMPLE}
+            initial={sample.source}
             highlight={hovered ?? chosen}
             problems={inspection.errors}
             onChange={change}
@@ -123,6 +210,7 @@ export function Playground() {
               setCursor(position);
               setPicked(null);
             }}
+            onRun={() => start(source, kind)}
           />
           {inspection.errors.length > 0 && (
             <ul
@@ -133,7 +221,7 @@ export function Playground() {
                 <li key={index}>
                   <button
                     type='button'
-                    onClick={() => editor.current?.reveal(error)}
+                    onClick={() => editor.current?.jump(error)}
                     className='flex gap-3 py-1 text-left'
                   >
                     <span className='text-ink-3 shrink-0'>
@@ -147,11 +235,21 @@ export function Playground() {
           )}
         </div>
         <div className='border-line flex h-[420px] min-h-0 min-w-0 flex-col border-t md:h-auto md:border-t-0 md:border-l'>
-          <Choice label='Output' options={VIEWS} value={view} onChange={show} />
+          <Choice label='Output' options={VIEWS} value={view} onChange={show}>
+            <span role='status' className='text-ink-3 pr-2'>
+              {describeRun(run)}
+            </span>
+          </Choice>
           {failed ? (
             <p className='text-ink-2 p-4 font-mono text-[13px]'>
-              The parser did not load. Reload the page to try again.
+              The engine did not load. Reload the page to try again.
             </p>
+          ) : view === 'console' ? (
+            <Console
+              run={run}
+              source={started}
+              onReveal={(span) => editor.current?.jump(span)}
+            />
           ) : (
             <Rows
               key={view}

@@ -27,7 +27,10 @@ import {
 
 import type { Problem, Span } from '../lib/ichor';
 
-export type EditorHandle = { reveal: (span: Span) => void };
+export type EditorHandle = {
+  jump: (span: Span) => void;
+  reveal: (span: Span) => void;
+};
 
 const setHighlight = StateEffect.define<Span | null>();
 
@@ -106,6 +109,7 @@ export function Editor({
   ref,
   onChange,
   onCursor,
+  onRun,
 }: {
   highlight: Span | null;
   initial: string;
@@ -113,14 +117,28 @@ export function Editor({
   ref: Ref<EditorHandle>;
   onChange: (source: string) => void;
   onCursor: (position: number) => void;
+  onRun: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView>(null);
 
   const change = useEffectEvent(onChange);
   const move = useEffectEvent(onCursor);
+  const run = useEffectEvent(onRun);
 
   useImperativeHandle(ref, () => ({
+    jump(span) {
+      const editor = view.current;
+
+      if (editor !== null) {
+        const { start } = clamp(span, editor.state.doc.length);
+        editor.dispatch({
+          effects: EditorView.scrollIntoView(start, { y: 'center' }),
+          selection: { anchor: start },
+        });
+        editor.focus();
+      }
+    },
     reveal(span) {
       const editor = view.current;
 
@@ -144,7 +162,17 @@ export function Editor({
           drawSelection(),
           indentOnInput(),
           bracketMatching(),
-          keymap.of([...defaultKeymap, ...historyKeymap]),
+          keymap.of([
+            {
+              key: 'Mod-Enter',
+              run: () => {
+                run();
+                return true;
+              },
+            },
+            ...defaultKeymap,
+            ...historyKeymap,
+          ]),
           javascript(),
           syntaxHighlighting(highlighting),
           highlightField,
