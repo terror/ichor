@@ -1,10 +1,26 @@
 namespace ichor.wasm
 
-@export("ichor_inspect")
-pub fn ichor_inspect(source: [u8], module: u32, mut out: [u8]) -> u32 {
-  let result = inspect(source, if module == 0 { .Script } else { .Module })
+priv fn deliver(result: Vec<u8>, mut out: [u8]) -> u32 {
   if result.len() <= out.len() {
     for i in 0..result.len() { out[i] = result[i] }
   }
   result.len().to_u32()
+}
+
+@export("ichor_inspect")
+pub fn ichor_inspect(source: [u8], module: u32, mut out: [u8]) -> u32 { deliver(inspect(source, if module == 0 { .Script } else { .Module }), mut out) }
+
+@export("ichor_start")
+pub fn ichor_start(source: [u8], module: u32, now: f64, zone: f64, seed: u32) -> u64 { std.hot.box_new(Session.new(source, module != 0, now, zone, seed.to_u64())) }
+
+@export("ichor_advance")
+pub fn ichor_advance(session: u64, budget: u32, now: f64) -> f64 { std.hot.with_box_mut<Session, f64>(session) { session => session.advance(budget.to_u64(), now) } }
+
+@export("ichor_output")
+pub fn ichor_output(session: u64, mut out: [u8]) -> u32 {
+  let state = std.hot.box_take<Session>(session)
+  let result = state.output()
+  if result.len() <= out.len() { state.pending.clear() }
+  std.hot.box_put(session, move state)
+  deliver(result, mut out)
 }

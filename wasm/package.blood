@@ -3,7 +3,7 @@ Package {
   version: "0.1.0"
   src: "src"
   entry: "ichor.wasm.root"
-  deps: [Dep { name: "ichor.syntax", caps: [] }]
+  deps: [Dep { name: "ichor", caps: [] }, Dep { name: "ichor.syntax", caps: [] }]
   caps: []
   ffi: Ffi { symbols: ["ichor_*"] }
 }

@@ -1,0 +1,82 @@
+namespace ichor.wasm
+
+pub struct Session {
+  vm: ichor.Vm
+  offsets: Vec<u32>
+  pending: Vec<ichor.Line>
+  printed: bool = false
+}
+
+pub fn Session.new(source: [u8], module: bool, now: f64, zone: f64, seed: u64) -> Session {
+  let vm = ichor.Vm.new()
+  vm.now = now
+  vm.zone = zone
+  vm.seed = seed | 1
+  let pending: Vec<ichor.Line> = []
+  if vm.start(source, module) is .Some(failure) {
+    let part = ichor.Part { kind: .Error, text: "SyntaxError: ${failure.message}" }
+    pending.push(ichor.Line { level: .Error, parts: [part], position: failure.start.to_i64() })
+  }
+  Session { vm, offsets: ichor.syntax.utf16_offsets(source), pending }
+}
+
+pub fn Session.advance(mut session: Session, budget: u64, now: f64) -> f64 {
+  session.vm.now = now
+  let status = session.vm.advance(budget)
+  for line in session.vm.take_output() { session.pending.push(line.clone()) }
+  if !session.pending.is_empty() { session.printed = true }
+  match status {
+    .Running => -1.0
+    .Waiting { delay } => delay
+    .Finished => {
+      if !session.printed {
+        session.vm.show_result()
+        session.pending = session.vm.take_output()
+      }
+      -2.0
+    }
+  }
+}
+
+pub fn Session.output(session: Session) -> Vec<u8> {
+  let out: Vec<u8> = []
+  out.push('[')
+  for i in 0..session.pending.len() {
+    if i > 0 { out.push(',') }
+    let line = session.pending[i]
+    let level = std.text.lower("${line.level}".replace("Level.", ""))
+    let position = if line.position < 0 { -1 } else { session.offsets[line.position.to_u64()].to_i64() }
+    out.push_bytes("{\"level\":\"$level\",\"depth\":${line.depth},\"position\":$position,\"parts\":[")
+    for n in 0..line.parts.len() {
+      if n > 0 { out.push(',') }
+      let kind = std.text.lower("${line.parts[n].kind}".replace("PartKind.", ""))
+      out.push_bytes("[\"$kind\",")
+      ichor.syntax.write_string(mut out, line.parts[n].text)
+      out.push(']')
+    }
+    out.push_bytes("]}")
+  }
+  out.push(']')
+  out
+}
+
+priv fn played(source: str) -> str {
+  let session = Session.new(std.bytes.of_str(source), false, 0.0, 0.0, 1)
+  let now = 0.0
+  while true {
+    let status = session.advance(1000, now)
+    if status == -2.0 { break }
+    if status > 0.0 { now += status }
+  }
+  std.text.from_utf8_lossy(session.output())
+}
+
+test "sessions" {
+  let cases: [(str, str); 4] = [
+    ("console.warn('foo', 1)", "[{\"level\":\"warn\",\"depth\":0,\"position\":8,\"parts\":[[\"plain\",\"foo \"],[\"number\",\"1\"]]}]"),
+    ("1 + 2", "[{\"level\":\"result\",\"depth\":0,\"position\":-1,\"parts\":[[\"number\",\"3\"]]}]"),
+    ("'é'; (", "[{\"level\":\"error\",\"depth\":0,\"position\":6,\"parts\":[[\"error\",\"SyntaxError: unexpected end of input\"]]}]"),
+    ("'é'; foo", "[{\"level\":\"error\",\"depth\":0,\"position\":5,\"parts\":[[\"error\",\"Uncaught ReferenceError: foo is not defined\"],[\"muted\",\"\\u000a    at 1:6\"]]}]"),
+  ]
+  for case in cases { assert played(case.0) == case.1 }
+}
