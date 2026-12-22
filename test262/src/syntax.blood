@@ -1,0 +1,40 @@
+namespace ichor.test262
+
+pub enum Verdict {
+  Pass
+  Skip
+  Fail { reason: str }
+}
+
+priv fn check_variant(source: str, options: ichor.syntax.Options, rejected: bool, label: str) -> Verdict {
+  let output = ichor.syntax.parse(source, options)
+  if output.errors.is_empty() {
+    return if rejected { .Fail("$label: accepted invalid source") } else { .Pass }
+  }
+  if rejected { return .Pass }
+  let error = output.errors[0]
+  .Fail("$label: ${error.span.start}: ${error.message}")
+}
+
+pub fn check_syntax(source: str) -> Verdict {
+  let metadata = parse_metadata(source)
+  if metadata.is_proposal() { return .Skip }
+  let rejected = metadata.phase == .Parse
+  if metadata.has("module") {
+    return check_variant(source, ichor.syntax.Options { kind: .Module }, rejected, "module")
+  }
+  if !metadata.has("onlyStrict") {
+    let verdict = check_variant(source, ichor.syntax.Options {}, rejected, "sloppy")
+    if !(verdict is .Pass) { return verdict }
+  }
+  if metadata.has("noStrict") || metadata.has("raw") { return .Pass }
+  check_variant(source, ichor.syntax.Options { strict: true }, rejected, "strict")
+}
+
+test "syntax verdicts" {
+  assert check_syntax("foo") is .Pass
+  assert check_syntax("foo bar") is .Fail(_)
+  assert check_syntax("/*---\nnegative:\n  phase: parse\n---*/ foo bar") is .Pass
+  assert check_syntax("/*---\nnegative:\n  phase: parse\n---*/ foo") is .Fail(_)
+  assert check_syntax("/*---\nfeatures: [decorators]\n---*/ @foo") is .Skip
+}

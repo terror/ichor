@@ -1,0 +1,37 @@
+namespace ichor.test262
+
+priv fn read(path: str) -> str needs { std.sys.Fs } {
+  let bytes = std.sys.Fs.read(path) ?? []
+  std.text.from_utf8_lossy(bytes)
+}
+
+priv fn report(paths: Vec<str>, verdicts: Vec<Verdict>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+  let passed: u64 = 0
+  let skipped: u64 = 0
+  let failed: u64 = 0
+  for i in 0..paths.len() {
+    match verdicts[i] {
+      .Pass => passed += 1
+      .Skip => skipped += 1
+      .Fail(reason) => {
+        failed += 1
+        std.sys.Stdio.write_out("${paths[i]}: $reason\n")?
+      }
+    }
+  }
+  std.sys.Stdio.write_out("passed $passed, failed $failed, skipped $skipped\n")?
+  if failed == 0 { 0 } else { 1 }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+  let arguments = std.os.args()
+  if arguments.len() != 1 {
+    std.sys.Stdio.eprintln("usage: ichor-test262 PATH")
+    return 2
+  }
+  let paths = collect(arguments[0])?
+  let verdicts = provide { std.tasks.PoolTasks } {
+    std.tasks.par_map_dynamic(paths, 16) { path => check_syntax(read(path)) }
+  }
+  report(paths, verdicts)?
+}

@@ -1,0 +1,17 @@
+namespace ichor.test262
+
+pub fn collect(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+  let files: Vec<str> = []
+  let pending: Vec<str> = [root.clone()]
+  while pending.try_pop() is .Some(path) {
+    if path.ends_with(".js") {
+      if !path.contains("_FIXTURE") { files.push(path) }
+      continue
+    }
+    for entry in std.sys.Fs.list(path)? {
+      if entry.kind is .Dir || entry.name.ends_with(".js") { pending.push(std.path.join(path, entry.name)) }
+    }
+  }
+  files.sort()
+  files
+}

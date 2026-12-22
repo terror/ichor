@@ -1,0 +1,29 @@
+namespace ichor.test262
+
+test "metadata" {
+  let source = """
+    // foo
+    /*---
+    description: foo
+    includes: [foo.js, bar.js]
+    flags:
+      - onlyStrict
+      - async
+    features: [baz]
+    negative:
+      phase: parse
+      type: SyntaxError
+    ---*/
+    """
+  assert parse_metadata(source) == Metadata {
+    flags: ["onlyStrict", "async"],
+    includes: ["foo.js", "bar.js"],
+    features: ["baz"],
+    phase: .Parse,
+    error: "SyntaxError",
+  }
+}
+
+test "source without metadata" {
+  assert parse_metadata("foo") == Metadata {}
+}
