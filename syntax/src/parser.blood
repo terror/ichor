@@ -92,6 +92,7 @@ priv struct Parser {
   arrow_at: u32
   label_base: u64
   depth: u32
+  halted: bool
   scope_count: u32
   nodes: Vec<Node>
   extra: Vec<u32>
@@ -168,6 +169,7 @@ priv fn new_parser(source: [u8], options: Options) -> Parser {
     arrow_at: NO_POSITION,
     label_base: 0,
     depth: 0,
+    halted: false,
     scope_count: 0,
     nodes: Vec.with_capacity<Node>(source.len() / 8 + 16),
     extra: [0],
@@ -230,6 +232,7 @@ priv fn restore(mut p: Parser, saved: Checkpoint) {
 }
 
 priv fn report(mut p: Parser, start: u32, end: u32, move message: str) {
+  if p.halted { return }
   p.errors.push(Error { span: Span { start, end }, message })
 }
 
@@ -258,10 +261,17 @@ priv fn unexpected(mut p: Parser) {
   report_token(mut p, "unexpected $found")
 }
 
+priv fn halt(mut p: Parser) {
+  p.halted = true
+  p.position = p.length
+  p.token = Token { kind: .End, start: p.length.to_u32(), end: p.length.to_u32() }
+}
+
 priv fn descend(mut p: Parser) fails { Bail } {
   p.depth += 1
   if p.depth > MAX_DEPTH {
     report_token(mut p, "source is nested too deeply")
+    halt(mut p)
     fail Bail {}
   }
 }

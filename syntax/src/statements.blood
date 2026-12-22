@@ -51,8 +51,7 @@ priv fn starts_statement(kind: TokenKind) -> bool {
 
 priv fn synchronize(mut p: Parser) {
   if p.errors.len() > MAX_ERRORS {
-    p.position = p.length
-    p.token = Token { kind: .End, start: p.length.to_u32(), end: p.length.to_u32() }
+    halt(mut p)
     return
   }
   let first = true

@@ -40,6 +40,9 @@ test "ambiguous syntax" {
 }
 
 test "deep nesting is an error" {
-  let source = "(".repeat(100000)
-  assert parse(source, Options {}).errors[0].message == "source is nested too deeply"
+  for source in ["(".repeat(100000), "(()=>{".repeat(1000)] {
+    let errors = parse(source, Options {}).errors
+    assert errors.len() == 1
+    assert errors[0].message == "source is nested too deeply"
+  }
 }
