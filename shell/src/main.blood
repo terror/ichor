@@ -1,0 +1,22 @@
+namespace ichor.shell
+
+priv const USAGE: str = "usage: ichor parse [--module] PATH"
+
+priv fn parse_file(path: str, kind: ichor.syntax.SourceKind) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+  let source = std.sys.Fs.read(path)?
+  let output = ichor.syntax.parse_bytes(source, ichor.syntax.Options { kind })
+  if !output.errors.is_empty() {
+    for error in output.errors { std.sys.Stdio.eprintln("$path:${error.span.start}: ${error.message}") }
+    return 1
+  }
+  std.sys.Stdio.write_out(output.tree.estree(ichor.syntax.EstreeOptions { utf16: true }))?
+  0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+  let arguments = std.os.args()
+  if arguments.len() == 2 && arguments[0] == "parse" { return parse_file(arguments[1], .Script)? }
+  if arguments.len() == 3 && arguments[0] == "parse" && arguments[1] == "--module" { return parse_file(arguments[2], .Module)? }
+  std.sys.Stdio.eprintln(USAGE)
+  2
+}
