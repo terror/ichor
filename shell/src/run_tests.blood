@@ -1,0 +1,12 @@
+namespace ichor.shell
+
+test "programs run" {
+  let source = "console.group('foo'); setTimeout(() => { console.log('bar'); throw 1 }, 5)"
+  provide { std.sys.Clock.Test, std.sys.Stdio.Capture } {
+    let status = run_source(std.bytes.of_str(source), "baz", false) ?? 2
+    assert status == 1
+    assert std.sys.Stdio.Capture.stdout_text()? == "foo\n  bar\n"
+    assert std.sys.Stdio.Capture.stderr_text()? == "Uncaught 1\n"
+    assert std.sys.Clock.Test.reading() == 5_000_000
+  }
+}

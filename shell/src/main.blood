@@ -1,6 +1,6 @@
 namespace ichor.shell
 
-priv const USAGE: str = "usage: ichor parse [--module] PATH"
+priv const USAGE: str = "usage: ichor run [--module] PATH\n       ichor parse [--module] PATH"
 
 priv fn parse_file(path: str, kind: ichor.syntax.SourceKind) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
   let source = std.sys.Fs.read(path)?
@@ -13,10 +13,14 @@ priv fn parse_file(path: str, kind: ichor.syntax.SourceKind) -> u8 needs { std.s
   0
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
   let arguments = std.os.args()
-  if arguments.len() == 2 && arguments[0] == "parse" { return parse_file(arguments[1], .Script)? }
-  if arguments.len() == 3 && arguments[0] == "parse" && arguments[1] == "--module" { return parse_file(arguments[2], .Module)? }
+  let module = arguments.len() == 3 && arguments[1] == "--module"
+  if arguments.len() == 2 || module {
+    let path = arguments[arguments.len() - 1]
+    if arguments[0] == "parse" { return parse_file(path, if module { .Module } else { .Script })? }
+    if arguments[0] == "run" { return run_source(std.sys.Fs.read(path)?, path, module)? }
+  }
   std.sys.Stdio.eprintln(USAGE)
   2
 }

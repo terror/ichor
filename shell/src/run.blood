@@ -1,0 +1,36 @@
+namespace ichor.shell
+
+priv fn print_lines(mut vm: ichor.Vm) needs { std.sys.Stdio } fails { std.sys.IoError } {
+  for line in vm.take_output() {
+    if line.level == .Clear { continue }
+    let text = ""
+    for part in line.parts { text.push(part.text) }
+    let indent = "  ".repeat(line.depth.to_u64())
+    let text = "$indent${text.replace("\n", "\n$indent")}"
+    if line.level == .Error || line.level == .Warn { std.sys.Stdio.eprintln(text) } else { std.sys.Stdio.write_out("$text\n")? }
+  }
+}
+
+priv fn milliseconds() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64() / 1000000.0 }
+
+priv fn run_source(source: [u8], path: str, module: bool) -> u8 needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+  let vm = ichor.Vm.new()
+  vm.now = milliseconds()
+  vm.seed = vm.now.to_bits() | 1
+  vm.zone = -(std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0).to_f64() / 60.0
+  if vm.start(source, module) is .Some(failure) {
+    std.sys.Stdio.eprintln("$path:${failure.start}: ${failure.message}")
+    return 1
+  }
+  while true {
+    vm.now = milliseconds()
+    let status = vm.advance(1_000_000)
+    print_lines(mut vm)?
+    match status {
+      .Running => {}
+      .Waiting { delay } => std.sys.Clock.sleep(std.time.Duration { ns: (delay * 1000000.0).to_i64() })
+      .Finished => break
+    }
+  }
+  if vm.uncaught is .Some(_) { 1 } else { 0 }
+}
