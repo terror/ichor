@@ -141,7 +141,7 @@ priv struct Binding {
 
 @repr(u8)
 @derive(Copy, Eq, Show)
-pub enum Level { Log, Info, Warn, Error, Debug, Result }
+pub enum Level { Log, Info, Warn, Error, Debug, Result, Clear }
 
 pub struct Line {
   pub level: Level
@@ -187,7 +187,7 @@ pub struct Vm {
   priv limit: u64
   priv groups: u32
   priv next_timer: u32
-  priv seed: u64
+  pub seed: u64
   pub now: f64
   priv started: f64
   pub zone: f64

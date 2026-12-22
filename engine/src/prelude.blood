@@ -4,7 +4,7 @@ priv const PRELUDE: str = r#"(function (native) {
   'use strict'
   const {
     install, define, isCallable, isConstructor, isObject, isRegExp, toLength, toInteger, toObject, toKey,
-    check, species, arraySpecies, compareText, call, global,
+    check, species, arraySpecies, compareText, call, global, inspect,
   } = native
   const {
     Object, Array, String, Symbol, Promise, Map, Set, RegExp, Math, TypeError, RangeError, AggregateError,
@@ -1988,7 +1988,45 @@ priv const PRELUDE: str = r#"(function (native) {
   const counts = create(null)
   const timers = create(null)
 
+  const lineOf = (columns, left, middle, right) => left + columns.map(({ width }) => '─'.repeat(width + 2)).join(middle) + right
+
   const consoleMethods = {
+    table(data) {
+      if (!isObject(data)) {
+        console.log(data)
+        return
+      }
+
+      const names = ['(index)']
+      const rows = []
+
+      for (const key of keys(data)) {
+        const value = data[key]
+        const row = create(null)
+        row['(index)'] = key
+
+        for (const name of isObject(value) ? keys(value) : ['Values']) {
+          row[name] = inspect(isObject(value) ? value[name] : value)
+
+          if (!names.includes(name)) {
+            names.push(name)
+          }
+        }
+
+        rows.push(row)
+      }
+
+      const columns = names.map((name) => ({ name, width: max(name.length, ...rows.map((row) => (row[name] ?? '').length)) }))
+      const cells = (text) => '│ ' + columns.map(({ name, width }) => text(name).padEnd(width)).join(' │ ') + ' │'
+
+      console.log([
+        lineOf(columns, '┌', '┬', '┐'),
+        cells((name) => name),
+        lineOf(columns, '├', '┼', '┤'),
+        ...rows.map((row) => cells((name) => row[name] ?? '')),
+        lineOf(columns, '└', '┴', '┘'),
+      ].join('\n'))
+    },
     assert(condition, ...values) {
       if (!condition) {
         console.error('Assertion failed' + (values.length > 0 ? ':' : ''), ...values)

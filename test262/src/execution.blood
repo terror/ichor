@@ -59,16 +59,14 @@ priv fn run_script(mut vm: ichor.Vm, source: str, module: bool) -> Outcome {
   vm.uncaught = .None
   let bytes = std.bytes.of_str(source)
   if vm.start(bytes, module) is .Some(failure) { return Outcome { error: .Some("SyntaxError"), message: failure.message, complete: false, finished: true } }
-  let finished = false
-  for _ in 0..MAX_SLICES {
+  let finished = for _ in 0..MAX_SLICES {
     match vm.advance(20000) {
       .Running => {}
       .Waiting { delay } => { vm.now += delay }
-      .Finished => {
-        finished = true
-        break
-      }
+      .Finished => break true
     }
+  } else {
+    false
   }
   let message = ""
   let complete = false
