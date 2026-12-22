@@ -5,22 +5,34 @@ priv fn read(path: str) -> str needs { std.sys.Fs } {
   std.text.from_utf8_lossy(bytes)
 }
 
-priv fn report(paths: Vec<str>, verdicts: Vec<Verdict>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn report(paths: Vec<str>, verdicts: Vec<Verdict>, root: str, known: Map<str, bool>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
   let passed: u64 = 0
   let skipped: u64 = 0
   let failed: u64 = 0
+  let unexpected: u64 = 0
   for i in 0..paths.len() {
+    let name = paths[i].strip_prefix("$root/test/") ?? paths[i].clone()
+    let expected = known.contains(name)
     match verdicts[i] {
-      .Pass => passed += 1
+      .Pass => {
+        passed += 1
+        if expected {
+          unexpected += 1
+          std.sys.Stdio.write_out("$name: passes but is listed as failing\n")?
+        }
+      }
       .Skip => skipped += 1
       .Fail(reason) => {
         failed += 1
-        std.sys.Stdio.write_out("${paths[i]}: $reason\n")?
+        if !expected {
+          unexpected += 1
+          std.sys.Stdio.write_out("$name: $reason\n")?
+        }
       }
     }
   }
   std.sys.Stdio.write_out("passed $passed, failed $failed, skipped $skipped\n")?
-  if failed == 0 { 0 } else { 1 }
+  if unexpected == 0 { 0 } else { 1 }
 }
 
 priv fn load_harness(root: str) -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -34,19 +46,20 @@ priv fn load_harness(root: str) -> Map<str, str> needs { std.sys.Fs } fails { st
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
   let arguments = std.os.args()
-  if arguments.len() < 2 || arguments[0] != "parse" && arguments[0] != "run" {
-    std.sys.Stdio.eprintln("usage: ichor-test262 parse PATH...\n       ichor-test262 run ROOT PATH...")
+  if arguments.len() < 4 || arguments[0] != "parse" && arguments[0] != "run" {
+    std.sys.Stdio.eprintln("usage: ichor-test262 parse ROOT FAILURES PATH...\n       ichor-test262 run ROOT FAILURES PATH...")
     return 2
   }
   let run = arguments[0] == "run"
   let paths: Vec<str> = []
-  let first: u64 = if run { 2 } else { 1 }
-  for i in first..arguments.len() {
-    for path in collect(arguments[i])? { paths.push(path.clone()) }
+  for i in 3..arguments.len() {
+    for path in collect(std.path.join(arguments[1], "test/${arguments[i]}"))? { paths.push(path.clone()) }
   }
+  let known = Map<str, bool>.new()
+  for name in read(arguments[2]).split("\n") { known.insert(name.clone(), true) }
   let harness = if run { load_harness(std.path.join(arguments[1], "harness"))? } else { Map<str, str>.new() }
   let verdicts = provide { std.tasks.PoolTasks } {
     std.tasks.par_map_dynamic(paths, 16) { path => if run { check_execution(read(path), harness) } else { check_syntax(read(path)) } }
   }
-  report(paths, verdicts)?
+  report(paths, verdicts, arguments[1], known)?
 }
