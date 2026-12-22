@@ -1,0 +1,115 @@
+namespace ichor
+
+pub const WRITABLE: u8 = 1
+pub const ENUMERABLE: u8 = 2
+pub const CONFIGURABLE: u8 = 4
+pub const ACCESSOR: u8 = 8
+pub const DEFAULT_FLAGS: u8 = 7
+pub const HIDDEN_FLAGS: u8 = 5
+
+pub const NOT_FOUND: u32 = 0xffff_ffff
+
+@derive(Copy, Eq, Hash)
+pub struct Key { pub bits: u64 }
+
+@derive(Copy, Eq)
+pub struct Property {
+  pub key: Key
+  pub flags: u8
+}
+
+pub struct Shape {
+  pub properties: Vec<Property>
+  priv table: Map<Key, u32>
+  pub unique: bool
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Transition {
+  shape: u32
+  flags: u8
+  key: Key
+}
+
+priv const KEY_SYMBOL: u64 = 1
+priv const KEY_INDEX: u64 = 2
+priv const LINEAR_LIMIT: u64 = 8
+
+pub fn Key.name(id: u32) -> Key { Key { bits: id.to_u64() } }
+
+pub fn Key.symbol(id: u32) -> Key { Key { bits: KEY_SYMBOL << 32 | id.to_u64() } }
+
+pub fn Key.index(index: u32) -> Key { Key { bits: KEY_INDEX << 32 | index.to_u64() } }
+
+pub fn Key.is_name(key: Key) -> bool { key.bits >> 32 == 0 }
+
+pub fn Key.is_symbol(key: Key) -> bool { key.bits >> 32 == KEY_SYMBOL }
+
+pub fn Key.is_index(key: Key) -> bool { key.bits >> 32 == KEY_INDEX }
+
+pub fn Key.id(key: Key) -> u32 { key.bits.to_u32() }
+
+priv fn new_shape(move properties: Vec<Property>, unique: bool) -> Shape {
+  let table: Map<Key, u32> = Map.new()
+  if unique || properties.len() > LINEAR_LIMIT {
+    for i in 0..properties.len() { table.insert(properties[i].key, i.to_u32()) }
+  }
+  Shape { properties, table, unique }
+}
+
+pub fn Shape.find(shape: Shape, key: Key) -> u32 {
+  if shape.unique || shape.properties.len() > LINEAR_LIMIT { return shape.table.get(key) ?? NOT_FOUND }
+  for i in 0..shape.properties.len() {
+    if shape.properties[i].key == key { return i.to_u32() }
+  }
+  NOT_FOUND
+}
+
+pub fn Heap.extend_shape(mut heap: Heap, shape: u32, key: Key, flags: u8) -> u32 {
+  let id = shape.to_u64()
+  if heap.shapes[id].unique {
+    let slot = heap.shapes[id].properties.len().to_u32()
+    heap.shapes[id].properties.push(Property { key, flags })
+    heap.shapes[id].table.insert(key, slot)
+    return shape
+  }
+  let transition = Transition { shape, flags, key }
+  let known = heap.transitions.get(transition) ?? NOT_FOUND
+  if known != NOT_FOUND { return known }
+  let properties = heap.shapes[id].properties.clone()
+  properties.push(Property { key, flags })
+  let next = heap.shapes.len().to_u32()
+  heap.allocated += 64 + properties.len() * 16
+  heap.shapes.push(new_shape(move properties, false))
+  heap.transitions.insert(transition, next)
+  next
+}
+
+pub fn Heap.own_shape(mut heap: Heap, object: u32) -> u64 {
+  let id = object.to_u64()
+  let shape = heap.objects[id].shape.to_u64()
+  if heap.shapes[shape].unique { return shape }
+  let properties = heap.shapes[shape].properties.clone()
+  let next = heap.shapes.len()
+  heap.allocated += 64 + properties.len() * 48
+  heap.shapes.push(new_shape(move properties, true))
+  heap.objects[id].shape = next.to_u32()
+  next
+}
+
+pub fn Heap.remove_property(mut heap: Heap, object: u32, key: Key) {
+  let shape = heap.own_shape(object)
+  let slot = heap.shapes[shape].find(key)
+  if slot == NOT_FOUND { return }
+  let _ = heap.shapes[shape].properties.remove(slot.to_u64()) ?? Property { key, flags: 0 }
+  let _ = heap.objects[object.to_u64()].slots.remove(slot.to_u64()) ?? UNDEFINED
+  let properties = std.mem.take(mut heap.shapes[shape].properties)
+  heap.shapes[shape] = new_shape(move properties, true)
+}
+
+pub fn Heap.set_flags(mut heap: Heap, object: u32, slot: u32, flags: u8) {
+  let shape = heap.objects[object.to_u64()].shape.to_u64()
+  if heap.shapes[shape].properties[slot.to_u64()].flags == flags { return }
+  let shape = heap.own_shape(object)
+  heap.shapes[shape].properties[slot.to_u64()].flags = flags
+}

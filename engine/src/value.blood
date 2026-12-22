@@ -1,0 +1,72 @@
+namespace ichor
+
+@derive(Copy, Eq)
+pub struct Value { pub bits: u64 }
+
+priv const TAG_INTEGER: u64 = 0xfff9
+priv const TAG_SPECIAL: u64 = 0xfffa
+priv const TAG_STRING: u64 = 0xfffb
+priv const TAG_SYMBOL: u64 = 0xfffc
+priv const TAG_BIGINT: u64 = 0xfffd
+priv const TAG_OBJECT: u64 = 0xfffe
+priv const TAG_CELL: u64 = 0xffff
+
+pub const UNDEFINED: Value = Value { bits: 0xfffa_0000_0000_0000 }
+pub const NULL: Value = Value { bits: 0xfffa_0000_0000_0001 }
+pub const FALSE: Value = Value { bits: 0xfffa_0000_0000_0002 }
+pub const TRUE: Value = Value { bits: 0xfffa_0000_0000_0003 }
+pub const HOLE: Value = Value { bits: 0xfffa_0000_0000_0004 }
+pub const NAN: Value = Value { bits: 0x7ff8_0000_0000_0000 }
+
+priv fn tagged(tag: u64, payload: u32) -> Value { Value { bits: tag << 48 | payload.to_u64() } }
+
+pub fn Value.integer(value: i32) -> Value { tagged(TAG_INTEGER, value.to_u32()) }
+
+pub fn Value.string(id: u32) -> Value { tagged(TAG_STRING, id) }
+
+pub fn Value.symbol(id: u32) -> Value { tagged(TAG_SYMBOL, id) }
+
+pub fn Value.object(id: u32) -> Value { tagged(TAG_OBJECT, id) }
+
+pub fn Value.cell(id: u32) -> Value { tagged(TAG_CELL, id) }
+
+pub fn Value.boolean(value: bool) -> Value { if value { TRUE } else { FALSE } }
+
+pub fn Value.number(value: f64) -> Value {
+  let integer = value.to_i32()
+  if integer.to_f64() == value && (integer != 0 || value.to_bits() == 0) { return Value.integer(integer) }
+  if value != value { return NAN }
+  Value { bits: value.to_bits() }
+}
+
+pub fn Value.count(value: u64) -> Value {
+  if value <= 0x7fff_ffff { Value.integer(value.to_i32()) } else { Value.number(value.to_f64()) }
+}
+
+priv fn Value.tag(value: Value) -> u64 { value.bits >> 48 }
+
+pub fn Value.is_integer(value: Value) -> bool { value.bits >> 48 == TAG_INTEGER }
+
+pub fn Value.is_double(value: Value) -> bool { value.bits >> 48 < TAG_INTEGER }
+
+pub fn Value.is_number(value: Value) -> bool { value.bits >> 48 <= TAG_INTEGER }
+
+pub fn Value.is_string(value: Value) -> bool { value.bits >> 48 == TAG_STRING }
+
+pub fn Value.is_symbol(value: Value) -> bool { value.bits >> 48 == TAG_SYMBOL }
+
+pub fn Value.is_object(value: Value) -> bool { value.bits >> 48 == TAG_OBJECT }
+
+pub fn Value.is_cell(value: Value) -> bool { value.bits >> 48 == TAG_CELL }
+
+pub fn Value.is_boolean(value: Value) -> bool { value == TRUE || value == FALSE }
+
+pub fn Value.is_nullish(value: Value) -> bool { value == UNDEFINED || value == NULL }
+
+pub fn Value.id(value: Value) -> u32 { value.bits.to_u32() }
+
+pub fn Value.to_integer(value: Value) -> i32 { value.bits.to_u32().to_i32() }
+
+pub fn Value.to_double(value: Value) -> f64 {
+  if value.is_integer() { value.to_integer().to_f64() } else { std.f64.from_bits(value.bits) }
+}

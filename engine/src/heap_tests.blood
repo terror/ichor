@@ -1,0 +1,56 @@
+namespace ichor
+
+test "numbers" {
+  assert Value.number(1.0) == Value.integer(1)
+  assert Value.number(-0.0).is_double()
+  assert Value.number(2147483648.0).to_double() == 2147483648.0
+  assert Value.number(0.0 / 0.0) == NAN
+}
+
+test "strings" {
+  let heap = Heap.new()
+  let foo = heap.string("foo")
+  let long = heap.concat(heap.string("a".repeat(40)), heap.string("é😀"))
+  assert heap.length_of(long) == 43
+  assert heap.unit_at(long, 41) == 0xd83d
+  assert heap.text(long).view_of().eq("${"a".repeat(40)}é😀")
+  assert heap.same_text(heap.substring(heap.string("xfoo"), 1, 4), foo)
+  assert heap.compare_text(foo, heap.string("fop")) == .Less
+}
+
+test "keys" {
+  let heap = Heap.new()
+  assert heap.name("foo") == heap.name("foo")
+  assert heap.name("0") == Key.index(0)
+  assert heap.name("4294967294") == Key.index(4294967294)
+  assert heap.name("4294967295").is_name()
+  assert heap.name("01").is_name()
+}
+
+test "objects share shapes until a property is deleted" {
+  let heap = Heap.new()
+  let foo = heap.add_object(Object { kind: .Ordinary })
+  let bar = heap.add_object(Object { kind: .Ordinary })
+  let a = heap.name("a")
+  let b = heap.name("b")
+  for object in [foo, bar] {
+    heap.define(object, a, TRUE, DEFAULT_FLAGS)
+    heap.define(object, b, FALSE, DEFAULT_FLAGS)
+  }
+  assert heap.objects[foo.to_u64()].shape == heap.objects[bar.to_u64()].shape
+  heap.delete(foo, a)
+  assert heap.own_property(foo, a) is .None
+  assert heap.own_property(foo, b) is .Some(slot) && slot.value == FALSE
+  assert heap.own_property(bar, a) is .Some(slot) && slot.value == TRUE
+}
+
+test "keys are ordered by index, then insertion" {
+  let heap = Heap.new()
+  let foo = heap.add_object(Object { kind: .Ordinary })
+  let name = heap.name("b")
+  heap.define(foo, name, TRUE, DEFAULT_FLAGS)
+  heap.define(foo, Key.index(9), TRUE, DEFAULT_FLAGS)
+  heap.define(foo, Key.index(900000), TRUE, DEFAULT_FLAGS)
+  heap.define(foo, Key.index(1), TRUE, DEFAULT_FLAGS)
+  assert heap.own_keys(foo) == [Key.index(1), Key.index(9), Key.index(900000), name]
+}

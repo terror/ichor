@@ -1,0 +1,191 @@
+namespace ichor
+
+pub struct Text {
+  pub length: u32
+  priv bytes: Vec<u8>
+  priv units: Vec<u16>
+  priv left: u32 = 0
+  priv right: u32 = 0
+  priv next: u32 = 0
+  pub interned: bool = false
+  pub marked: bool = false
+}
+
+priv const ROPE_MINIMUM: u32 = 32
+
+priv fn text_of_units(move units: Vec<u16>) -> Text {
+  let length = units.len().to_u32()
+  let wide = units.any { unit => unit > 0xff }
+  if wide { return Text { length, bytes: [], units } }
+  let bytes = Vec.with_capacity<u8>(units.len())
+  for unit in units { bytes.push(unit.to_u8()) }
+  Text { length, bytes, units: [] }
+}
+
+pub fn Text.unit(text: Text, index: u64) -> u32 {
+  if text.units.is_empty() { text.bytes[index].to_u32() } else { text.units[index].to_u32() }
+}
+
+priv fn is_rope(text: Text) -> bool { text.left != 0 }
+
+pub fn utf16_units(source: [u8]) -> Vec<u16> {
+  let units = Vec.with_capacity<u16>(source.len())
+  let at: u64 = 0
+  while at < source.len() {
+    let scalar = ichor.syntax.decode(source, at)
+    at += scalar.width
+    if scalar.value >= 0x10000 {
+      units.push((0xd800 + ((scalar.value - 0x10000) >> 10)).to_u16())
+      units.push((0xdc00 + ((scalar.value - 0x10000) & 0x3ff)).to_u16())
+    } else {
+      units.push(scalar.value.to_u16())
+    }
+  }
+  units
+}
+
+pub fn Heap.add_text(mut heap: Heap, move text: Text) -> u32 {
+  heap.allocated += 64 + text.bytes.len() + text.units.len() * 2
+  if heap.free_strings.try_pop() is .Some(id) {
+    heap.strings[id.to_u64()] = text
+    return id
+  }
+  let id = heap.strings.len().to_u32()
+  heap.strings.push(text)
+  id
+}
+
+pub fn Heap.string(mut heap: Heap, source: [u8]) -> Value {
+  let ascii = true
+  for i in 0..source.len() {
+    if source[i] >= 128 { ascii = false }
+  }
+  if !ascii { return heap.string_of_units(utf16_units(source)) }
+  if source.is_empty() { return Value.string(EMPTY_STRING) }
+  let bytes = Vec.with_capacity<u8>(source.len())
+  bytes.push_bytes(source)
+  Value.string(heap.add_text(Text { length: source.len().to_u32(), bytes, units: [] }))
+}
+
+pub fn Heap.string_of_units(mut heap: Heap, move units: Vec<u16>) -> Value {
+  if units.is_empty() { return Value.string(EMPTY_STRING) }
+  Value.string(heap.add_text(text_of_units(move units)))
+}
+
+pub fn Heap.length_of(heap: Heap, string: Value) -> u32 { heap.strings[string.id().to_u64()].length }
+
+pub fn Heap.flatten(mut heap: Heap, string: Value) {
+  let id = string.id().to_u64()
+  if !is_rope(heap.strings[id]) { return }
+  let units = Vec.with_capacity<u16>(heap.strings[id].length.to_u64())
+  let pending: Vec<u32> = [string.id()]
+  while pending.try_pop() is .Some(id) {
+    let part = id.to_u64()
+    if is_rope(heap.strings[part]) {
+      pending.push(heap.strings[part].right)
+      pending.push(heap.strings[part].left)
+    } else {
+      for i in 0..heap.strings[part].length.to_u64() { units.push(heap.strings[part].unit(i).to_u16()) }
+    }
+  }
+  let flat = text_of_units(move units)
+  heap.strings[id].bytes = std.mem.take(mut flat.bytes)
+  heap.strings[id].units = std.mem.take(mut flat.units)
+  heap.strings[id].left = 0
+  heap.strings[id].right = 0
+}
+
+pub fn Heap.unit_at(mut heap: Heap, string: Value, index: u64) -> u32 {
+  heap.flatten(string)
+  heap.strings[string.id().to_u64()].unit(index)
+}
+
+pub fn Heap.units(mut heap: Heap, string: Value) -> Vec<u16> {
+  heap.flatten(string)
+  let id = string.id().to_u64()
+  let length = heap.strings[id].length.to_u64()
+  let units = Vec.with_capacity<u16>(length)
+  for i in 0..length { units.push(heap.strings[id].unit(i).to_u16()) }
+  units
+}
+
+pub fn Heap.text(mut heap: Heap, string: Value) -> Vec<u8> {
+  let bytes: Vec<u8> = []
+  for unit in heap.units(string) { ichor.syntax.push_scalar(mut bytes, unit.to_u32()) }
+  bytes
+}
+
+pub fn Heap.concat(mut heap: Heap, left: Value, right: Value) -> Value {
+  let a = heap.length_of(left)
+  let b = heap.length_of(right)
+  if a == 0 { return right }
+  if b == 0 { return left }
+  let length = a + b
+  if length >= ROPE_MINIMUM {
+    return Value.string(heap.add_text(Text { length, bytes: [], units: [], left: left.id(), right: right.id() }))
+  }
+  let units = heap.units(left)
+  for unit in heap.units(right) { units.push(unit) }
+  heap.string_of_units(move units)
+}
+
+pub fn Heap.substring(mut heap: Heap, string: Value, start: u64, end: u64) -> Value {
+  if start >= end { return Value.string(EMPTY_STRING) }
+  if start == 0 && end == heap.length_of(string).to_u64() { return string }
+  heap.flatten(string)
+  let id = string.id().to_u64()
+  let units = Vec.with_capacity<u16>(end - start)
+  for i in start..end { units.push(heap.strings[id].unit(i).to_u16()) }
+  heap.string_of_units(move units)
+}
+
+pub fn Heap.same_text(mut heap: Heap, left: Value, right: Value) -> bool {
+  if left == right { return true }
+  let a = left.id().to_u64()
+  let b = right.id().to_u64()
+  if heap.strings[a].length != heap.strings[b].length || heap.strings[a].interned && heap.strings[b].interned { return false }
+  heap.flatten(left)
+  heap.flatten(right)
+  for i in 0..heap.strings[a].length.to_u64() {
+    if heap.strings[a].unit(i) != heap.strings[b].unit(i) { return false }
+  }
+  true
+}
+
+pub fn Heap.compare_text(mut heap: Heap, left: Value, right: Value) -> Ordering {
+  heap.flatten(left)
+  heap.flatten(right)
+  let a = left.id().to_u64()
+  let b = right.id().to_u64()
+  let length = std.num.min(heap.strings[a].length, heap.strings[b].length)
+  for i in 0..length.to_u64() {
+    let x = heap.strings[a].unit(i)
+    let y = heap.strings[b].unit(i)
+    if x != y { return x.cmp(y) }
+  }
+  heap.strings[a].length.cmp(heap.strings[b].length)
+}
+
+@overflow(wrap)
+priv fn hash_text(text: Text) -> u64 {
+  let hash: u64 = 0xcbf2_9ce4_8422_2325
+  for i in 0..text.length.to_u64() { hash = (hash ^ text.unit(i).to_u64()) * 0x100_0000_01b3 }
+  hash
+}
+
+pub fn Heap.intern(mut heap: Heap, string: Value) -> u32 {
+  let id = string.id()
+  if heap.strings[id.to_u64()].interned { return id }
+  heap.flatten(string)
+  let hash = hash_text(heap.strings[id.to_u64()])
+  let first = heap.names.get(hash) ?? NOT_FOUND
+  let candidate = first
+  while candidate != NOT_FOUND {
+    if heap.same_text(string, Value.string(candidate)) { return candidate }
+    candidate = heap.strings[candidate.to_u64()].next
+  }
+  heap.strings[id.to_u64()].interned = true
+  heap.strings[id.to_u64()].next = first
+  heap.names.insert(hash, id)
+  id
+}

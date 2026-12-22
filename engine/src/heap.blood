@@ -1,0 +1,223 @@
+namespace ichor
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum ObjectKind {
+  Ordinary
+  Array
+  Closure
+  Native
+  Bound
+  Error
+  Boolean
+  Number
+  String
+  Symbol
+  Map
+  Set
+  Date
+  Promise
+  Generator
+  Iterator
+  Accessor
+  Arguments
+}
+
+pub struct Object {
+  pub kind: ObjectKind
+  pub extensible: bool = true
+  pub indexed: bool = false
+  pub fixed_length: bool = false
+  pub marked: bool = false
+  pub shape: u32 = 0
+  pub prototype: Value = NULL
+  pub slots: Vec<Value> = []
+  pub elements: Vec<Value> = []
+  pub data: u64 = 0
+}
+
+pub struct Symbol {
+  pub description: Value
+  pub private: bool = false
+}
+
+pub struct Heap {
+  pub objects: Vec<Object>
+  pub strings: Vec<Text>
+  pub symbols: Vec<Symbol>
+  pub cells: Vec<Value>
+  pub shapes: Vec<Shape>
+  priv transitions: Map<Transition, u32>
+  priv names: Map<u64, u32>
+  priv free_strings: Vec<u32>
+  pub allocated: u64
+}
+
+@derive(Copy)
+pub struct Slot {
+  pub value: Value
+  pub flags: u8
+}
+
+pub const EMPTY_STRING: u32 = 1
+
+priv const DENSE_GAP: u64 = 1024
+
+pub fn Heap.new() -> Heap {
+  let heap = Heap {
+    objects: [Object { kind: .Ordinary }],
+    strings: [Text { length: 0, bytes: [], units: [] }, Text { length: 0, bytes: [], units: [] }],
+    symbols: [],
+    cells: [UNDEFINED],
+    shapes: [new_shape([], false)],
+    transitions: Map.new(),
+    names: Map.new(),
+    free_strings: [],
+    allocated: 0,
+  }
+  heap.intern(Value.string(EMPTY_STRING))
+  heap
+}
+
+pub fn Heap.add_object(mut heap: Heap, move object: Object) -> u32 {
+  let id = heap.objects.len().to_u32()
+  heap.allocated += 96 + object.elements.len() * 8
+  heap.objects.push(object)
+  id
+}
+
+pub fn Heap.add_cell(mut heap: Heap, value: Value) -> Value {
+  let id = heap.cells.len().to_u32()
+  heap.allocated += 8
+  heap.cells.push(value)
+  Value.cell(id)
+}
+
+pub fn Heap.name(mut heap: Heap, source: [u8]) -> Key {
+  let string = heap.string(source)
+  heap.key_of_string(string)
+}
+
+priv fn array_index(text: Text) -> u32 {
+  if text.length == 0 || text.length > 10 { return NOT_FOUND }
+  let first = text.unit(0)
+  if first == '0' { return if text.length == 1 { 0 } else { NOT_FOUND } }
+  let value: u64 = 0
+  for i in 0..text.length.to_u64() {
+    let unit = text.unit(i)
+    if unit < '0' || unit > '9' { return NOT_FOUND }
+    value = value * 10 + (unit - '0').to_u64()
+  }
+  if value < NOT_FOUND.to_u64() { value.to_u32() } else { NOT_FOUND }
+}
+
+pub fn Heap.key_of_string(mut heap: Heap, string: Value) -> Key {
+  let id = string.id().to_u64()
+  if !heap.strings[id].interned && heap.strings[id].length <= 10 {
+    heap.flatten(string)
+    let index = array_index(heap.strings[id])
+    if index != NOT_FOUND { return Key.index(index) }
+  }
+  Key.name(heap.intern(string))
+}
+
+pub fn Heap.key_text(mut heap: Heap, key: Key) -> Value {
+  if key.is_index() { return heap.string("${key.id()}") }
+  if key.is_symbol() { return heap.symbols[key.id().to_u64()].description }
+  Value.string(key.id())
+}
+
+pub fn Heap.own_property(heap: Heap, object: u32, key: Key) -> Option<Slot> {
+  let id = object.to_u64()
+  if key.is_index() {
+    let index = key.id().to_u64()
+    if index < heap.objects[id].elements.len() {
+      let value = heap.objects[id].elements[index]
+      if value != HOLE { return .Some(Slot { value, flags: DEFAULT_FLAGS }) }
+    }
+    if !heap.objects[id].indexed { return .None }
+  }
+  let shape = heap.objects[id].shape.to_u64()
+  let slot = heap.shapes[shape].find(key)
+  if slot == NOT_FOUND { return .None }
+  let flags = heap.shapes[shape].properties[slot.to_u64()].flags
+  .Some(Slot { value: heap.objects[id].slots[slot.to_u64()], flags })
+}
+
+pub fn Heap.define(mut heap: Heap, object: u32, key: Key, value: Value, flags: u8) {
+  let id = object.to_u64()
+  if key.is_index() && define_element(mut heap, id, key.id().to_u64(), value, flags) { return }
+  let shape = heap.objects[id].shape
+  let slot = heap.shapes[shape.to_u64()].find(key)
+  if slot != NOT_FOUND {
+    heap.set_flags(object, slot, flags)
+    heap.objects[id].slots[slot.to_u64()] = value
+    return
+  }
+  let next = heap.extend_shape(shape, key, flags)
+  heap.objects[id].shape = next
+  heap.objects[id].slots.push(value)
+  heap.allocated += 8
+}
+
+priv fn define_element(mut heap: Heap, id: u64, index: u64, value: Value, flags: u8) -> bool {
+  let length = heap.objects[id].elements.len()
+  if flags == DEFAULT_FLAGS && !heap.objects[id].indexed && index <= length + DENSE_GAP {
+    if index < length {
+      heap.objects[id].elements[index] = value
+    } else {
+      while heap.objects[id].elements.len() < index { heap.objects[id].elements.push(HOLE) }
+      heap.objects[id].elements.push(value)
+      heap.allocated += (index + 1 - length) * 8
+    }
+    return true
+  }
+  heap.spill_elements(id.to_u32())
+  false
+}
+
+pub fn Heap.spill_elements(mut heap: Heap, object: u32) {
+  let id = object.to_u64()
+  if heap.objects[id].indexed { return }
+  heap.objects[id].indexed = true
+  let elements = std.mem.take(mut heap.objects[id].elements)
+  heap.own_shape(object)
+  for i in 0..elements.len() {
+    if elements[i] != HOLE { heap.define(object, Key.index(i.to_u32()), elements[i], DEFAULT_FLAGS) }
+  }
+}
+
+pub fn Heap.delete(mut heap: Heap, object: u32, key: Key) {
+  let id = object.to_u64()
+  if key.is_index() && !heap.objects[id].indexed {
+    let index = key.id().to_u64()
+    if index < heap.objects[id].elements.len() { heap.objects[id].elements[index] = HOLE }
+    return
+  }
+  heap.remove_property(object, key)
+}
+
+pub fn Heap.own_keys(heap: Heap, object: u32) -> Vec<Key> {
+  let id = object.to_u64()
+  let indices: Vec<u32> = []
+  let names: Vec<Key> = []
+  let symbols: Vec<Key> = []
+  for i in 0..heap.objects[id].elements.len() {
+    if heap.objects[id].elements[i] != HOLE { indices.push(i.to_u32()) }
+  }
+  for property in heap.shapes[heap.objects[id].shape.to_u64()].properties {
+    if property.key.is_index() {
+      indices.push(property.key.id())
+    } else if property.key.is_name() {
+      names.push(property.key)
+    } else if !heap.symbols[property.key.id().to_u64()].private {
+      symbols.push(property.key)
+    }
+  }
+  if heap.objects[id].indexed { indices.sort() }
+  let keys: Vec<Key> = []
+  for index in indices { keys.push(Key.index(index)) }
+  for name in names { keys.push(name) }
+  for symbol in symbols { keys.push(symbol) }
+  keys
+}

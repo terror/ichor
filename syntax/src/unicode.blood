@@ -3,9 +3,9 @@ namespace ichor.syntax
 priv const REPLACEMENT: u32 = 0xfffd
 
 @derive(Copy)
-priv struct Scalar {
-  value: u32
-  width: u64
+pub struct Scalar {
+  pub value: u32
+  pub width: u64
 }
 
 priv fn in_table(table: [u32], value: u32) -> bool {
@@ -64,7 +64,7 @@ priv fn hex_value(byte: u8) -> u32 {
 }
 
 @overflow(wrap)
-priv fn decode(bytes: [u8], at: u64) -> Scalar {
+pub fn decode(bytes: [u8], at: u64) -> Scalar {
   let lead = bytes[at]
   if lead < 0x80 { return Scalar { value: lead.to_u32(), width: 1 } }
   let count: u64 = if lead >= 0xf0 && lead < 0xf8 { 3 } else if lead >= 0xe0 && lead < 0xf0 { 2 } else if lead >= 0xc0 && lead < 0xe0 { 1 } else { 0 }
@@ -80,7 +80,7 @@ priv fn decode(bytes: [u8], at: u64) -> Scalar {
 }
 
 @overflow(wrap)
-priv fn push_scalar(mut bytes: Vec<u8>, value: u32) {
+pub fn push_scalar(mut bytes: Vec<u8>, value: u32) {
   let scalar = value
   if value >= 0xdc00 && value <= 0xdfff {
     let length = bytes.len()
