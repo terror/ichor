@@ -9,6 +9,7 @@ pub enum Verdict {
 priv fn check_variant(source: str, options: ichor.syntax.Options, rejected: bool, label: str) -> Verdict {
   let output = ichor.syntax.parse(source, options)
   if output.errors.is_empty() {
+    let _ = ichor.syntax.analyze(output.tree)
     return if rejected { .Fail("$label: accepted invalid source") } else { .Pass }
   }
   if rejected { return .Pass }
