@@ -1,0 +1,363 @@
+namespace ichor
+
+priv const DATE_GETTERS: [(str, u32); 20] = [
+  ("getTime", 0),
+  ("valueOf", 0),
+  ("getTimezoneOffset", 0),
+  ("getFullYear", 0),
+  ("getMonth", 0),
+  ("getDate", 0),
+  ("getHours", 0),
+  ("getMinutes", 0),
+  ("getSeconds", 0),
+  ("getMilliseconds", 0),
+  ("getDay", 0),
+  ("getUTCFullYear", 0),
+  ("getUTCMonth", 0),
+  ("getUTCDate", 0),
+  ("getUTCHours", 0),
+  ("getUTCMinutes", 0),
+  ("getUTCSeconds", 0),
+  ("getUTCMilliseconds", 0),
+  ("getUTCDay", 0),
+  ("getYear", 0),
+]
+
+priv const DATE_SETTERS: [(str, u32); 15] = [
+  ("setFullYear", 3),
+  ("setMonth", 2),
+  ("setDate", 1),
+  ("setHours", 4),
+  ("setMinutes", 3),
+  ("setSeconds", 2),
+  ("setMilliseconds", 1),
+  ("setUTCFullYear", 3),
+  ("setUTCMonth", 2),
+  ("setUTCDate", 1),
+  ("setUTCHours", 4),
+  ("setUTCMinutes", 3),
+  ("setUTCSeconds", 2),
+  ("setUTCMilliseconds", 1),
+  ("setTime", 1),
+]
+
+priv const DATE_TEXTS: [(str, u32); 9] = [
+  ("toString", 0),
+  ("toDateString", 0),
+  ("toTimeString", 0),
+  ("toISOString", 0),
+  ("toUTCString", 0),
+  ("toJSON", 1),
+  ("toLocaleString", 0),
+  ("toLocaleDateString", 0),
+  ("toLocaleTimeString", 0),
+]
+
+priv const DAY_NAMES: [str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+priv const MONTH_NAMES: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+priv const DAY: f64 = 86400000.0
+
+@derive(Copy)
+priv struct Moment {
+  year: f64
+  month: f64
+  day: f64
+  hour: f64
+  minute: f64
+  second: f64
+  millisecond: f64
+  weekday: f64
+}
+
+priv fn floor_div(a: f64, b: f64) -> f64 { std.f64.floor(a / b) }
+
+priv fn floor_mod(a: f64, b: f64) -> f64 { a - b * std.f64.floor(a / b) }
+
+priv fn days_from_civil(year: f64, month: f64) -> f64 {
+  let y = if month < 2.0 { year - 1.0 } else { year }
+  let era = floor_div(y, 400.0)
+  let of_era = y - era * 400.0
+  let shifted = floor_mod(month + 10.0, 12.0)
+  let of_year = std.f64.floor((153.0 * shifted + 2.0) / 5.0)
+  era * 146097.0 + of_era * 365.0 + floor_div(of_era, 4.0) - floor_div(of_era, 100.0) + of_year - 719468.0
+}
+
+priv fn make_time(year: f64, month: f64, day: f64, hour: f64, minute: f64, second: f64, millisecond: f64) -> f64 {
+  let total = year + month + day + hour + minute + second + millisecond
+  if !total.is_finite() || std.f64.abs(year) > 400000.0 || std.f64.abs(month) > 10000000.0 { return std.f64.NAN }
+  let month = std.f64.trunc(month)
+  let year = std.f64.trunc(year) + floor_div(month, 12.0)
+  let days = days_from_civil(year, floor_mod(month, 12.0)) + std.f64.trunc(day) - 1.0
+  days * DAY + std.f64.trunc(hour) * 3600000.0 + std.f64.trunc(minute) * 60000.0 + std.f64.trunc(second) * 1000.0 + std.f64.trunc(millisecond)
+}
+
+priv fn split_time(time: f64) -> Moment {
+  let days = floor_div(time, DAY)
+  let rest = floor_mod(time, DAY)
+  let z = days + 719468.0
+  let era = floor_div(z, 146097.0)
+  let of_era = z - era * 146097.0
+  let year_of_era = std.f64.floor((of_era - floor_div(of_era, 1460.0) + floor_div(of_era, 36524.0) - floor_div(of_era, 146096.0)) / 365.0)
+  let of_year = of_era - (365.0 * year_of_era + floor_div(year_of_era, 4.0) - floor_div(year_of_era, 100.0))
+  let shifted = std.f64.floor((5.0 * of_year + 2.0) / 153.0)
+  let day = of_year - std.f64.floor((153.0 * shifted + 2.0) / 5.0) + 1.0
+  let month = if shifted < 10.0 { shifted + 2.0 } else { shifted - 10.0 }
+  let year = year_of_era + era * 400.0 + (if month < 2.0 { 1.0 } else { 0.0 })
+  Moment {
+    year,
+    month,
+    day,
+    hour: floor_div(rest, 3600000.0),
+    minute: floor_mod(floor_div(rest, 60000.0), 60.0),
+    second: floor_mod(floor_div(rest, 1000.0), 60.0),
+    millisecond: floor_mod(rest, 1000.0),
+    weekday: floor_mod(days + 4.0, 7.0),
+  }
+}
+
+priv fn clip_time(time: f64) -> f64 { if !time.is_finite() || std.f64.abs(time) > 8640000000000000.0 { std.f64.NAN } else { std.f64.trunc(time) + 0.0 } }
+
+priv fn date_from_arguments(mut vm: Vm, call: Call) -> f64 fails { Throw } {
+  let parts: [f64; 7] = [std.f64.NAN, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+  for i in 0..std.num.min(call.count, 7) { parts[i] = to_number(mut vm, argument(vm, call, i))? }
+  let year = std.f64.trunc(parts[0])
+  let year = if year >= 0.0 && year <= 99.0 { 1900.0 + year } else { parts[0] }
+  make_time(year, parts[1], parts[2], parts[3], parts[4], parts[5], parts[6])
+}
+
+priv fn date_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let zone = vm.zone * 60000.0
+  if call.target == UNDEFINED { return vm.heap.string(date_string(std.f64.floor(vm.now), vm.zone, 0)) }
+  let first = argument(vm, call, 0)
+  let time = if call.count == 0 { std.f64.floor(vm.now) } else if call.count > 1 { date_from_arguments(mut vm, call)? + zone } else if kind_of(vm, first) == .Date {
+    vm.heap.objects[first.id().to_u64()].inner.to_double()
+  } else {
+    let primitive = to_primitive(mut vm, first, .Default)?
+    if primitive.is_string() { parse_date(vm.heap.text(primitive), vm.zone) } else { to_number(mut vm, primitive)? }
+  }
+  let prototype = prototype_from(mut vm, call.target, vm.realm.date)?
+  wrap_primitive(mut vm, .Date, prototype, Value.number(clip_time(time)))
+}
+
+priv fn this_time(mut vm: Vm, call: Call) -> f64 fails { Throw } {
+  if kind_of(vm, call.receiver) != .Date { fail type_error(mut vm, "this is not a Date object.") }
+  vm.heap.objects[call.receiver.id().to_u64()].inner.to_double()
+}
+
+priv fn date_get(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let time = this_time(mut vm, call)?
+  if call.magic < 2 || time != time { return Value.number(time) }
+  if call.magic == 2 { return Value.number(vm.zone) }
+  let local = call.magic < 11 || call.magic == 19
+  let moment = split_time(if local { time - vm.zone * 60000.0 } else { time })
+  Value.number(match if call.magic == 19 { 19 } else if local { call.magic - 3 } else { call.magic - 11 } {
+    0 => moment.year
+    1 => moment.month
+    2 => moment.day
+    3 => moment.hour
+    4 => moment.minute
+    5 => moment.second
+    6 => moment.millisecond
+    7 => moment.weekday
+    _ => moment.year - 1900.0
+  })
+}
+
+priv fn date_set(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let time = this_time(mut vm, call)?
+  let first = to_number(mut vm, argument(vm, call, 0))?
+  let local = call.magic < 7
+  let zone = if local { vm.zone * 60000.0 } else { 0.0 }
+  let result = if call.magic == 14 { first } else {
+    let field = (call.magic % 7).to_u64()
+    let start = split_time(if time != time && field == 0 { 0.0 } else { time - zone })
+    let parts: [f64; 7] = [start.year, start.month, start.day, start.hour, start.minute, start.second, start.millisecond]
+    parts[field] = first
+    let last: u64 = if field < 3 { 2 } else { 6 }
+    for i in 1..std.num.max(call.count, 1) {
+      if field + i > last { break }
+      parts[field + i] = to_number(mut vm, argument(vm, call, i))?
+    }
+    make_time(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts[6]) + zone
+  }
+  let result = Value.number(clip_time(result))
+  vm.heap.objects[call.receiver.id().to_u64()].inner = result
+  result
+}
+
+priv fn padded(number: f64, width: u64) -> str {
+  let text = "${std.f64.abs(number).to_i64()}"
+  let result = ""
+  push_zeros(mut result, width.to_i64() - text.len().to_i64())
+  result.push(text)
+  result
+}
+
+priv fn iso_text(time: f64) -> str {
+  let m = split_time(time)
+  let year = if m.year >= 0.0 && m.year <= 9999.0 { padded(m.year, 4) } else if m.year < 0.0 { "-${padded(m.year, 6)}" } else { "+${padded(m.year, 6)}" }
+  "$year-${padded(m.month + 1.0, 2)}-${padded(m.day, 2)}T${padded(m.hour, 2)}:${padded(m.minute, 2)}:${padded(m.second, 2)}.${padded(m.millisecond, 3)}Z"
+}
+
+priv fn date_text(time: f64) -> str { if time != time { "Invalid Date" } else { iso_text(time) } }
+
+priv fn date_string(time: f64, zone: f64, kind: u8) -> str {
+  if time != time { return "Invalid Date" }
+  let m = split_time(if kind == 4 { time } else { time - zone * 60000.0 })
+  let weekday = DAY_NAMES[m.weekday.to_u64()]
+  let month = MONTH_NAMES[m.month.to_u64()]
+  let year = if m.year < 0.0 { "-${padded(m.year, 6)}" } else { padded(m.year, 4) }
+  let clock = "${padded(m.hour, 2)}:${padded(m.minute, 2)}:${padded(m.second, 2)}"
+  let day = padded(m.day, 2)
+  if kind == 4 { return "$weekday, $day $month $year $clock GMT" }
+  let sign = if zone > 0.0 { "-" } else { "+" }
+  let offset = std.f64.abs(zone)
+  let offset = "$sign${padded(std.f64.floor(offset / 60.0), 2)}${padded(floor_mod(offset, 60.0), 2)}"
+  if kind == 1 { return "$weekday $month $day $year" }
+  if kind == 2 { return "$clock GMT$offset" }
+  if kind >= 6 {
+    let hour = floor_mod(m.hour + 11.0, 12.0) + 1.0
+    let half = if m.hour < 12.0 { "AM" } else { "PM" }
+    let date = "${(m.month + 1.0).to_i64()}/${m.day.to_i64()}/${m.year.to_i64()}"
+    let clock = "${hour.to_i64()}:${padded(m.minute, 2)}:${padded(m.second, 2)} $half"
+    return if kind == 7 { date } else if kind == 8 { clock } else { "$date, $clock" }
+  }
+  "$weekday $month $day $year $clock GMT$offset"
+}
+
+priv fn date_format(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  if call.magic == 5 {
+    let object = to_object(mut vm, call.receiver)?
+    let primitive = to_primitive(mut vm, object, .Number)?
+    if primitive.is_number() && !primitive.to_double().is_finite() { return NULL }
+    let method = get(mut vm, object, vm.heap.name("toISOString"))?
+    return invoke(mut vm, method, object, [])?
+  }
+  let time = this_time(mut vm, call)?
+  if call.magic == 3 {
+    if time != time { fail range_error(mut vm, "Invalid time value") }
+    return vm.heap.string(iso_text(time))
+  }
+  vm.heap.string(date_string(time, vm.zone, call.magic))
+}
+
+priv struct DateReader {
+  text: Vec<u8>
+  at: u64
+}
+
+priv fn read_digits(mut reader: DateReader, count: u64) -> f64 {
+  let value = 0.0
+  for _ in 0..count {
+    if reader.at >= reader.text.len() || reader.text[reader.at] < '0' || reader.text[reader.at] > '9' { return std.f64.NAN }
+    value = value * 10.0 + (reader.text[reader.at] - '0').to_f64()
+    reader.at += 1
+  }
+  value
+}
+
+priv fn eat_byte(mut reader: DateReader, byte: u8) -> bool {
+  if reader.at < reader.text.len() && reader.text[reader.at] == byte {
+    reader.at += 1
+    return true
+  }
+  false
+}
+
+priv fn parse_iso(source: [u8], zone: f64) -> f64 {
+  let reader = DateReader { text: source.to_vec(), at: 0 }
+  let minus = eat_byte(mut reader, '-')
+  let signed = minus || eat_byte(mut reader, '+')
+  let year = read_digits(mut reader, if signed { 6 } else { 4 })
+  if minus && year == 0.0 { return std.f64.NAN }
+  let month = if eat_byte(mut reader, '-') { read_digits(mut reader, 2) } else { 1.0 }
+  let day = if eat_byte(mut reader, '-') { read_digits(mut reader, 2) } else { 1.0 }
+  if !(month >= 1.0 && month <= 12.0 && day >= 1.0 && day <= 31.0) { return std.f64.NAN }
+  let year = if minus { -year } else { year }
+  if !eat_byte(mut reader, 'T') && !eat_byte(mut reader, 't') && !eat_byte(mut reader, ' ') {
+    if reader.at != reader.text.len() { return std.f64.NAN }
+    return make_time(year, month - 1.0, day, 0.0, 0.0, 0.0, 0.0)
+  }
+  let hour = read_digits(mut reader, 2)
+  if !eat_byte(mut reader, ':') { return std.f64.NAN }
+  let minute = read_digits(mut reader, 2)
+  let second = if eat_byte(mut reader, ':') { read_digits(mut reader, 2) } else { 0.0 }
+  let millisecond = 0.0
+  if eat_byte(mut reader, '.') {
+    let scale = 100.0
+    while reader.at < reader.text.len() && reader.text[reader.at] >= '0' && reader.text[reader.at] <= '9' {
+      millisecond += (reader.text[reader.at] - '0').to_f64() * scale
+      scale /= 10.0
+      reader.at += 1
+    }
+  }
+  if !(hour <= 24.0 && minute <= 59.0 && second <= 59.0) || hour == 24.0 && minute + second + millisecond > 0.0 { return std.f64.NAN }
+  let offset = if eat_byte(mut reader, 'Z') || eat_byte(mut reader, 'z') { 0.0 } else if reader.at == reader.text.len() { zone } else {
+    let behind = eat_byte(mut reader, '-')
+    if !behind && !eat_byte(mut reader, '+') { return std.f64.NAN }
+    let hours = read_digits(mut reader, 2)
+    let _ = eat_byte(mut reader, ':')
+    let minutes = read_digits(mut reader, 2)
+    let offset = hours * 60.0 + minutes
+    if behind { offset } else { -offset }
+  }
+  if reader.at != reader.text.len() { return std.f64.NAN }
+  make_time(year, month - 1.0, day, hour, minute, second, std.f64.floor(millisecond)) + offset * 60000.0
+}
+
+priv fn parse_date(source: [u8], zone: f64) -> f64 {
+  let text = trim_space(source)
+  let iso = parse_iso(text, zone)
+  if iso == iso { return clip_time(iso) }
+  let words: Vec<str> = []
+  let word = ""
+  for i in 0..text.len() + 1 {
+    let byte = if i < text.len() { text[i] } else { ' ' }
+    if byte == ' ' || byte == ',' || byte == '/' || byte == '(' || byte == ')' {
+      if !word.is_empty() { words.push(std.mem.take(mut word)) }
+    } else {
+      word.push_scalar(byte.to_u32())
+    }
+  }
+  let month = -1.0
+  let numbers: Vec<f64> = []
+  let clock: [f64; 3] = [0.0, 0.0, 0.0]
+  let offset = zone
+  for word in words {
+    let name = std.text.lower(word)
+    if word.contains(":") {
+      let reader = DateReader { text: std.bytes.of_str(word), at: 0 }
+      for i in 0..3 {
+        clock[i] = read_digits(mut reader, 2)
+        if !eat_byte(mut reader, ':') { break }
+      }
+    } else if name == "pm" || name == "am" {
+      if clock[0] == 12.0 { clock[0] = 0.0 }
+      if name == "pm" { clock[0] += 12.0 }
+    } else if name.starts_with("gmt") || name.starts_with("utc") || name == "z" {
+      offset = 0.0
+      if name.len() == 8 {
+        let reader = DateReader { text: std.bytes.of_str(name), at: 4 }
+        let hours = read_digits(mut reader, 2)
+        let minutes = read_digits(mut reader, 2)
+        offset = (hours * 60.0 + minutes) * (if name.byte(3) == '-' { 1.0 } else { -1.0 })
+      }
+    } else if parse_float(word) == parse_float(word) {
+      numbers.push(parse_float(word))
+    } else {
+      for i in 0..12 {
+        if name.starts_with(std.text.lower(MONTH_NAMES[i])) { month = i.to_f64() }
+      }
+    }
+  }
+  if month < 0.0 {
+    if numbers.len() < 3 { return std.f64.NAN }
+    return clip_time(make_time(numbers[2], numbers[0] - 1.0, numbers[1], clock[0], clock[1], clock[2], 0.0) + offset * 60000.0)
+  }
+  if numbers.len() < 2 { return std.f64.NAN }
+  let day = if numbers[0] > 31.0 { numbers[1] } else { numbers[0] }
+  let year = if numbers[0] > 31.0 { numbers[0] } else { numbers[1] }
+  clip_time(make_time(year, month, day, clock[0], clock[1], clock[2], 0.0) + offset * 60000.0)
+}

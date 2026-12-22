@@ -1,0 +1,227 @@
+namespace ichor
+
+priv struct Marker {
+  pending: Vec<Value>
+  cells: Vec<bool>
+}
+
+priv fn trace(mut vm: Vm, mut m: Marker, value: Value) {
+  if value.is_object() {
+    let id = value.id().to_u64()
+    if vm.heap.objects[id].marked { return }
+    vm.heap.objects[id].marked = true
+    m.pending.push(value)
+  } else if value.is_string() {
+    let id = value.id().to_u64()
+    if vm.heap.strings[id].marked { return }
+    vm.heap.strings[id].marked = true
+    if vm.heap.strings[id].left != 0 { m.pending.push(value) }
+  } else if value.is_cell() {
+    let id = value.id().to_u64()
+    if m.cells[id] { return }
+    m.cells[id] = true
+    m.pending.push(value)
+  }
+}
+
+priv fn mark_coroutine(mut vm: Vm, mut m: Marker, coroutine: u32) {
+  let id = coroutine.to_u64()
+  if id == 0 || vm.coroutines[id].marked { return }
+  vm.coroutines[id].marked = true
+  trace(mut vm, mut m, vm.coroutines[id].promise)
+  trace(mut vm, mut m, vm.coroutines[id].object)
+  for i in 0..vm.coroutines[id].registers.len() { trace(mut vm, mut m, vm.coroutines[id].registers[i]) }
+  for i in 0..vm.coroutines[id].queue.len() {
+    trace(mut vm, mut m, vm.coroutines[id].queue[i].value)
+    trace(mut vm, mut m, vm.coroutines[id].queue[i].promise)
+  }
+  let values: Vec<Value> = []
+  if vm.coroutines[id].frame is .Some(frame) {
+    values.push(frame.callee)
+    values.push(frame.target)
+    for value in frame.extra { values.push(value) }
+  }
+  for value in values { trace(mut vm, mut m, value) }
+}
+
+priv fn mark_capability(mut vm: Vm, mut m: Marker, capability: Capability) {
+  trace(mut vm, mut m, capability.promise)
+  trace(mut vm, mut m, capability.resolve)
+  trace(mut vm, mut m, capability.reject)
+}
+
+priv fn mark_reaction(mut vm: Vm, mut m: Marker, reaction: Reaction) {
+  mark_capability(mut vm, mut m, reaction.capability)
+  trace(mut vm, mut m, reaction.fulfilled)
+  trace(mut vm, mut m, reaction.rejected)
+  mark_coroutine(mut vm, mut m, reaction.coroutine)
+}
+
+priv fn mark_key(mut vm: Vm, mut m: Marker, key: Key) {
+  if key.is_name() { trace(mut vm, mut m, Value.string(key.id())) }
+}
+
+priv fn mark_roots(mut vm: Vm, mut m: Marker) {
+  trace(mut vm, mut m, Value.string(0))
+  trace(mut vm, mut m, Value.string(EMPTY_STRING))
+  for i in 0..vm.top { trace(mut vm, mut m, vm.stack[i]) }
+  for i in 0..vm.roots.len() { trace(mut vm, mut m, vm.roots[i]) }
+  for i in 0..vm.frames.len() {
+    trace(mut vm, mut m, vm.frames[i].callee)
+    trace(mut vm, mut m, vm.frames[i].target)
+    mark_coroutine(mut vm, mut m, vm.frames[i].coroutine)
+    for n in 0..vm.frames[i].extra.len() { trace(mut vm, mut m, vm.frames[i].extra[n]) }
+  }
+  for i in 0..vm.program.constants.len() { trace(mut vm, mut m, vm.program.constants[i]) }
+  for i in 0..vm.program.keys.len() { mark_key(mut vm, mut m, vm.program.keys[i]) }
+  for i in 0..vm.program.codes.len() {
+    trace(mut vm, mut m, vm.program.codes[i].name)
+    for n in 0..vm.program.codes[i].templates.len() {
+      trace(mut vm, mut m, vm.program.codes[i].templates[n].object)
+      for k in 0..vm.program.codes[i].templates[n].raw.len() {
+        trace(mut vm, mut m, vm.program.codes[i].templates[n].raw[k])
+        trace(mut vm, mut m, vm.program.codes[i].templates[n].cooked[k])
+      }
+    }
+  }
+  for i in 0..vm.heap.symbols.len() { trace(mut vm, mut m, vm.heap.symbols[i].description) }
+  for binding in vm.lexicals.values() { trace(mut vm, mut m, Value.cell(binding.cell)) }
+  for key in vm.lexicals.keys() { mark_key(mut vm, mut m, key) }
+  for id in vm.registry.keys() { trace(mut vm, mut m, Value.string(id)) }
+  let jobs: Vec<Job> = []
+  while vm.jobs.pop_front() is .Some(job) { jobs.push(job) }
+  for job in jobs {
+    mark_reaction(mut vm, mut m, job.reaction)
+    trace(mut vm, mut m, job.value)
+    trace(mut vm, mut m, job.thenable)
+    trace(mut vm, mut m, job.then)
+    vm.jobs.push_back(move job)
+  }
+  for i in 0..vm.timers.len() {
+    trace(mut vm, mut m, vm.timers[i].callback)
+    trace(mut vm, mut m, vm.timers[i].argument)
+  }
+  for i in 0..vm.rejections.len() { trace(mut vm, mut m, vm.rejections[i]) }
+  trace(mut vm, mut m, vm.thrown)
+  trace(mut vm, mut m, vm.result)
+  trace(mut vm, mut m, vm.completion)
+  let settling = vm.settling
+  mark_capability(mut vm, mut m, settling)
+}
+
+priv fn trace_object(mut vm: Vm, mut m: Marker, id: u64) {
+  trace(mut vm, mut m, vm.heap.objects[id].prototype)
+  trace(mut vm, mut m, vm.heap.objects[id].inner)
+  for i in 0..vm.heap.objects[id].slots.len() { trace(mut vm, mut m, vm.heap.objects[id].slots[i]) }
+  for i in 0..vm.heap.objects[id].elements.len() { trace(mut vm, mut m, vm.heap.objects[id].elements[i]) }
+  let data = vm.heap.objects[id].data
+  match vm.heap.objects[id].kind {
+    .Closure | .Bound => {
+      trace(mut vm, mut m, vm.closures[data].fields)
+      for i in 0..vm.closures[data].captures.len() { trace(mut vm, mut m, vm.closures[data].captures[i]) }
+    }
+    .Promise => {
+      trace(mut vm, mut m, vm.promises[data].result)
+      for i in 0..vm.promises[data].reactions.len() { mark_reaction(mut vm, mut m, vm.promises[data].reactions[i]) }
+    }
+    .Generator | .AsyncGenerator => mark_coroutine(mut vm, mut m, data.to_u32())
+    .Map | .Set | .WeakMap | .WeakSet => {
+      for i in 0..vm.tables[data].entries.len() { trace(mut vm, mut m, vm.tables[data].entries[i]) }
+    }
+    _ => {}
+  }
+}
+
+priv fn collect(mut vm: Vm) {
+  let m = Marker { pending: [], cells: Vec.filled(vm.heap.cells.len(), false) }
+  mark_roots(mut vm, mut m)
+  for i in 0..vm.heap.shapes.len() {
+    for n in 0..vm.heap.shapes[i].properties.len() { mark_key(mut vm, mut m, vm.heap.shapes[i].properties[n].key) }
+  }
+  while m.pending.try_pop() is .Some(value) {
+    let id = value.id().to_u64()
+    if value.is_object() { trace_object(mut vm, mut m, id) } else if value.is_cell() { trace(mut vm, mut m, vm.heap.cells[id]) } else {
+      trace(mut vm, mut m, Value.string(vm.heap.strings[id].left))
+      trace(mut vm, mut m, Value.string(vm.heap.strings[id].right))
+    }
+  }
+  let live = sweep_objects(mut vm) + sweep_strings(mut vm)
+  vm.heap.free_cells.clear()
+  for i in 1..m.cells.len() {
+    if m.cells[i] { live += 16 } else {
+      vm.heap.cells[i] = UNDEFINED
+      vm.heap.free_cells.push(i.to_u32())
+    }
+  }
+  vm.free_coroutines.clear()
+  for i in 1..vm.coroutines.len() {
+    if vm.coroutines[i].marked {
+      vm.coroutines[i].marked = false
+      live += 160 + vm.coroutines[i].registers.len() * 8
+    } else {
+      vm.coroutines[i] = Coroutine {}
+      vm.free_coroutines.push(i.to_u32())
+    }
+  }
+  vm.heap.live = live
+  vm.heap.allocated = live
+  vm.heap.threshold = std.num.max(live * 2, 32_000_000)
+}
+
+priv fn sweep_objects(mut vm: Vm) -> u64 {
+  let live: u64 = 0
+  vm.heap.free_objects.clear()
+  for i in 1..vm.heap.objects.len() {
+    if vm.heap.objects[i].marked {
+      vm.heap.objects[i].marked = false
+      live += 112 + (vm.heap.objects[i].slots.len() + vm.heap.objects[i].elements.len()) * 8
+      continue
+    }
+    vm.heap.free_objects.push(i.to_u32())
+    if vm.heap.objects[i].kind == .Free { continue }
+    let data = vm.heap.objects[i].data
+    match vm.heap.objects[i].kind {
+      .Closure | .Bound => {
+        vm.closures[data] = Closure { code: 0, captures: [] }
+        vm.free_closures.push(data.to_u32())
+      }
+      .Promise => {
+        vm.promises[data] = Promise {}
+        vm.free_promises.push(data.to_u32())
+      }
+      .Map | .Set | .WeakMap | .WeakSet => {
+        vm.tables[data] = Table { entries: [], index: Map.new() }
+        vm.free_tables.push(data.to_u32())
+      }
+      _ => {}
+    }
+    let shape = vm.heap.objects[i].shape
+    if vm.heap.shapes[shape.to_u64()].unique {
+      vm.heap.shapes[shape.to_u64()] = new_shape([], true)
+      vm.heap.free_shapes.push(shape)
+    }
+    vm.heap.objects[i] = Object { kind: .Free }
+  }
+  live
+}
+
+priv fn sweep_strings(mut vm: Vm) -> u64 {
+  let live: u64 = 0
+  vm.heap.free_strings.clear()
+  vm.heap.names.clear()
+  for i in 0..vm.heap.strings.len() {
+    if vm.heap.strings[i].marked {
+      vm.heap.strings[i].marked = false
+      live += 64 + vm.heap.strings[i].bytes.len() + vm.heap.strings[i].units.len() * 2
+      if vm.heap.strings[i].interned {
+        let hash = vm.heap.strings[i].hash
+        vm.heap.strings[i].next = vm.heap.names.get(hash) ?? NOT_FOUND
+        vm.heap.names.insert(hash, i.to_u32())
+      }
+      continue
+    }
+    vm.heap.free_strings.push(i.to_u32())
+    vm.heap.strings[i] = Text { length: 0, bytes: [], units: [] }
+  }
+  live
+}

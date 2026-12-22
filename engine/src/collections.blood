@@ -1,0 +1,141 @@
+namespace ichor
+
+priv fn table_key(mut vm: Vm, value: Value) -> u64 {
+  if value.is_string() { return Value.string(vm.heap.intern(value)).bits }
+  if value.is_number() && value.to_double() == 0.0 { return Value.integer(0).bits }
+  value.bits
+}
+
+priv fn new_table(mut vm: Vm) -> u64 {
+  if vm.free_tables.try_pop() is .Some(id) { return id.to_u64() }
+  vm.tables.push(Table { entries: [], index: Map.new() })
+  vm.tables.len() - 1
+}
+
+priv fn collection_kind(magic: u8) -> ObjectKind {
+  match magic {
+    0 => .Map
+    1 => .Set
+    2 => .WeakMap
+    _ => .WeakSet
+  }
+}
+
+priv fn table_set(mut vm: Vm, table: u64, key: Value, value: Value) {
+  let hash = table_key(mut vm, key)
+  let key = if key.is_number() && key.to_double() == 0.0 { Value.integer(0) } else { key }
+  if vm.tables[table].index.lookup(hash) is .Some(at) {
+    vm.tables[table].entries[at.to_u64() * 2 + 1] = value
+    return
+  }
+  vm.heap.allocated += 48
+  let at = vm.tables[table].entries.len() / 2
+  vm.tables[table].entries.push(key)
+  vm.tables[table].entries.push(value)
+  vm.tables[table].index.insert(hash, at.to_u32())
+  vm.tables[table].size += 1
+}
+
+priv fn table_delete(mut vm: Vm, table: u64, key: Value) -> bool {
+  let hash = table_key(mut vm, key)
+  let at = vm.tables[table].index.take_or(hash, NOT_FOUND)
+  if at == NOT_FOUND { return false }
+  vm.tables[table].entries[at.to_u64() * 2] = HOLE
+  vm.tables[table].entries[at.to_u64() * 2 + 1] = UNDEFINED
+  vm.tables[table].size -= 1
+  if vm.tables[table].entries.len() > 64 && vm.tables[table].size * 4 < vm.tables[table].entries.len() { compact(mut vm, table) }
+  true
+}
+
+priv fn compact(mut vm: Vm, table: u64) {
+  let old = std.mem.take(mut vm.tables[table].entries)
+  let moved: Vec<u64> = []
+  let entries: Vec<Value> = []
+  vm.tables[table].index.clear()
+  for i in 0..old.len() / 2 {
+    moved.push(entries.len() / 2)
+    if old[i * 2] == HOLE { continue }
+    let hash = table_key(mut vm, old[i * 2])
+    vm.tables[table].index.insert(hash, (entries.len() / 2).to_u32())
+    entries.push(old[i * 2])
+    entries.push(old[i * 2 + 1])
+  }
+  moved.push(entries.len() / 2)
+  vm.tables[table].entries = entries
+  let iterators = std.mem.take(mut vm.tables[table].iterators)
+  let kept: Vec<u32> = []
+  for iterator in iterators {
+    let id = iterator.to_u64()
+    if vm.heap.objects[id].kind != .Iterator || vm.heap.objects[id].inner == UNDEFINED || vm.heap.objects[vm.heap.objects[id].inner.id().to_u64()].data != table { continue }
+    let position = vm.heap.objects[id].data >> 2
+    vm.heap.objects[id].data = moved[std.num.min(position, moved.len() - 1)] << 2 | vm.heap.objects[id].data & 3
+    kept.push(iterator)
+  }
+  vm.tables[table].iterators = kept
+}
+
+priv fn collection_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let kind = call.magic
+  if call.target == UNDEFINED {
+    let name = function_name(mut vm, call.callee)
+    fail type_error(mut vm, "Constructor $name requires 'new'")
+  }
+  let prototype = prototype_from(mut vm, call.target, vm.realm.collections[kind.to_u64()])?
+  let data = new_table(mut vm)
+  let result = Value.object(vm.heap.add_object(Object { kind: collection_kind(kind), prototype, data }))
+  let source = argument(vm, call, 0)
+  if source.is_nullish() { return result }
+  let keyed = kind % 2 == 0
+  let name = vm.heap.name(if keyed { "set" } else { "add" })
+  let adder = get(mut vm, result, name)?
+  if !is_callable(vm, adder) {
+    let text = display(mut vm, adder)
+    fail type_error(mut vm, "'$text' returned for property of a collection is not a function")
+  }
+  iterate(mut vm, source, result, adder, keyed)?
+  result
+}
+
+priv fn collection_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let kind = call.magic / 16
+  let name = match call.magic % 16 {
+    0 => "get"
+    1 => "set"
+    2 => "has"
+    3 => "delete"
+    4 => "clear"
+    5 => "add"
+    _ => "size"
+  }
+  if kind_of(vm, call.receiver) != collection_kind(kind) { fail incompatible(mut vm, name, call.receiver) }
+  let table = vm.heap.objects[call.receiver.id().to_u64()].data
+  let key = argument(vm, call, 0)
+  match call.magic % 16 {
+    0 => {
+      let hash = table_key(mut vm, key)
+      if vm.tables[table].index.lookup(hash) is .Some(at) { vm.tables[table].entries[at.to_u64() * 2 + 1] } else { UNDEFINED }
+    }
+    1 | 5 => {
+      let registered = key.is_symbol() && vm.heap.symbols[key.id().to_u64()].description.is_string() && vm.registry.lookup(vm.heap.symbols[key.id().to_u64()].description.id()) is .Some(symbol) && symbol == key.id()
+      if kind >= 2 && !key.is_object() && (!key.is_symbol() || registered) {
+        let text = display(mut vm, key)
+        fail type_error(mut vm, if kind == 2 { "Invalid value used as weak map key: $text" } else { "Invalid value used in weak set: $text" })
+      }
+      table_set(mut vm, table, key, if call.magic % 16 == 1 { argument(vm, call, 1) } else { key })
+      call.receiver
+    }
+    2 => {
+      let hash = table_key(mut vm, key)
+      Value.boolean(vm.tables[table].index.contains(hash))
+    }
+    3 => Value.boolean(table_delete(mut vm, table, key))
+    4 => {
+      for i in 0..vm.tables[table].entries.len() { vm.tables[table].entries[i] = if i % 2 == 0 { HOLE } else { UNDEFINED } }
+      vm.tables[table].index.clear()
+      vm.tables[table].size = 0
+      compact(mut vm, table)
+      UNDEFINED
+    }
+    _ => Value.count(vm.tables[table].size)
+  }
+}

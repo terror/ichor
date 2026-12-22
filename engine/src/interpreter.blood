@@ -1,0 +1,746 @@
+namespace ichor
+
+priv fn int_result(value: i64) -> Value {
+  if value >= -2147483648 && value <= 2147483647 { Value.integer(value.to_i32()) } else { Value { bits: value.to_f64().to_bits() } }
+}
+
+@overflow(wrap)
+priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
+  while true {
+    let index = vm.frames.len() - 1
+    let base = vm.frames[index].base.to_u64()
+    let code = vm.frames[index].code.to_u64()
+    let pc = vm.frames[index].pc.to_u64()
+    let keys = vm.program.codes[code].keys.to_u64()
+    let strict = vm.program.codes[code].strict
+    while true {
+      let i = vm.program.instructions[pc]
+      vm.pc = pc
+      pc += 1
+      let a = base + i.a.to_u64()
+      let b = base + i.b.to_u64()
+      let c = base + i.c.to_u64()
+      match i.op {
+        .Constant => { vm.stack[a] = vm.program.constants[i.target()] }
+        .Move => { vm.stack[a] = vm.stack[b] }
+        .Undefined => { vm.stack[a] = UNDEFINED }
+        .Null => { vm.stack[a] = NULL }
+        .False => { vm.stack[a] = FALSE }
+        .True => { vm.stack[a] = TRUE }
+        .Hole => { vm.stack[a] = HOLE }
+        .NewCell => { vm.stack[a] = vm.heap.add_cell(if i.x == 1 { HOLE } else { UNDEFINED }) }
+        .WrapCell => { vm.stack[a] = vm.heap.add_cell(vm.stack[b]) }
+        .CopyCell => { vm.stack[a] = vm.heap.add_cell(vm.heap.cells[vm.stack[a].id().to_u64()]) }
+        .LoadCell => { vm.stack[a] = vm.heap.cells[vm.stack[b].id().to_u64()] }
+        .StoreCell => { vm.heap.cells[vm.stack[a].id().to_u64()] = vm.stack[b] }
+        .LoadCapture => {
+          let closure = vm.heap.objects[vm.frames[index].callee.id().to_u64()].data
+          vm.stack[a] = vm.heap.cells[vm.closures[closure].captures[i.b.to_u64()].id().to_u64()]
+        }
+        .StoreCapture => {
+          let closure = vm.heap.objects[vm.frames[index].callee.id().to_u64()].data
+          vm.heap.cells[vm.closures[closure].captures[i.a.to_u64()].id().to_u64()] = vm.stack[b]
+        }
+        .CheckHole => {
+          if vm.stack[a] == HOLE {
+            let name = key_display(mut vm, vm.program.keys[keys + i.b.to_u64()])
+            fail throw_error(mut vm, .ReferenceError, "Cannot access '$name' before initialization")
+          }
+        }
+        .CheckThis => {
+          if i.x == 0 && vm.stack[a] == HOLE {
+            fail throw_error(mut vm, .ReferenceError, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor")
+          }
+          if i.x == 1 && vm.stack[a] != HOLE { fail throw_error(mut vm, .ReferenceError, "Super constructor may only be called once") }
+        }
+        .GetGlobal => { vm.stack[a] = get_global(mut vm, vm.program.keys[keys + i.b.to_u64()], false)? }
+        .TypeofGlobal => {
+          let value = get_global(mut vm, vm.program.keys[keys + i.b.to_u64()], true)?
+          vm.stack[a] = vm.realm.types[type_index(vm, value)]
+        }
+        .SetGlobal => set_global(mut vm, vm.program.keys[keys + i.a.to_u64()], vm.stack[b], strict)?
+        .DeclareVar => {
+          let key = vm.program.keys[keys + i.a.to_u64()]
+          check_lexical(mut vm, key)?
+          let global = vm.realm.global
+          if !has_own(mut vm, global, key) { vm.heap.define(global.id(), key, UNDEFINED, WRITABLE | ENUMERABLE) }
+        }
+        .DeclareLexical => {
+          let key = vm.program.keys[keys + i.b.to_u64()]
+          check_lexical(mut vm, key)?
+          let cell = vm.heap.add_cell(HOLE)
+          vm.lexicals.insert(key, Binding { cell: cell.id(), constant: false })
+          vm.stack[a] = cell
+        }
+        .DeclareFunction => {
+          let key = vm.program.keys[keys + i.a.to_u64()]
+          check_lexical(mut vm, key)?
+          let global = vm.realm.global
+          vm.heap.define(global.id(), key, vm.stack[b], WRITABLE | ENUMERABLE)
+        }
+        .Add => {
+          let x = vm.stack[b]
+          let y = vm.stack[c]
+          if x.is_integer() && y.is_integer() {
+            vm.stack[a] = int_result(x.to_integer().to_i64() + y.to_integer().to_i64())
+          } else if x.is_number() && y.is_number() {
+            vm.stack[a] = Value.number(x.to_double() + y.to_double())
+          } else {
+            vm.stack[a] = add_slow(mut vm, x, y)?
+          }
+        }
+        .Subtract => {
+          let x = vm.stack[b]
+          let y = vm.stack[c]
+          if x.is_integer() && y.is_integer() {
+            vm.stack[a] = int_result(x.to_integer().to_i64() - y.to_integer().to_i64())
+          } else if x.is_number() && y.is_number() {
+            vm.stack[a] = Value.number(x.to_double() - y.to_double())
+          } else {
+            vm.stack[a] = arithmetic(mut vm, i.op, x, y)?
+          }
+        }
+        .Multiply => {
+          let x = vm.stack[b]
+          let y = vm.stack[c]
+          if x.is_integer() && y.is_integer() && x.to_integer() > 0 && y.to_integer() > 0 {
+            vm.stack[a] = int_result(x.to_integer().to_i64() * y.to_integer().to_i64())
+          } else if x.is_number() && y.is_number() {
+            vm.stack[a] = Value.number(x.to_double() * y.to_double())
+          } else {
+            vm.stack[a] = arithmetic(mut vm, i.op, x, y)?
+          }
+        }
+        .Divide => {
+          let x = vm.stack[b]
+          let y = vm.stack[c]
+          vm.stack[a] = if x.is_number() && y.is_number() { Value.number(x.to_double() / y.to_double()) } else { arithmetic(mut vm, i.op, x, y)? }
+        }
+        .Remainder => {
+          let x = vm.stack[b]
+          let y = vm.stack[c]
+          if x.is_integer() && y.is_integer() && x.to_integer() >= 0 && y.to_integer() > 0 {
+            vm.stack[a] = Value.integer(x.to_integer() % y.to_integer())
+          } else {
+            vm.stack[a] = arithmetic(mut vm, i.op, x, y)?
+          }
+        }
+        .BitAnd => {
+          let x = vm.stack[b]
+          let y = vm.stack[c]
+          vm.stack[a] = if x.is_integer() && y.is_integer() { Value.integer(x.to_integer() & y.to_integer()) } else { arithmetic(mut vm, i.op, x, y)? }
+        }
+        .BitOr => {
+          let x = vm.stack[b]
+          let y = vm.stack[c]
+          vm.stack[a] = if x.is_integer() && y.is_integer() { Value.integer(x.to_integer() | y.to_integer()) } else { arithmetic(mut vm, i.op, x, y)? }
+        }
+        .Exponent | .ShiftLeft | .ShiftRight | .ShiftRightUnsigned | .BitXor => {
+          vm.stack[a] = arithmetic(mut vm, i.op, vm.stack[b], vm.stack[c])?
+        }
+        .Equal => { vm.stack[a] = Value.boolean(loose_equals(mut vm, vm.stack[b], vm.stack[c])?) }
+        .NotEqual => { vm.stack[a] = Value.boolean(!loose_equals(mut vm, vm.stack[b], vm.stack[c])?) }
+        .StrictEqual => { vm.stack[a] = Value.boolean(strict_equals(mut vm, vm.stack[b], vm.stack[c])) }
+        .StrictNotEqual => { vm.stack[a] = Value.boolean(!strict_equals(mut vm, vm.stack[b], vm.stack[c])) }
+        .Less | .LessEqual | .Greater | .GreaterEqual => {
+          let x = vm.stack[b]
+          let y = vm.stack[c]
+          let result = if x.is_integer() && y.is_integer() {
+            let p = x.to_integer()
+            let q = y.to_integer()
+            match i.op {
+              .Less => p < q
+              .LessEqual => p <= q
+              .Greater => p > q
+              _ => p >= q
+            }
+          } else if x.is_number() && y.is_number() {
+            let p = x.to_double()
+            let q = y.to_double()
+            match i.op {
+              .Less => p < q
+              .LessEqual => p <= q
+              .Greater => p > q
+              _ => p >= q
+            }
+          } else {
+            compare_slow(mut vm, x, y, i.op)?
+          }
+          vm.stack[a] = Value.boolean(result)
+        }
+        .In => {
+          let object = vm.stack[c]
+          if !object.is_object() {
+            let left = display(mut vm, vm.stack[b])
+            let right = display(mut vm, object)
+            fail type_error(mut vm, "Cannot use 'in' operator to search for $left in $right")
+          }
+          let key = to_key(mut vm, vm.stack[b])?
+          vm.stack[a] = Value.boolean(has(mut vm, object, key))
+        }
+        .Instanceof => { vm.stack[a] = Value.boolean(instance_of(mut vm, vm.stack[b], vm.stack[c])?) }
+        .Not => { vm.stack[a] = Value.boolean(!to_boolean(vm, vm.stack[b])) }
+        .BitNot => { vm.stack[a] = Value.integer(~to_int32(mut vm, vm.stack[b])?) }
+        .ToNumber | .ToNumeric => {
+          let x = vm.stack[b]
+          vm.stack[a] = if x.is_number() { x } else { Value.number(to_number(mut vm, x)?) }
+        }
+        .Negate => { vm.stack[a] = Value.number(-to_number(mut vm, vm.stack[b])?) }
+        .Typeof => { vm.stack[a] = vm.realm.types[type_index(vm, vm.stack[b])] }
+        .Increment => {
+          let x = vm.stack[b]
+          vm.stack[a] = if x.is_integer() { int_result(x.to_integer().to_i64() + 1) } else { Value.number(to_number(mut vm, x)? + 1.0) }
+        }
+        .Decrement => {
+          let x = vm.stack[b]
+          vm.stack[a] = if x.is_integer() { int_result(x.to_integer().to_i64() - 1) } else { Value.number(to_number(mut vm, x)? - 1.0) }
+        }
+        .ToKey => {
+          let x = vm.stack[b]
+          if x.is_integer() || x.is_string() || x.is_symbol() { vm.stack[a] = x } else {
+            let key = to_key(mut vm, x)?
+            vm.stack[a] = key_value(mut vm, key)
+          }
+        }
+        .ToText => { vm.stack[a] = to_text(mut vm, vm.stack[b])? }
+        .Jump => {
+          let target = i.target()
+          if target < pc {
+            vm.fuel = if vm.fuel == 0 { 0 } else { vm.fuel - 1 }
+            if vm.fuel == 0 || vm.heap.allocated >= vm.heap.threshold {
+              if checkpoint(mut vm)? {
+                vm.frames[index].pc = target.to_u32()
+                return .Paused
+              }
+            }
+          }
+          pc = target
+        }
+        .JumpTrue => {
+          let x = vm.stack[a]
+          if x == TRUE || x != FALSE && to_boolean(vm, x) { pc = i.target() }
+        }
+        .JumpFalse => {
+          let x = vm.stack[a]
+          if x == FALSE || x != TRUE && !to_boolean(vm, x) { pc = i.target() }
+        }
+        .JumpNullish => {
+          if vm.stack[a].is_nullish() { pc = i.target() }
+        }
+        .JumpDefined => {
+          if vm.stack[a] != UNDEFINED { pc = i.target() }
+        }
+        .JumpHole => {
+          if vm.stack[a] == HOLE { pc = i.target() }
+        }
+        .GetProperty => {
+          let object = vm.stack[b]
+          if object.is_object() {
+            let id = object.id().to_u64()
+            let shape = vm.heap.objects[id].shape
+            let cache = vm.caches[pc - 1]
+            if cache.shape == shape && shape != 0 {
+              vm.stack[a] = vm.heap.objects[id].slots[cache.slot.to_u64()]
+              continue
+            }
+          }
+          let key = vm.program.keys[keys + i.c.to_u64()]
+          vm.stack[a] = get_cached(mut vm, object, key, pc - 1)?
+        }
+        .GetIndex => {
+          let object = vm.stack[b]
+          let key = vm.stack[c]
+          if object.is_object() && key.is_integer() && key.to_integer() >= 0 {
+            let id = object.id().to_u64()
+            let at = key.to_integer().to_u64()
+            if at < vm.heap.objects[id].elements.len() {
+              let value = vm.heap.objects[id].elements[at]
+              if value != HOLE {
+                vm.stack[a] = value
+                continue
+              }
+            }
+          }
+          if object.is_nullish() {
+            let name = display_key(mut vm, key)
+            let kind = if object == NULL { "null" } else { "undefined" }
+            fail type_error(mut vm, "Cannot read properties of $kind (reading '$name')")
+          }
+          let key = to_key(mut vm, key)?
+          vm.stack[a] = get(mut vm, object, key)?
+        }
+        .SetProperty => {
+          let object = vm.stack[a]
+          if object.is_object() {
+            let id = object.id().to_u64()
+            let shape = vm.heap.objects[id].shape
+            let cache = vm.caches[pc - 1]
+            if cache.shape == shape && shape != 0 {
+              vm.heap.objects[id].slots[cache.slot.to_u64()] = vm.stack[c]
+              continue
+            }
+          }
+          let key = vm.program.keys[keys + i.b.to_u64()]
+          set_cached(mut vm, object, key, vm.stack[c], strict, pc - 1)?
+        }
+        .SetIndex => {
+          let object = vm.stack[a]
+          let key = vm.stack[b]
+          let value = vm.stack[c]
+          if object.is_object() && key.is_integer() && key.to_integer() >= 0 {
+            let id = object.id().to_u64()
+            let at = key.to_integer().to_u64()
+            let length = vm.heap.objects[id].elements.len()
+            if at < length && vm.heap.objects[id].elements[at] != HOLE {
+              vm.heap.objects[id].elements[at] = value
+              continue
+            }
+            if at == length && vm.heap.objects[id].kind == .Array && !vm.heap.objects[id].indexed && vm.heap.objects[id].extensible && !vm.heap.objects[id].fixed_length {
+              vm.heap.allocated += 8
+              vm.heap.objects[id].elements.push(value)
+              continue
+            }
+          }
+          let key = to_key(mut vm, key)?
+          set(mut vm, object, key, value, strict)?
+        }
+        .DeleteIndex => {
+          let key = to_key(mut vm, vm.stack[c])?
+          vm.stack[a] = Value.boolean(delete_property(mut vm, vm.stack[b], key, strict)?)
+        }
+        .GetPrivate => { vm.stack[a] = get_private(mut vm, vm.stack[b], vm.stack[c])? }
+        .SetPrivate => set_private(mut vm, vm.stack[a], vm.stack[b], vm.stack[c])?
+        .HasPrivate => {
+          let object = vm.stack[b]
+          if !object.is_object() { fail type_error(mut vm, "Cannot use 'in' operator to search for a private field in a non-object") }
+          vm.stack[a] = Value.boolean(has_own(mut vm, object, Key.symbol(vm.stack[c].id())))
+        }
+        .DefinePrivate => define_private(mut vm, vm.stack[a], vm.stack[b], vm.stack[c], i.x)?
+        .GetSuper => {
+          let key = to_key(mut vm, vm.stack[b + 2])?
+          let home = vm.heap.objects[vm.stack[b].id().to_u64()].prototype
+          if home == NULL { let _ = get(mut vm, NULL, key)? }
+          vm.stack[a] = get_from(mut vm, home, key, vm.stack[b + 1])?
+        }
+        .SetSuper => {
+          let key = to_key(mut vm, vm.stack[a + 2])?
+          let home = vm.heap.objects[vm.stack[a].id().to_u64()].prototype
+          if !set_on(mut vm, home, key, vm.stack[a + 3], vm.stack[a + 1])? && strict { fail cannot_assign(mut vm, vm.stack[a + 1], key) }
+        }
+        .NewObject => { vm.stack[a] = plain_object(mut vm) }
+        .NewArray => { vm.stack[a] = new_array(mut vm, Vec.with_capacity<Value>(i.b.to_u64())) }
+        .ArrayPush => {
+          let id = vm.stack[a].id().to_u64()
+          vm.heap.allocated += 8
+          vm.heap.objects[id].elements.push(vm.stack[b])
+        }
+        .ArrayHole => { vm.heap.objects[vm.stack[a].id().to_u64()].elements.push(HOLE) }
+        .ArraySpread => array_spread(mut vm, vm.stack[a], vm.stack[b])?
+        .CopyProperties => copy_properties(mut vm, vm.stack[a], vm.stack[b], if i.x == 1 { vm.stack[c] } else { UNDEFINED })?
+        .Define => {
+          let key = to_key(mut vm, vm.stack[b])?
+          let descriptor = Descriptor { value: .Some(vm.stack[c]), flags: i.x, mask: DEFAULT_FLAGS }
+          define_or_throw(mut vm, vm.stack[a], key, descriptor)?
+        }
+        .DefineProperty => { vm.heap.define(vm.stack[a].id(), vm.program.keys[keys + i.b.to_u64()], vm.stack[c], i.x) }
+        .DefineAccessor => {
+          let key = to_key(mut vm, vm.stack[b])?
+          let flags = if i.x & 2 != 0 { ENUMERABLE | CONFIGURABLE } else { CONFIGURABLE }
+          let function: Option<Value> = .Some(vm.stack[c])
+          let setter = i.x & 1 != 0
+          let descriptor = Descriptor {
+            getter: if setter { .None } else { function },
+            setter: if setter { function } else { .None },
+            flags,
+            mask: ENUMERABLE | CONFIGURABLE,
+          }
+          define_or_throw(mut vm, vm.stack[a], key, descriptor)?
+        }
+        .SetPrototype => {
+          let value = vm.stack[b]
+          if value.is_object() || value == NULL { let _ = set_prototype(mut vm, vm.stack[a], value) }
+        }
+        .SetName => name_function(mut vm, vm.stack[a], vm.stack[b], i.x)
+        .NewPrivateName => {
+          let id = vm.heap.symbols.len().to_u32()
+          let description = vm.program.constants[vm.program.codes[code].constants.to_u64() + i.b.to_u64()]
+          vm.heap.symbols.push(Symbol { description, private: true })
+          vm.stack[a] = Value.symbol(id)
+        }
+        .Closure => {
+          let function = vm.program.codes[code].functions[i.b.to_u64()]
+          let captures = capture_cells(vm, function, index, base)
+          vm.stack[a] = make_closure(mut vm, function, move captures)
+        }
+        .NewClass => {
+          let function = vm.program.codes[code].functions[i.b.to_u64()]
+          let captures = capture_cells(vm, function, index, base)
+          let (constructor, prototype) = define_class(mut vm, vm.stack[a], function, move captures)?
+          vm.stack[a] = constructor
+          vm.stack[a + 1] = prototype
+        }
+        .SetFields => { vm.closures[vm.heap.objects[vm.stack[a].id().to_u64()].data].fields = vm.stack[b] }
+        .InitializeFields => {
+          let fields = vm.closures[vm.heap.objects[vm.stack[a].id().to_u64()].data].fields
+          if fields != UNDEFINED {
+            vm.frames[index].pc = pc.to_u32()
+            let start = vm.top
+            begin_call(mut vm, Call { callee: fields, receiver: vm.stack[b], start, count: 0 }, Landing { delivery: .Discard })?
+            break
+          }
+        }
+        .Call => {
+          vm.frames[index].pc = pc.to_u32()
+          vm.fuel = if vm.fuel == 0 { 0 } else { vm.fuel - 1 }
+          if vm.fuel == 0 || vm.heap.allocated >= vm.heap.threshold {
+            if checkpoint(mut vm)? {
+              vm.frames[index].pc = (pc - 1).to_u32()
+              return .Paused
+            }
+          }
+          let call = Call { callee: vm.stack[b], receiver: vm.stack[b + 1], start: b + 2, count: i.c.to_u64() }
+          let top = vm.top
+          if begin_call(mut vm, call, Landing { delivery: .Register, dst: i.a })? { break }
+          vm.top = top
+        }
+        .CallSpread => {
+          vm.frames[index].pc = pc.to_u32()
+          let top = vm.top
+          let call = spread_call(mut vm, vm.stack[b], vm.stack[b + 1], vm.stack[b + 2], UNDEFINED)?
+          if begin_call(mut vm, call, Landing { delivery: .Register, dst: i.a })? { break }
+          vm.top = top
+        }
+        .New | .NewSpread | .SuperCall | .SuperCallSpread => {
+          vm.frames[index].pc = pc.to_u32()
+          let top = vm.top
+          let inherited = i.op == .SuperCall || i.op == .SuperCallSpread
+          let callee = if inherited { vm.heap.objects[vm.stack[b].id().to_u64()].prototype } else { vm.stack[b] }
+          let target = if inherited { vm.stack[b + 1] } else { callee }
+          let call = if i.op == .NewSpread || i.op == .SuperCallSpread {
+            spread_call(mut vm, callee, UNDEFINED, vm.stack[b + 2], target)?
+          } else {
+            Call { callee, receiver: UNDEFINED, start: b + 2, count: i.c.to_u64(), target }
+          }
+          if !is_constructor(vm, callee) { fail not_constructor(mut vm, call) }
+          if begin_call(mut vm, call, Landing { delivery: .Register, dst: i.a })? { break }
+          vm.top = top
+        }
+        .Return => {
+          let value = if i.x == 1 { derived_result(mut vm, vm.stack[a], vm.stack[b])? } else { vm.stack[a] }
+          if complete(mut vm, value)? { return .Done }
+          break
+        }
+        .Throw => fail throw_value(mut vm, vm.stack[a])
+        .ThrowType => {
+          let message = vm.program.constants[vm.program.codes[code].constants.to_u64() + i.a.to_u64()]
+          let message = std.text.from_utf8_lossy(vm.heap.text(message))
+          fail throw_error(mut vm, if i.b == 1 { .ReferenceError } else { .TypeError }, message)
+        }
+        .GetIterator => get_iterator(mut vm, vm.stack[b], a)?
+        .GetAsyncIterator => get_async_iterator(mut vm, vm.stack[b], a)?
+        .IteratorNext => {
+          vm.frames[index].pc = pc.to_u32()
+          let iterator = vm.stack[b]
+          let next = vm.stack[b + 1]
+          let landing = Landing { delivery: .Step, dst: i.a, second: i.c }
+          if next.is_object() && vm.heap.objects[next.id().to_u64()].kind == .Native {
+            let native = vm.natives[vm.heap.objects[next.id().to_u64()].data].id
+            if native == .IteratorNext && kind_of(vm, iterator) == .Iterator {
+              let done = step_iterator(mut vm, iterator)?
+              vm.stack[a] = vm.result
+              vm.stack[c] = Value.boolean(done)
+              continue
+            }
+          }
+          let start = vm.top
+          if begin_call(mut vm, Call { callee: next, receiver: iterator, start, count: 0 }, landing)? { break }
+        }
+        .IteratorUnwrap => {
+          let result = vm.stack[b]
+          if !result.is_object() {
+            let text = display(mut vm, result)
+            fail type_error(mut vm, "Iterator result $text is not an object")
+          }
+          let done = get(mut vm, result, vm.names.done)?
+          let done = to_boolean(vm, done)
+          vm.stack[c] = Value.boolean(done)
+          vm.stack[a] = if i.x == 1 && !done { result } else { get(mut vm, result, vm.names.value)? }
+        }
+        .IteratorClose => {
+          let result = close_iterator_now(mut vm, vm.stack[a])?
+          if i.x == 1 { vm.stack[b] = result } else if result != HOLE && !result.is_object() {
+            let text = display(mut vm, result)
+            fail type_error(mut vm, "$text is not an object")
+          }
+        }
+        .IteratorCloseQuietly => {
+          let thrown = vm.thrown
+          let _ = close_iterator_now(mut vm, vm.stack[a]) ?? UNDEFINED
+          if vm.halted { fail Throw {} }
+          vm.thrown = thrown
+        }
+        .ForIn => { vm.stack[a] = enumerate(mut vm, vm.stack[b])? }
+        .ForInNext => {
+          let value = next_key(mut vm, vm.stack[b])
+          vm.stack[a] = value
+          vm.stack[c] = Value.boolean(value == HOLE)
+        }
+        .Template => { vm.stack[a] = template_object(mut vm, code, i.b.to_u64()) }
+        .RegExp => {
+          let first = vm.program.codes[code].constants.to_u64()
+          let pattern = vm.program.constants[first + i.b.to_u64()]
+          let flags = vm.program.constants[first + i.c.to_u64()]
+          let prototype = vm.realm.regexp
+          vm.stack[a] = new_regexp(mut vm, prototype, pattern, flags)?
+        }
+        .CreateGenerator => {
+          vm.frames[index].pc = pc.to_u32()
+          if create_generator(mut vm)? { return .Done }
+          break
+        }
+        .Yield => {
+          vm.frames[index].pc = pc.to_u32()
+          let value = vm.stack[a]
+          if suspend(mut vm, i.a, i.b, i.x, value)? { return .Done }
+          break
+        }
+        .Delegate => {
+          let result = delegate_step(mut vm, a)?
+          vm.stack[b] = Value.boolean(result == HOLE)
+          if result != HOLE { vm.stack[a + 4] = result }
+        }
+        .Await => {
+          vm.frames[index].pc = pc.to_u32()
+          if await_value(mut vm, i.a, vm.stack[a])? { return .Done }
+          break
+        }
+        .Rest => {
+          let rest: Vec<Value> = []
+          for n in i.b.to_u64()..std.num.max(vm.frames[index].extra.len(), i.b.to_u64()) { rest.push(vm.frames[index].extra[n]) }
+          vm.stack[a] = new_array(mut vm, move rest)
+        }
+        .Arguments => { vm.stack[a] = arguments_object(mut vm, index, strict) }
+        .NewTarget => { vm.stack[a] = vm.frames[index].target }
+        .Callee => { vm.stack[a] = vm.frames[index].callee }
+        .RequireObject => {
+          if vm.stack[a].is_nullish() {
+            let text = display(mut vm, vm.stack[a])
+            fail type_error(mut vm, "Cannot destructure '$text' as it is $text.")
+          }
+        }
+      }
+    }
+  }
+  .Done
+}
+
+priv fn type_index(vm: Vm, value: Value) -> u64 {
+  if value == UNDEFINED { return 0 }
+  if value.is_boolean() { return 1 }
+  if value.is_number() { return 2 }
+  if value.is_string() { return 3 }
+  if value.is_symbol() { return 4 }
+  if is_callable(vm, value) { 5 } else { 6 }
+}
+
+priv fn capture_cells(vm: Vm, function: u32, index: u64, base: u64) -> Vec<Value> {
+  let id = function.to_u64()
+  let captures = Vec.with_capacity<Value>(vm.program.codes[id].captures.len())
+  for i in 0..vm.program.codes[id].captures.len() {
+    let capture = vm.program.codes[id].captures[i]
+    if capture.local { captures.push(vm.stack[base + capture.index.to_u64()]) } else {
+      let closure = vm.heap.objects[vm.frames[index].callee.id().to_u64()].data
+      captures.push(vm.closures[closure].captures[capture.index.to_u64()])
+    }
+  }
+  captures
+}
+
+priv fn check_lexical(mut vm: Vm, key: Key) fails { Throw } {
+  if !vm.lexicals.contains(key) { return }
+  let name = key_display(mut vm, key)
+  fail throw_error(mut vm, .SyntaxError, "Identifier '$name' has already been declared")
+}
+
+priv fn get_global(mut vm: Vm, key: Key, quiet: bool) -> Value fails { Throw } {
+  if vm.lexicals.lookup(key) is .Some(binding) {
+    let value = vm.heap.cells[binding.cell.to_u64()]
+    if value != HOLE { return value }
+    let name = key_display(mut vm, key)
+    fail throw_error(mut vm, .ReferenceError, "Cannot access '$name' before initialization")
+  }
+  let global = vm.realm.global
+  if find_slot(mut vm, global, key) is .Some(slot) { return read_slot(mut vm, slot, global)? }
+  if quiet { return UNDEFINED }
+  let name = key_display(mut vm, key)
+  fail throw_error(mut vm, .ReferenceError, "$name is not defined")
+}
+
+priv fn set_global(mut vm: Vm, key: Key, value: Value, strict: bool) fails { Throw } {
+  if vm.lexicals.lookup(key) is .Some(binding) {
+    if vm.heap.cells[binding.cell.to_u64()] == HOLE {
+      let name = key_display(mut vm, key)
+      fail throw_error(mut vm, .ReferenceError, "Cannot access '$name' before initialization")
+    }
+    vm.heap.cells[binding.cell.to_u64()] = value
+    return
+  }
+  let global = vm.realm.global
+  if strict && !has(mut vm, global, key) {
+    let name = key_display(mut vm, key)
+    fail throw_error(mut vm, .ReferenceError, "$name is not defined")
+  }
+  set(mut vm, global, key, value, strict)?
+}
+
+priv fn get_cached(mut vm: Vm, object: Value, key: Key, pc: u64) -> Value fails { Throw } {
+  if object.is_object() {
+    let id = object.id().to_u64()
+    let shape = vm.heap.objects[id].shape
+    let slot = vm.heap.shapes[shape.to_u64()].find(key)
+    if slot != NOT_FOUND {
+      if vm.heap.shapes[shape.to_u64()].properties[slot.to_u64()].flags & ACCESSOR == 0 {
+        if !vm.heap.shapes[shape.to_u64()].unique { vm.caches[pc] = Cache { shape, slot } }
+        return vm.heap.objects[id].slots[slot.to_u64()]
+      }
+    }
+  }
+  get(mut vm, object, key)?
+}
+
+priv fn set_cached(mut vm: Vm, object: Value, key: Key, value: Value, strict: bool, pc: u64) fails { Throw } {
+  if object.is_object() {
+    let id = object.id().to_u64()
+    let shape = vm.heap.objects[id].shape
+    let slot = vm.heap.shapes[shape.to_u64()].find(key)
+    if slot != NOT_FOUND {
+      if vm.heap.shapes[shape.to_u64()].properties[slot.to_u64()].flags & (ACCESSOR | WRITABLE) == WRITABLE {
+        if !vm.heap.shapes[shape.to_u64()].unique { vm.caches[pc] = Cache { shape, slot } }
+        vm.heap.objects[id].slots[slot.to_u64()] = value
+        return
+      }
+    }
+  }
+  set(mut vm, object, key, value, strict)?
+}
+
+priv fn display_key(mut vm: Vm, value: Value) -> str {
+  if value.is_string() { std.text.from_utf8_lossy(vm.heap.text(value)) } else { display(mut vm, value) }
+}
+
+priv fn get_private(mut vm: Vm, object: Value, name: Value) -> Value fails { Throw } {
+  if object.is_object() {
+    if own_slot(mut vm, object.id(), Key.symbol(name.id())) is .Some(slot) {
+      if slot.flags & ACCESSOR != 0 && vm.heap.objects[slot.value.id().to_u64()].slots[0] == UNDEFINED {
+        let text = key_display(mut vm, Key.symbol(name.id()))
+        fail type_error(mut vm, "'$text' was defined without a getter")
+      }
+      return read_slot(mut vm, slot, object)?
+    }
+  }
+  let text = key_display(mut vm, Key.symbol(name.id()))
+  fail type_error(mut vm, "Cannot read private member $text from an object whose class did not declare it")
+}
+
+priv fn set_private(mut vm: Vm, object: Value, name: Value, value: Value) fails { Throw } {
+  let key = Key.symbol(name.id())
+  let text = key_display(mut vm, key)
+  if object.is_object() {
+    if own_slot(mut vm, object.id(), key) is .Some(slot) {
+      if slot.flags & ACCESSOR != 0 {
+        let setter = vm.heap.objects[slot.value.id().to_u64()].slots[1]
+        if setter == UNDEFINED { fail type_error(mut vm, "'$text' was defined without a setter") }
+        let _ = invoke(mut vm, setter, object, [value])?
+        return
+      }
+      if slot.flags & WRITABLE == 0 { fail type_error(mut vm, "Private method '$text' is not writable") }
+      vm.heap.define(object.id(), key, value, slot.flags)
+      return
+    }
+  }
+  fail type_error(mut vm, "Cannot write private member $text to an object whose class did not declare it")
+}
+
+priv fn define_private(mut vm: Vm, object: Value, name: Value, value: Value, kind: u8) fails { Throw } {
+  let key = Key.symbol(name.id())
+  let known = own_slot(mut vm, object.id(), key)
+  if kind >= 2 {
+    let getter = if kind == 2 { value } else { UNDEFINED }
+    let setter = if kind == 3 { value } else { UNDEFINED }
+    if known is .Some(slot) && slot.flags & ACCESSOR != 0 {
+      let index: u64 = if kind == 2 { 0 } else { 1 }
+      let pair = slot.value.id().to_u64()
+      if vm.heap.objects[pair].slots[index] == UNDEFINED {
+        vm.heap.objects[pair].slots[index] = value
+        return
+      }
+    }
+    if !(known is .Some(_)) {
+      let pair = accessor_pair(mut vm, getter, setter)
+      vm.heap.define(object.id(), key, pair, ACCESSOR)
+      return
+    }
+  }
+  if known is .Some(_) { fail type_error(mut vm, "Cannot initialize private member twice on the same object") }
+  vm.heap.define(object.id(), key, value, if kind == 1 { 0 } else { WRITABLE })
+}
+
+priv fn derived_result(mut vm: Vm, value: Value, receiver: Value) -> Value fails { Throw } {
+  if value.is_object() { return value }
+  if value != UNDEFINED { fail type_error(mut vm, "Derived constructors may only return object or undefined") }
+  if receiver == HOLE {
+    fail throw_error(mut vm, .ReferenceError, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor")
+  }
+  receiver
+}
+
+priv fn arguments_object(mut vm: Vm, index: u64, strict: bool) -> Value {
+  let elements = vm.frames[index].extra.clone()
+  let length = Value.count(elements.len())
+  let prototype = vm.realm.object
+  let id = vm.heap.add_object(Object { kind: .Arguments, prototype, elements })
+  vm.heap.define(id, vm.names.length, length, HIDDEN_FLAGS)
+  let values = vm.realm.array_values
+  vm.heap.define(id, Key.symbol(SYMBOL_ITERATOR), values, HIDDEN_FLAGS)
+  if strict {
+    let thrower = vm.realm.thrower
+    let pair = accessor_pair(mut vm, thrower, thrower)
+    vm.heap.define(id, vm.names.callee, pair, ACCESSOR)
+  } else {
+    let callee = vm.frames[index].callee
+    vm.heap.define(id, vm.names.callee, callee, HIDDEN_FLAGS)
+  }
+  Value.object(id)
+}
+
+priv fn template_object(mut vm: Vm, code: u64, index: u64) -> Value {
+  let known = vm.program.codes[code].templates[index].object
+  if known != UNDEFINED { return known }
+  let raw = new_array(mut vm, vm.program.codes[code].templates[index].raw.clone())
+  let strings = new_array(mut vm, vm.program.codes[code].templates[index].cooked.clone())
+  vm.heap.define(strings.id(), vm.names.raw, raw, 0)
+  freeze(mut vm, raw.id(), true)
+  freeze(mut vm, strings.id(), true)
+  vm.program.codes[code].templates[index].object = strings
+  strings
+}
+
+priv fn freeze(mut vm: Vm, object: u32, frozen: bool) {
+  let id = object.to_u64()
+  let length = if vm.heap.objects[id].kind == .Array { array_length(vm, object) } else { 0 }
+  vm.heap.objects[id].extensible = false
+  if !vm.heap.objects[id].elements.is_empty() {
+    vm.heap.spill_elements(object)
+    if vm.heap.objects[id].kind == .Array { vm.heap.objects[id].data = length }
+  }
+  if frozen && vm.heap.objects[id].kind == .Array { vm.heap.objects[id].fixed_length = true }
+  let shape = vm.heap.objects[id].shape.to_u64()
+  if vm.heap.shapes[shape].properties.is_empty() { return }
+  let shape = vm.heap.own_shape(object)
+  for i in 0..vm.heap.shapes[shape].properties.len() {
+    let property = vm.heap.shapes[shape].properties[i]
+    if property.key.is_symbol() && vm.heap.symbols[property.key.id().to_u64()].private { continue }
+    let kept = if frozen && property.flags & ACCESSOR == 0 { property.flags & ENUMERABLE } else { property.flags & ~CONFIGURABLE }
+    vm.heap.shapes[shape].properties[i].flags = kept
+  }
+}

@@ -94,6 +94,10 @@ pub fn Heap.new() -> Heap {
   heap
 }
 
+pub fn Heap.empty() -> Heap {
+  Heap { objects: [], strings: [], symbols: [], cells: [], shapes: [], transitions: Map.new(), names: Map.new(), free_strings: [], allocated: 0 }
+}
+
 pub fn Heap.add_object(mut heap: Heap, move object: Object) -> u32 {
   heap.allocated += 112 + object.elements.len() * 8
   if heap.free_objects.try_pop() is .Some(id) {

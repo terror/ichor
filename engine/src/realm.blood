@@ -1,0 +1,726 @@
+namespace ichor
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum Native {
+  FunctionCall
+  FunctionApply
+  FunctionBind
+  FunctionText
+  FunctionHasInstance
+  FunctionConstructor
+  Nothing
+  Thrower
+  Invoke
+  ReflectApply
+  ReflectConstruct
+  Reflect
+  ObjectConstructor
+  Object
+  ObjectMethod
+  SymbolConstructor
+  Symbol
+  BooleanConstructor
+  Boolean
+  ErrorConstructor
+  ErrorText
+  ErrorCapture
+  ArrayConstructor
+  ArrayIsArray
+  Array
+  StringConstructor
+  StringCodes
+  String
+  StringText
+  NumberConstructor
+  NumberCheck
+  NumberMethod
+  ParseInt
+  ParseFloat
+  Math
+  IteratorNext
+  IteratorOf
+  Receiver
+  GeneratorNext
+  GeneratorReturn
+  GeneratorThrow
+  AsyncGenerator
+  AsyncGeneratorSettle
+  PromiseConstructor
+  PromiseThen
+  PromiseResolve
+  PromiseReject
+  PromiseSettle
+  PromiseExecutor
+  CollectionConstructor
+  Collection
+  WeakRefConstructor
+  WeakRefValue
+  JsonParse
+  JsonStringify
+  RegExpConstructor
+  RegExpExec
+  RegExpSource
+  RegExpFlag
+  DateConstructor
+  DateNow
+  DateParse
+  DateUtc
+  DateGet
+  DateSet
+  DateText
+  Console
+  Timer
+  Microtask
+  Eval
+  Now
+  Helper
+}
+
+priv struct Realm {
+  global: Value = UNDEFINED
+  object: Value = UNDEFINED
+  function: Value = UNDEFINED
+  array: Value = UNDEFINED
+  string: Value = UNDEFINED
+  number: Value = UNDEFINED
+  boolean: Value = UNDEFINED
+  symbol: Value = UNDEFINED
+  iterator: Value = UNDEFINED
+  array_iterator: Value = UNDEFINED
+  string_iterator: Value = UNDEFINED
+  map_iterator: Value = UNDEFINED
+  set_iterator: Value = UNDEFINED
+  async_iterator: Value = UNDEFINED
+  generator: Value = UNDEFINED
+  async_generator: Value = UNDEFINED
+  generator_function: Value = UNDEFINED
+  async_generator_function: Value = UNDEFINED
+  async_function: Value = UNDEFINED
+  promise: Value = UNDEFINED
+  regexp: Value = UNDEFINED
+  date: Value = UNDEFINED
+  weak_ref: Value = UNDEFINED
+  collections: Vec<Value> = []
+  errors: Vec<Value> = []
+  types: Vec<Value> = []
+  has_instance: Value = UNDEFINED
+  array_values: Value = UNDEFINED
+  array_constructor: Value = UNDEFINED
+  thrower: Value = UNDEFINED
+  promise_constructor: Value = UNDEFINED
+  promise_settle: Value = UNDEFINED
+  promise_executor: Value = UNDEFINED
+  async_generator_settle: Value = UNDEFINED
+  async_from_sync: Value = UNDEFINED
+  function_shape: u32 = 0
+  constructor_shape: u32 = 0
+}
+
+priv struct Names {
+  length: Key
+  name: Key
+  prototype: Key
+  constructor: Key
+  message: Key
+  stack: Key
+  cause: Key
+  errors: Key
+  done: Key
+  value: Key
+  next: Key
+  return_key: Key
+  throw_key: Key
+  then: Key
+  to_string: Key
+  value_of: Key
+  to_json: Key
+  get: Key
+  set: Key
+  writable: Key
+  enumerable: Key
+  configurable: Key
+  callee: Key
+  raw: Key
+  index: Key
+  input: Key
+  groups: Key
+  indices: Key
+  last_index: Key
+}
+
+pub const SYMBOL_ITERATOR: u32 = 0
+pub const SYMBOL_ASYNC_ITERATOR: u32 = 1
+pub const SYMBOL_HAS_INSTANCE: u32 = 2
+pub const SYMBOL_TO_PRIMITIVE: u32 = 3
+pub const SYMBOL_TO_STRING_TAG: u32 = 4
+pub const SYMBOL_SPECIES: u32 = 5
+pub const SYMBOL_SPREADABLE: u32 = 6
+
+priv const WELL_KNOWN: [str; 13] = [
+  "iterator",
+  "asyncIterator",
+  "hasInstance",
+  "toPrimitive",
+  "toStringTag",
+  "species",
+  "isConcatSpreadable",
+  "unscopables",
+  "match",
+  "matchAll",
+  "replace",
+  "search",
+  "split",
+]
+
+priv fn make_names(mut heap: Heap) -> Names {
+  Names {
+    length: heap.name("length"),
+    name: heap.name("name"),
+    prototype: heap.name("prototype"),
+    constructor: heap.name("constructor"),
+    message: heap.name("message"),
+    stack: heap.name("stack"),
+    cause: heap.name("cause"),
+    errors: heap.name("errors"),
+    done: heap.name("done"),
+    value: heap.name("value"),
+    next: heap.name("next"),
+    return_key: heap.name("return"),
+    throw_key: heap.name("throw"),
+    then: heap.name("then"),
+    to_string: heap.name("toString"),
+    value_of: heap.name("valueOf"),
+    to_json: heap.name("toJSON"),
+    get: heap.name("get"),
+    set: heap.name("set"),
+    writable: heap.name("writable"),
+    enumerable: heap.name("enumerable"),
+    configurable: heap.name("configurable"),
+    callee: heap.name("callee"),
+    raw: heap.name("raw"),
+    index: heap.name("index"),
+    input: heap.name("input"),
+    groups: heap.name("groups"),
+    indices: heap.name("indices"),
+    last_index: heap.name("lastIndex"),
+  }
+}
+
+pub fn Vm.new() -> Vm {
+  let heap = Heap.new()
+  let names = make_names(mut heap)
+  let vm = Vm {
+    heap,
+    program: Program.new(),
+    stack: Vec.filled(1024, UNDEFINED),
+    frames: [],
+    closures: [Closure { code: 0, captures: [] }],
+    free_closures: [],
+    free_coroutines: [],
+    free_promises: [],
+    free_tables: [],
+    coroutines: [Coroutine {}],
+    promises: [],
+    tables: [],
+    patterns: [],
+    compiled: Map.new(),
+    natives: [],
+    realm: Realm {},
+    names,
+    lexicals: Map.new(),
+    registry: Map.new(),
+    jobs: std.VecDeque.new(),
+    timers: [],
+    rejections: [],
+    caches: [],
+    output: [],
+    thrown: UNDEFINED,
+    result: UNDEFINED,
+    settling: Capability {},
+    top: 0,
+    pc: 0,
+    depth: 0,
+    fuel: 1_000_000_000_000,
+    slice: false,
+    halted: false,
+    limit: 1_000_000_000,
+    groups: 0,
+    next_timer: 1,
+    seed: 0x9e37_79b9_7f4a_7c15,
+    now: 0.0,
+    started: 0.0,
+    zone: 0.0,
+    inspecting: [],
+    roots: [],
+    pending: false,
+    main: false,
+    completion: UNDEFINED,
+    failure: .None,
+  }
+  build_realm(mut vm)
+  vm.heap.allocated = 0
+  vm
+}
+
+priv fn native(mut vm: Vm, name: str, length: u32, id: Native, magic: u8, constructor: bool) -> Value {
+  let data = vm.natives.len()
+  vm.natives.push(NativeFunction { id, constructor, magic })
+  let prototype = vm.realm.function
+  let shape = vm.realm.function_shape
+  let text = vm.heap.string(name)
+  let slots: Vec<Value> = [Value.count(length.to_u64()), text]
+  Value.object(vm.heap.add_object(Object { kind: .Native, prototype, shape, slots, data }))
+}
+
+priv fn hidden(mut vm: Vm, target: Value, name: str, value: Value) {
+  let key = vm.heap.name(name)
+  vm.heap.define(target.id(), key, value, HIDDEN_FLAGS)
+}
+
+priv fn fixed(mut vm: Vm, target: Value, name: str, value: Value) {
+  let key = vm.heap.name(name)
+  vm.heap.define(target.id(), key, value, 0)
+}
+
+priv fn method(mut vm: Vm, target: Value, name: str, length: u32, id: Native, magic: u8) {
+  let function = native(mut vm, name, length, id, magic, false)
+  hidden(mut vm, target, name, function)
+}
+
+priv fn methods(mut vm: Vm, target: Value, list: [(str, u32)], id: Native) {
+  for i in 0..list.len() {
+    let entry = list[i]
+    method(mut vm, target, entry.0, entry.1, id, i.to_u8())
+  }
+}
+
+priv fn getter(mut vm: Vm, target: Value, name: str, id: Native, magic: u8) {
+  let function = native(mut vm, "get $name", 0, id, magic, false)
+  let pair = accessor_pair(mut vm, function, UNDEFINED)
+  let key = vm.heap.name(name)
+  vm.heap.define(target.id(), key, pair, CONFIGURABLE | ACCESSOR)
+}
+
+priv fn symbol_method(mut vm: Vm, target: Value, symbol: u32, name: str, length: u32, id: Native, magic: u8) -> Value {
+  let function = native(mut vm, name, length, id, magic, false)
+  vm.heap.define(target.id(), Key.symbol(symbol), function, HIDDEN_FLAGS)
+  function
+}
+
+priv fn species_getter(mut vm: Vm, target: Value) {
+  let function = native(mut vm, "get [Symbol.species]", 0, .Receiver, 0, false)
+  let pair = accessor_pair(mut vm, function, UNDEFINED)
+  vm.heap.define(target.id(), Key.symbol(SYMBOL_SPECIES), pair, CONFIGURABLE | ACCESSOR)
+}
+
+priv fn tag(mut vm: Vm, target: Value, name: str) {
+  let text = vm.heap.string(name)
+  vm.heap.define(target.id(), Key.symbol(SYMBOL_TO_STRING_TAG), text, CONFIGURABLE)
+}
+
+priv fn constructor(mut vm: Vm, name: str, length: u32, id: Native, magic: u8, prototype: Value) -> Value {
+  let function = native(mut vm, name, length, id, magic, true)
+  vm.heap.define(function.id(), vm.names.prototype, prototype, 0)
+  vm.heap.define(prototype.id(), vm.names.constructor, function, HIDDEN_FLAGS)
+  let global = vm.realm.global
+  hidden(mut vm, global, name, function)
+  function
+}
+
+priv fn build_realm(mut vm: Vm) {
+  let length = vm.heap.extend_shape(0, vm.names.length, CONFIGURABLE)
+  vm.realm.function_shape = vm.heap.extend_shape(length, vm.names.name, CONFIGURABLE)
+  vm.realm.constructor_shape = vm.heap.extend_shape(vm.realm.function_shape, vm.names.prototype, WRITABLE)
+  for name in WELL_KNOWN {
+    let description = vm.heap.string("Symbol.$name")
+    vm.heap.symbols.push(Symbol { description })
+  }
+  for name in ["undefined", "boolean", "number", "string", "symbol", "function", "object"] {
+    let text = vm.heap.string(name)
+    let text = Value.string(vm.heap.intern(text))
+    vm.realm.types.push(text)
+  }
+  vm.realm.object = new_object(mut vm, NULL)
+  let parent = vm.realm.object
+  vm.natives.push(NativeFunction { id: .Nothing, constructor: false })
+  vm.realm.function = Value.object(vm.heap.add_object(Object { kind: .Native, prototype: parent }))
+  vm.heap.define(vm.realm.function.id(), vm.names.length, Value.integer(0), CONFIGURABLE)
+  vm.heap.define(vm.realm.function.id(), vm.names.name, Value.string(EMPTY_STRING), CONFIGURABLE)
+  vm.realm.global = new_object(mut vm, parent)
+  let global = vm.realm.global
+  hidden(mut vm, global, "globalThis", global)
+  fixed(mut vm, global, "undefined", UNDEFINED)
+  fixed(mut vm, global, "NaN", NAN)
+  fixed(mut vm, global, "Infinity", Value.number(std.f64.INFINITY))
+  build_functions(mut vm)
+  build_objects(mut vm)
+  build_primitives(mut vm)
+  build_iterators(mut vm)
+  build_collections(mut vm)
+  build_library(mut vm)
+  collect_roots(mut vm)
+  run_prelude(mut vm)
+  collect_roots(mut vm)
+}
+
+priv fn collect_roots(mut vm: Vm) {
+  let r = view_realm(vm)
+  vm.roots = r
+  for entry in vm.patterns {
+    vm.roots.push(entry.source)
+    vm.roots.push(entry.flags)
+  }
+  let names = vm.names
+  for key in [names.length, names.name, names.prototype, names.constructor, names.message, names.stack, names.cause, names.errors, names.done, names.value, names.next, names.return_key, names.throw_key, names.then, names.to_string, names.value_of, names.to_json, names.get, names.set, names.writable, names.enumerable, names.configurable, names.callee, names.raw, names.index, names.input, names.groups, names.indices, names.last_index] {
+    vm.roots.push(Value.string(key.id()))
+  }
+}
+
+priv fn view_realm(vm: Vm) -> Vec<Value> {
+  let values: Vec<Value> = [
+    vm.realm.global,
+    vm.realm.object,
+    vm.realm.function,
+    vm.realm.array,
+    vm.realm.string,
+    vm.realm.number,
+    vm.realm.boolean,
+    vm.realm.symbol,
+    vm.realm.iterator,
+    vm.realm.array_iterator,
+    vm.realm.string_iterator,
+    vm.realm.map_iterator,
+    vm.realm.set_iterator,
+    vm.realm.async_iterator,
+    vm.realm.generator,
+    vm.realm.async_generator,
+    vm.realm.generator_function,
+    vm.realm.async_generator_function,
+    vm.realm.async_function,
+    vm.realm.promise,
+    vm.realm.regexp,
+    vm.realm.date,
+    vm.realm.weak_ref,
+    vm.realm.has_instance,
+    vm.realm.array_values,
+    vm.realm.array_constructor,
+    vm.realm.thrower,
+    vm.realm.promise_constructor,
+    vm.realm.promise_settle,
+    vm.realm.promise_executor,
+    vm.realm.async_generator_settle,
+    vm.realm.async_from_sync,
+  ]
+  for value in vm.realm.collections { values.push(value) }
+  for value in vm.realm.errors { values.push(value) }
+  for value in vm.realm.types { values.push(value) }
+  values
+}
+
+priv fn build_functions(mut vm: Vm) {
+  let prototype = vm.realm.function
+  let _ = constructor(mut vm, "Function", 1, .FunctionConstructor, 0, prototype)
+  method(mut vm, prototype, "call", 1, .FunctionCall, 0)
+  method(mut vm, prototype, "apply", 2, .FunctionApply, 0)
+  method(mut vm, prototype, "bind", 1, .FunctionBind, 0)
+  method(mut vm, prototype, "toString", 0, .FunctionText, 0)
+  vm.realm.has_instance = native(mut vm, "[Symbol.hasInstance]", 1, .FunctionHasInstance, 0, false)
+  let function = vm.realm.has_instance
+  vm.heap.define(prototype.id(), Key.symbol(SYMBOL_HAS_INSTANCE), function, 0)
+  let thrower = native(mut vm, "", 0, .Thrower, 0, false)
+  vm.realm.thrower = thrower
+  vm.heap.define(thrower.id(), vm.names.length, Value.integer(0), 0)
+  vm.heap.define(thrower.id(), vm.names.name, Value.string(EMPTY_STRING), 0)
+  vm.heap.objects[thrower.id().to_u64()].extensible = false
+  for name in ["caller", "arguments"] {
+    let pair = accessor_pair(mut vm, thrower, thrower)
+    let key = vm.heap.name(name)
+    vm.heap.define(prototype.id(), key, pair, CONFIGURABLE | ACCESSOR)
+  }
+  let reflect = plain_object(mut vm)
+  let global = vm.realm.global
+  hidden(mut vm, global, "Reflect", reflect)
+  tag(mut vm, reflect, "Reflect")
+  method(mut vm, reflect, "apply", 3, .ReflectApply, 0)
+  method(mut vm, reflect, "construct", 2, .ReflectConstruct, 0)
+  methods(mut vm, reflect, [("get", 2), ("set", 3), ("has", 2), ("deleteProperty", 2), ("ownKeys", 1), ("defineProperty", 3), ("getOwnPropertyDescriptor", 2), ("getPrototypeOf", 1), ("setPrototypeOf", 2), ("isExtensible", 1), ("preventExtensions", 1)], .Reflect)
+}
+
+priv fn build_objects(mut vm: Vm) {
+  let prototype = vm.realm.object
+  let function = constructor(mut vm, "Object", 1, .ObjectConstructor, 0, prototype)
+  methods(mut vm, function, [("create", 2), ("defineProperty", 3), ("defineProperties", 2), ("getOwnPropertyDescriptor", 2), ("getOwnPropertyDescriptors", 1), ("getOwnPropertyNames", 1), ("getOwnPropertySymbols", 1), ("keys", 1), ("values", 1), ("entries", 1), ("getPrototypeOf", 1), ("setPrototypeOf", 2), ("is", 2), ("isExtensible", 1), ("preventExtensions", 1), ("freeze", 1), ("seal", 1), ("isFrozen", 1), ("isSealed", 1), ("assign", 2), ("hasOwn", 2)], .Object)
+  methods(mut vm, prototype, [("hasOwnProperty", 1), ("isPrototypeOf", 1), ("propertyIsEnumerable", 1), ("toLocaleString", 0), ("toString", 0), ("valueOf", 0)], .ObjectMethod)
+  let read = native(mut vm, "get __proto__", 0, .ObjectMethod, 6, false)
+  let write = native(mut vm, "set __proto__", 1, .ObjectMethod, 7, false)
+  let pair = accessor_pair(mut vm, read, write)
+  let key = vm.heap.name("__proto__")
+  vm.heap.define(prototype.id(), key, pair, CONFIGURABLE | ACCESSOR)
+  let base = UNDEFINED
+  let base_constructor = UNDEFINED
+  let names: [str; 8] = ["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError", "AggregateError"]
+  for i in 0..names.len() {
+    let parent = if i == 0 { vm.realm.object } else { base }
+    let prototype = new_object(mut vm, parent)
+    let function = constructor(mut vm, names[i], if i == 7 { 2 } else { 1 }, .ErrorConstructor, i.to_u8(), prototype)
+    let text = vm.heap.string(names[i])
+    vm.heap.define(prototype.id(), vm.names.name, text, HIDDEN_FLAGS)
+    vm.heap.define(prototype.id(), vm.names.message, Value.string(EMPTY_STRING), HIDDEN_FLAGS)
+    vm.realm.errors.push(prototype)
+    if i == 0 {
+      base = prototype
+      base_constructor = function
+      method(mut vm, prototype, "toString", 0, .ErrorText, 0)
+      method(mut vm, function, "captureStackTrace", 2, .ErrorCapture, 0)
+    } else {
+      vm.heap.objects[function.id().to_u64()].prototype = base_constructor
+    }
+  }
+}
+
+priv fn build_primitives(mut vm: Vm) {
+  let object = vm.realm.object
+  vm.realm.symbol = new_object(mut vm, object)
+  let prototype = vm.realm.symbol
+  let function = constructor(mut vm, "Symbol", 0, .SymbolConstructor, 0, prototype)
+  for i in 0..WELL_KNOWN.len() { fixed(mut vm, function, WELL_KNOWN[i], Value.symbol(i.to_u32())) }
+  methods(mut vm, function, [("for", 1), ("keyFor", 1)], .Symbol)
+  method(mut vm, prototype, "toString", 0, .Symbol, 2)
+  method(mut vm, prototype, "valueOf", 0, .Symbol, 3)
+  getter(mut vm, prototype, "description", .Symbol, 4)
+  tag(mut vm, prototype, "Symbol")
+  let convert = native(mut vm, "[Symbol.toPrimitive]", 1, .Symbol, 3, false)
+  vm.heap.define(prototype.id(), Key.symbol(SYMBOL_TO_PRIMITIVE), convert, CONFIGURABLE)
+  vm.realm.boolean = wrap_primitive(mut vm, .Boolean, object, FALSE)
+  let prototype = vm.realm.boolean
+  let _ = constructor(mut vm, "Boolean", 1, .BooleanConstructor, 0, prototype)
+  methods(mut vm, prototype, [("toString", 0), ("valueOf", 0)], .Boolean)
+  vm.realm.number = wrap_primitive(mut vm, .Number, object, Value.integer(0))
+  let prototype = vm.realm.number
+  let function = constructor(mut vm, "Number", 1, .NumberConstructor, 0, prototype)
+  methods(mut vm, function, [("isFinite", 1), ("isInteger", 1), ("isNaN", 1), ("isSafeInteger", 1)], .NumberCheck)
+  methods(mut vm, prototype, [("toString", 1), ("valueOf", 0), ("toFixed", 1), ("toExponential", 1), ("toPrecision", 1), ("toLocaleString", 0)], .NumberMethod)
+  fixed(mut vm, function, "MAX_SAFE_INTEGER", Value.number(9007199254740991.0))
+  fixed(mut vm, function, "MIN_SAFE_INTEGER", Value.number(-9007199254740991.0))
+  fixed(mut vm, function, "MAX_VALUE", Value.number(std.f64.from_bits(0x7fef_ffff_ffff_ffff)))
+  fixed(mut vm, function, "MIN_VALUE", Value.number(std.f64.from_bits(1)))
+  fixed(mut vm, function, "EPSILON", Value.number(std.f64.from_bits(0x3cb0_0000_0000_0000)))
+  fixed(mut vm, function, "POSITIVE_INFINITY", Value.number(std.f64.INFINITY))
+  fixed(mut vm, function, "NEGATIVE_INFINITY", Value.number(-std.f64.INFINITY))
+  fixed(mut vm, function, "NaN", NAN)
+  let global = vm.realm.global
+  let parse = native(mut vm, "parseInt", 2, .ParseInt, 0, false)
+  hidden(mut vm, global, "parseInt", parse)
+  hidden(mut vm, function, "parseInt", parse)
+  let parse = native(mut vm, "parseFloat", 1, .ParseFloat, 0, false)
+  hidden(mut vm, global, "parseFloat", parse)
+  hidden(mut vm, function, "parseFloat", parse)
+  method(mut vm, global, "isFinite", 1, .NumberCheck, 4)
+  method(mut vm, global, "isNaN", 1, .NumberCheck, 5)
+  vm.realm.string = wrap_primitive(mut vm, .String, object, Value.string(EMPTY_STRING))
+  let prototype = vm.realm.string
+  let function = constructor(mut vm, "String", 1, .StringConstructor, 0, prototype)
+  methods(mut vm, function, [("fromCharCode", 1), ("fromCodePoint", 1)], .StringCodes)
+  methods(mut vm, prototype, STRING_METHODS, .String)
+  method(mut vm, prototype, "toString", 0, .StringText, 0)
+  method(mut vm, prototype, "valueOf", 0, .StringText, 0)
+  let math = plain_object(mut vm)
+  hidden(mut vm, global, "Math", math)
+  tag(mut vm, math, "Math")
+  methods(mut vm, math, MATH_METHODS, .Math)
+  let constants: [(str, f64); 8] = [("E", std.f64.E), ("LN10", 2.302585092994046), ("LN2", 0.6931471805599453), ("LOG10E", 0.4342944819032518), ("LOG2E", 1.4426950408889634), ("PI", std.f64.PI), ("SQRT1_2", 0.7071067811865476), ("SQRT2", 1.4142135623730951)]
+  for constant in constants { fixed(mut vm, math, constant.0, Value.number(constant.1)) }
+}
+
+priv fn build_iterators(mut vm: Vm) {
+  let object = vm.realm.object
+  vm.realm.iterator = new_object(mut vm, object)
+  let iterator = vm.realm.iterator
+  let _ = symbol_method(mut vm, iterator, SYMBOL_ITERATOR, "[Symbol.iterator]", 0, .Receiver, 0)
+  vm.realm.async_iterator = new_object(mut vm, object)
+  let asynchronous = vm.realm.async_iterator
+  let _ = symbol_method(mut vm, asynchronous, SYMBOL_ASYNC_ITERATOR, "[Symbol.asyncIterator]", 0, .Receiver, 0)
+  let step = native(mut vm, "next", 0, .IteratorNext, 0, false)
+  let made: Vec<Value> = []
+  for name in ["Array Iterator", "String Iterator", "Map Iterator", "Set Iterator"] {
+    let prototype = new_object(mut vm, iterator)
+    let step = if name == "Array Iterator" { step } else { native(mut vm, "next", 0, .IteratorNext, 0, false) }
+    vm.heap.define(prototype.id(), vm.names.next, step, HIDDEN_FLAGS)
+    tag(mut vm, prototype, name)
+    made.push(prototype)
+  }
+  vm.realm.array_iterator = made[0]
+  vm.realm.string_iterator = made[1]
+  vm.realm.map_iterator = made[2]
+  vm.realm.set_iterator = made[3]
+  let prototype = new_array(mut vm, [])
+  vm.heap.objects[prototype.id().to_u64()].prototype = object
+  vm.realm.array = prototype
+  let function = constructor(mut vm, "Array", 1, .ArrayConstructor, 0, prototype)
+  vm.realm.array_constructor = function
+  method(mut vm, function, "isArray", 1, .ArrayIsArray, 0)
+  species_getter(mut vm, function)
+  methods(mut vm, prototype, ARRAY_METHODS, .Array)
+  method(mut vm, prototype, "keys", 0, .IteratorOf, 0)
+  let values = native(mut vm, "values", 0, .IteratorOf, 1, false)
+  vm.realm.array_values = values
+  hidden(mut vm, prototype, "values", values)
+  vm.heap.define(prototype.id(), Key.symbol(SYMBOL_ITERATOR), values, HIDDEN_FLAGS)
+  method(mut vm, prototype, "entries", 0, .IteratorOf, 2)
+  let string = vm.realm.string
+  let _ = symbol_method(mut vm, string, SYMBOL_ITERATOR, "[Symbol.iterator]", 0, .IteratorOf, 3)
+  let function = vm.realm.function
+  vm.realm.generator = new_object(mut vm, iterator)
+  let generator = vm.realm.generator
+  method(mut vm, generator, "next", 1, .GeneratorNext, 0)
+  method(mut vm, generator, "return", 1, .GeneratorReturn, 0)
+  method(mut vm, generator, "throw", 1, .GeneratorThrow, 0)
+  tag(mut vm, generator, "Generator")
+  vm.realm.generator_function = new_object(mut vm, function)
+  let functions = vm.realm.generator_function
+  link(mut vm, functions, generator, "GeneratorFunction", 1)
+  vm.realm.async_generator = new_object(mut vm, asynchronous)
+  let generator = vm.realm.async_generator
+  method(mut vm, generator, "next", 1, .AsyncGenerator, 0)
+  method(mut vm, generator, "return", 1, .AsyncGenerator, 2)
+  method(mut vm, generator, "throw", 1, .AsyncGenerator, 1)
+  tag(mut vm, generator, "AsyncGenerator")
+  vm.realm.async_generator_function = new_object(mut vm, function)
+  let functions = vm.realm.async_generator_function
+  link(mut vm, functions, generator, "AsyncGeneratorFunction", 3)
+  vm.realm.async_generator_settle = native(mut vm, "", 1, .AsyncGeneratorSettle, 0, false)
+  vm.realm.async_function = new_object(mut vm, function)
+  let functions = vm.realm.async_function
+  link(mut vm, functions, UNDEFINED, "AsyncFunction", 2)
+}
+
+priv fn link(mut vm: Vm, functions: Value, prototype: Value, name: str, magic: u8) {
+  let creator = native(mut vm, name, 1, .FunctionConstructor, magic, true)
+  let global = vm.realm.global
+  let parent = get(mut vm, global, vm.heap.name("Function")) ?? UNDEFINED
+  vm.heap.objects[creator.id().to_u64()].prototype = parent
+  vm.heap.define(creator.id(), vm.names.prototype, functions, 0)
+  vm.heap.define(functions.id(), vm.names.constructor, creator, CONFIGURABLE)
+  tag(mut vm, functions, name)
+  if prototype == UNDEFINED { return }
+  vm.heap.define(functions.id(), vm.names.prototype, prototype, CONFIGURABLE)
+  vm.heap.define(prototype.id(), vm.names.constructor, functions, CONFIGURABLE)
+}
+
+priv fn build_collections(mut vm: Vm) {
+  let object = vm.realm.object
+  let names: [str; 4] = ["Map", "Set", "WeakMap", "WeakSet"]
+  for i in 0..names.len() {
+    let prototype = new_object(mut vm, object)
+    let function = constructor(mut vm, names[i], 0, .CollectionConstructor, i.to_u8(), prototype)
+    vm.realm.collections.push(prototype)
+    let kind = i.to_u8() * 16
+    let keyed = i % 2 == 0
+    if keyed {
+      method(mut vm, prototype, "get", 1, .Collection, kind)
+      method(mut vm, prototype, "set", 2, .Collection, kind + 1)
+    } else {
+      method(mut vm, prototype, "add", 1, .Collection, kind + 5)
+    }
+    method(mut vm, prototype, "has", 1, .Collection, kind + 2)
+    method(mut vm, prototype, "delete", 1, .Collection, kind + 3)
+    if i < 2 {
+      species_getter(mut vm, function)
+      method(mut vm, prototype, "clear", 0, .Collection, kind + 4)
+      getter(mut vm, prototype, "size", .Collection, kind + 6)
+      let first = if i == 0 { 4 } else { 7 }
+      let entries = native(mut vm, "entries", 0, .IteratorOf, first + 2, false)
+      let values = native(mut vm, "values", 0, .IteratorOf, first + 1, false)
+      hidden(mut vm, prototype, "entries", entries)
+      hidden(mut vm, prototype, "values", values)
+      if i == 0 { method(mut vm, prototype, "keys", 0, .IteratorOf, 4) } else { hidden(mut vm, prototype, "keys", values) }
+      vm.heap.define(prototype.id(), Key.symbol(SYMBOL_ITERATOR), if i == 0 { entries } else { values }, HIDDEN_FLAGS)
+    }
+    tag(mut vm, prototype, names[i])
+  }
+  vm.realm.weak_ref = new_object(mut vm, object)
+  let prototype = vm.realm.weak_ref
+  let _ = constructor(mut vm, "WeakRef", 1, .WeakRefConstructor, 0, prototype)
+  method(mut vm, prototype, "deref", 0, .WeakRefValue, 0)
+  tag(mut vm, prototype, "WeakRef")
+  vm.realm.promise = new_object(mut vm, object)
+  let prototype = vm.realm.promise
+  let function = constructor(mut vm, "Promise", 1, .PromiseConstructor, 0, prototype)
+  vm.realm.promise_constructor = function
+  method(mut vm, prototype, "then", 2, .PromiseThen, 0)
+  method(mut vm, function, "resolve", 1, .PromiseResolve, 0)
+  method(mut vm, function, "reject", 1, .PromiseReject, 0)
+  species_getter(mut vm, function)
+  tag(mut vm, prototype, "Promise")
+  vm.realm.promise_settle = native(mut vm, "", 1, .PromiseSettle, 0, false)
+  vm.realm.promise_executor = native(mut vm, "", 2, .PromiseExecutor, 0, false)
+}
+
+priv fn build_library(mut vm: Vm) {
+  let object = vm.realm.object
+  let global = vm.realm.global
+  let json = plain_object(mut vm)
+  hidden(mut vm, global, "JSON", json)
+  tag(mut vm, json, "JSON")
+  method(mut vm, json, "parse", 2, .JsonParse, 0)
+  method(mut vm, json, "stringify", 3, .JsonStringify, 0)
+  vm.realm.regexp = new_object(mut vm, object)
+  let prototype = vm.realm.regexp
+  let function = constructor(mut vm, "RegExp", 2, .RegExpConstructor, 0, prototype)
+  species_getter(mut vm, function)
+  method(mut vm, prototype, "exec", 1, .RegExpExec, 0)
+  getter(mut vm, prototype, "source", .RegExpSource, 0)
+  for i in 0..REGEXP_FLAGS.len() { getter(mut vm, prototype, REGEXP_FLAGS[i].0, .RegExpFlag, i.to_u8()) }
+  vm.realm.date = new_object(mut vm, object)
+  let prototype = vm.realm.date
+  let function = constructor(mut vm, "Date", 7, .DateConstructor, 0, prototype)
+  method(mut vm, function, "now", 0, .DateNow, 0)
+  method(mut vm, function, "parse", 1, .DateParse, 0)
+  method(mut vm, function, "UTC", 7, .DateUtc, 0)
+  methods(mut vm, prototype, DATE_GETTERS, .DateGet)
+  methods(mut vm, prototype, DATE_SETTERS, .DateSet)
+  methods(mut vm, prototype, DATE_TEXTS, .DateText)
+  let console = plain_object(mut vm)
+  hidden(mut vm, global, "console", console)
+  tag(mut vm, console, "console")
+  for entry in [("log", 0u8), ("info", 1u8), ("warn", 2u8), ("error", 3u8), ("debug", 4u8), ("dir", 5u8), ("trace", 6u8), ("group", 7u8), ("groupCollapsed", 7u8), ("groupEnd", 8u8), ("clear", 9u8)] {
+    let function = native(mut vm, entry.0, 0, .Console, entry.1, false)
+    let key = vm.heap.name(entry.0)
+    vm.heap.define(console.id(), key, function, DEFAULT_FLAGS)
+  }
+  let performance = plain_object(mut vm)
+  hidden(mut vm, global, "performance", performance)
+  method(mut vm, performance, "now", 0, .Now, 0)
+  methods(mut vm, global, [("setTimeout", 2), ("setInterval", 2), ("clearTimeout", 1), ("clearInterval", 1)], .Timer)
+  method(mut vm, global, "queueMicrotask", 1, .Microtask, 0)
+  method(mut vm, global, "eval", 1, .Eval, 0)
+}
+
+priv fn run_prelude(mut vm: Vm) {
+  let helpers = plain_object(mut vm)
+  methods(mut vm, helpers, HELPERS, .Helper)
+  method(mut vm, helpers, "call", 2, .Invoke, 0)
+  let prototypes: [(str, Value); 7] = [
+    ("iterator", vm.realm.iterator),
+    ("asyncIterator", vm.realm.async_iterator),
+    ("arrayIterator", vm.realm.array_iterator),
+    ("asyncGenerator", vm.realm.async_generator),
+    ("generator", vm.realm.generator),
+    ("arrayValues", vm.realm.array_values),
+    ("global", vm.realm.global),
+  ]
+  for entry in prototypes { hidden(mut vm, helpers, entry.0, entry.1) }
+  let failed = try {
+    let function = evaluate(mut vm, PRELUDE, true)?
+    vm.realm.async_from_sync = invoke(mut vm, function, UNDEFINED, [helpers])?
+    false
+  } catch {
+    Throw {} => true
+  }
+  if failed {
+    let error = vm.thrown
+    let shown = inspect(mut vm, error, 2, 0)
+    write_line(mut vm, .Error, move shown)
+  }
+}

@@ -1,0 +1,23 @@
+namespace ichor
+
+priv fn printed(source: str) -> str {
+  let vm = Vm.new()
+  let text = ""
+  if vm.start(source, false) is .Some(failure) { return "SyntaxError: ${failure.message}" }
+  while true {
+    match vm.advance(1000) {
+      .Running => {}
+      .Waiting { delay } => { vm.now += delay }
+      .Finished => break
+    }
+  }
+  for line in vm.take_output() {
+    if !text.is_empty() { text.push("\n") }
+    for part in line.parts { text.push(part.text) }
+  }
+  text
+}
+
+test "scripts print to the console" {
+  assert printed("console.log('foo', 1 + 2)") == "foo 3"
+}

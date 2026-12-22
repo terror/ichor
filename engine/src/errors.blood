@@ -1,0 +1,132 @@
+namespace ichor
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum ErrorKind { Error, TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError, AggregateError }
+
+priv fn error_index(kind: ErrorKind) -> u64 {
+  match kind {
+    .Error => 0
+    .TypeError => 1
+    .RangeError => 2
+    .SyntaxError => 3
+    .ReferenceError => 4
+    .EvalError => 5
+    .URIError => 6
+    .AggregateError => 7
+  }
+}
+
+priv fn new_error(mut vm: Vm, prototype: Value, message: Value) -> Value {
+  let id = vm.heap.add_object(Object { kind: .Error, prototype })
+  let stack = stack_trace(mut vm, 0)
+  let stack = vm.heap.string(stack)
+  vm.heap.define(id, vm.names.stack, stack, HIDDEN_FLAGS)
+  if message != UNDEFINED { vm.heap.define(id, vm.names.message, message, HIDDEN_FLAGS) }
+  Value.object(id)
+}
+
+priv fn throw_error(mut vm: Vm, kind: ErrorKind, message: str) -> Throw {
+  let prototype = vm.realm.errors[error_index(kind)]
+  let message = vm.heap.string(message)
+  let error = new_error(mut vm, prototype, message)
+  vm.thrown = error
+  Throw {}
+}
+
+priv fn type_error(mut vm: Vm, message: str) -> Throw { throw_error(mut vm, .TypeError, message) }
+
+priv fn range_error(mut vm: Vm, message: str) -> Throw { throw_error(mut vm, .RangeError, message) }
+
+priv fn throw_value(mut vm: Vm, value: Value) -> Throw {
+  vm.thrown = value
+  Throw {}
+}
+
+priv fn callee_text(vm: Vm) -> str {
+  let index = vm.frames.len()
+  if index == 0 { return "" }
+  let code = vm.frames[index - 1].code.to_u64()
+  let pc = vm.pc.to_u32()
+  for note in vm.program.codes[code].callees {
+    if note.pc == pc {
+      let text = vm.program.sources[vm.program.codes[code].source.to_u64()].text[note.span.start.to_u64()..note.span.end.to_u64()]
+      if text.len() < 80 { return std.text.from_utf8_lossy(text) }
+      return ""
+    }
+  }
+  ""
+}
+
+priv fn not_callable(mut vm: Vm, call: Call) -> Throw {
+  let text = callee_text(vm)
+  let text = if text.is_empty() { display(mut vm, call.callee) } else { text }
+  type_error(mut vm, "$text is not a function")
+}
+
+priv fn not_constructor(mut vm: Vm, call: Call) -> Throw {
+  let text = callee_text(vm)
+  let text = if text.is_empty() { display(mut vm, call.callee) } else { text }
+  type_error(mut vm, "$text is not a constructor")
+}
+
+@derive(Copy)
+priv struct SourcePlace {
+  line: u64
+  column: u64
+}
+
+priv fn line_and_column(source: [u8], offset: u64) -> SourcePlace {
+  let line: u64 = 1
+  let start: u64 = 0
+  let end = std.num.min(offset, source.len())
+  for i in 0..end {
+    if source[i] == '\n' {
+      line += 1
+      start = i + 1
+    }
+  }
+  let column: u64 = 1
+  for i in start..end {
+    if source[i] & 0xc0 != 0x80 { column += 1 }
+  }
+  SourcePlace { line, column }
+}
+
+priv fn visible_position(vm: Vm) -> i64 {
+  let i = vm.frames.len()
+  let innermost = true
+  while i > 0 {
+    i -= 1
+    let code = vm.frames[i].code.to_u64()
+    let pc = if innermost { vm.pc } else { vm.frames[i].pc.to_u64() - 1 }
+    innermost = false
+    if !vm.program.sources[vm.program.codes[code].source.to_u64()].hidden { return vm.program.positions[pc].to_i64() }
+  }
+  -1
+}
+
+priv fn stack_trace(mut vm: Vm, skipped: u64) -> str {
+  let text = ""
+  let i = vm.frames.len()
+  let shown: u64 = 0
+  let innermost = true
+  while i > skipped && shown < 10 {
+    i -= 1
+    let code = vm.frames[i].code.to_u64()
+    let pc = if innermost { vm.pc } else { vm.frames[i].pc.to_u64() - 1 }
+    innermost = false
+    let source = vm.program.codes[code].source.to_u64()
+    if vm.program.sources[source].hidden { continue }
+    let place = line_and_column(vm.program.sources[source].text, vm.program.positions[pc].to_u64())
+    let name = std.text.from_utf8_lossy(vm.heap.text(vm.program.codes[code].name))
+    if shown > 0 { text.push("\n") }
+    shown += 1
+    if name.is_empty() {
+      text.push("    at ${place.line}:${place.column}")
+    } else {
+      text.push("    at $name (${place.line}:${place.column})")
+    }
+  }
+  text
+}

@@ -1,0 +1,208 @@
+namespace ichor
+
+priv const REGEXP_FLAGS: [(str, str); 8] = [
+  ("hasIndices", "d"),
+  ("global", "g"),
+  ("ignoreCase", "i"),
+  ("multiline", "m"),
+  ("dotAll", "s"),
+  ("unicode", "u"),
+  ("unicodeSets", "v"),
+  ("sticky", "y"),
+]
+
+priv fn compile_pattern(mut vm: Vm, source: Value, flags: Value) -> u64 fails { Throw } {
+  let source = Value.string(vm.heap.intern(source))
+  let flags = Value.string(vm.heap.intern(flags))
+  let key = source.id().to_u64() << 32 | flags.id().to_u64()
+  if vm.compiled.lookup(key) is .Some(index) { return index.to_u64() }
+  let text = vm.heap.text(source)
+  let options = vm.heap.text(flags)
+  let shown = std.text.from_utf8_lossy(text)
+  let shown_flags = std.text.from_utf8_lossy(options)
+  let failure = ""
+  let regex: Option<Regex> = try {
+    let options = ichor.syntax.parse_regex_flags(options)?
+    let pattern = ichor.syntax.parse_pattern(text, options)?
+    if uses_property(pattern) {
+      failure = "Unicode property escapes are not supported yet"
+      .None
+    } else {
+      .Some(compile_regex(move pattern, options))
+    }
+  } catch {
+    ichor.syntax.PatternError { message } => {
+      failure = message
+      .None
+    }
+  }
+  if regex is .Some(regex) {
+    vm.patterns.push(PatternEntry { regex, source, flags })
+    vm.roots.push(source)
+    vm.roots.push(flags)
+    let index = vm.patterns.len() - 1
+    vm.compiled.insert(key, index.to_u32())
+    return index
+  }
+  fail throw_error(mut vm, .SyntaxError, "Invalid regular expression: /$shown/$shown_flags: $failure")
+}
+
+priv fn new_regexp(mut vm: Vm, prototype: Value, source: Value, flags: Value) -> Value fails { Throw } {
+  let data = compile_pattern(mut vm, source, flags)?
+  let id = vm.heap.add_object(Object { kind: .RegExp, prototype, data })
+  vm.heap.define(id, vm.names.last_index, Value.integer(0), WRITABLE)
+  Value.object(id)
+}
+
+priv fn regexp_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let pattern = argument(vm, call, 0)
+  let flags = argument(vm, call, 1)
+  let like = is_regexp(mut vm, pattern)?
+  if call.target == UNDEFINED && like && flags == UNDEFINED {
+    let constructor = get(mut vm, pattern, vm.names.constructor)?
+    if constructor == call.callee { return pattern }
+  }
+  let native = kind_of(vm, pattern) == .RegExp
+  let source = if native { vm.patterns[vm.heap.objects[pattern.id().to_u64()].data].source } else if like { get(mut vm, pattern, vm.heap.name("source"))? } else { pattern }
+  let flags = if flags != UNDEFINED { flags } else if native { vm.patterns[vm.heap.objects[pattern.id().to_u64()].data].flags } else if like { get(mut vm, pattern, vm.heap.name("flags"))? } else { UNDEFINED }
+  let target = if call.target == UNDEFINED { call.callee } else { call.target }
+  let prototype = prototype_from(mut vm, target, vm.realm.regexp)?
+  let source = if source == UNDEFINED { Value.string(EMPTY_STRING) } else { to_text(mut vm, source)? }
+  let flags = if flags == UNDEFINED { Value.string(EMPTY_STRING) } else { to_text(mut vm, flags)? }
+  new_regexp(mut vm, prototype, source, flags)?
+}
+
+priv fn is_regexp(mut vm: Vm, value: Value) -> bool fails { Throw } {
+  if !value.is_object() { return false }
+  let matcher = get(mut vm, value, Key.symbol(8))?
+  if matcher != UNDEFINED { return to_boolean(vm, matcher) }
+  kind_of(vm, value) == .RegExp
+}
+
+priv fn regexp_exec(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let regexp = call.receiver
+  if kind_of(vm, regexp) != .RegExp { fail incompatible(mut vm, "RegExp.prototype.exec", regexp) }
+  let text = to_text(mut vm, argument(vm, call, 0))?
+  let last = get(mut vm, regexp, vm.names.last_index)?
+  let last = to_length(mut vm, last)?
+  let index = vm.heap.objects[regexp.id().to_u64()].data
+  let global = vm.patterns[index].regex.flags.global
+  let sticky = vm.patterns[index].regex.flags.sticky
+  let indices = vm.patterns[index].regex.flags.indices
+  let moves = global || sticky
+  let start = if moves { last } else { 0 }
+  vm.heap.flatten(text)
+  let length = vm.heap.length_of(text).to_u64()
+  let complex = false
+  let found: Option<Vec<i64>> = try {
+    let at = start
+    let found: Option<Vec<i64>> = .None
+    while at <= length {
+      found = match_regex(vm.patterns[index].regex, vm.heap.strings[text.id().to_u64()], at)?
+      if found is .Some(_) || sticky { break }
+      at += 1
+    }
+    found
+  } catch {
+    TooComplex {} => {
+      complex = true
+      .None
+    }
+  }
+  if complex { fail throw_error(mut vm, .Error, "Regular expression took too many steps") }
+  if found is .Some(slots) {
+    if moves { set(mut vm, regexp, vm.names.last_index, Value.count(slots[1].to_u64()), true)? }
+    return match_result(mut vm, index, text, slots, indices)
+  }
+  if moves { set(mut vm, regexp, vm.names.last_index, Value.integer(0), true)? }
+  NULL
+}
+
+priv fn match_result(mut vm: Vm, pattern: u64, text: Value, slots: Vec<i64>, indices: bool) -> Value {
+  let elements: Vec<Value> = []
+  let pairs: Vec<Value> = []
+  for i in 0..slots.len() / 2 {
+    if slots[i * 2] < 0 || slots[i * 2 + 1] < 0 {
+      elements.push(UNDEFINED)
+      pairs.push(UNDEFINED)
+      continue
+    }
+    elements.push(vm.heap.substring(text, slots[i * 2].to_u64(), slots[i * 2 + 1].to_u64()))
+    if indices { pairs.push(new_array(mut vm, [Value.count(slots[i * 2].to_u64()), Value.count(slots[i * 2 + 1].to_u64())])) }
+  }
+  let groups = group_object(mut vm, pattern, elements)
+  let result = new_array(mut vm, move elements)
+  vm.heap.define(result.id(), vm.names.index, Value.count(slots[0].to_u64()), DEFAULT_FLAGS)
+  vm.heap.define(result.id(), vm.names.input, text, DEFAULT_FLAGS)
+  vm.heap.define(result.id(), vm.names.groups, groups, DEFAULT_FLAGS)
+  if indices {
+    let groups = group_object(mut vm, pattern, pairs)
+    let pairs = new_array(mut vm, move pairs)
+    vm.heap.define(pairs.id(), vm.names.groups, groups, DEFAULT_FLAGS)
+    vm.heap.define(result.id(), vm.names.indices, pairs, DEFAULT_FLAGS)
+  }
+  result
+}
+
+priv fn group_object(mut vm: Vm, pattern: u64, values: Vec<Value>) -> Value {
+  if vm.patterns[pattern].regex.pattern.names.is_empty() { return UNDEFINED }
+  let groups = new_object(mut vm, NULL)
+  for i in 0..vm.patterns[pattern].regex.pattern.names.len() {
+    let key = vm.heap.name(vm.patterns[pattern].regex.pattern.names[i].name.clone())
+    let value = values[vm.patterns[pattern].regex.pattern.names[i].index.to_u64()]
+    if value == UNDEFINED && has_own(mut vm, groups, key) { continue }
+    vm.heap.define(groups.id(), key, value, DEFAULT_FLAGS)
+  }
+  groups
+}
+
+priv fn regexp_source(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  if call.receiver == vm.realm.regexp { return vm.heap.string("(?:)") }
+  if kind_of(vm, call.receiver) != .RegExp { fail incompatible(mut vm, "RegExp.prototype.source", call.receiver) }
+  let source = vm.patterns[vm.heap.objects[call.receiver.id().to_u64()].data].source
+  let units = vm.heap.units(source)
+  if units.is_empty() { return vm.heap.string("(?:)") }
+  let result: Vec<u16> = []
+  let class = false
+  let i: u64 = 0
+  while i < units.len() {
+    let unit = units[i]
+    if unit == '\\' && i + 1 < units.len() {
+      result.push(unit)
+      i += 1
+      if !is_newline(units[i].to_u32()) {
+        result.push(units[i])
+        i += 1
+      }
+      continue
+    }
+    if unit == '[' { class = true }
+    if unit == ']' { class = false }
+    if unit == '/' && !class { push_text(mut result, "\\/") } else if unit == 10 { push_text(mut result, "\\n") } else if unit == 13 { push_text(mut result, "\\r") } else { result.push(unit) }
+    i += 1
+  }
+  vm.heap.string_of_units(move result)
+}
+
+priv fn regexp_flag(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  if call.receiver == vm.realm.regexp { return UNDEFINED }
+  if kind_of(vm, call.receiver) != .RegExp { fail incompatible(mut vm, "RegExp.prototype flag getter", call.receiver) }
+  let flags = vm.patterns[vm.heap.objects[call.receiver.id().to_u64()].data].regex.flags
+  Value.boolean(match call.magic {
+    0 => flags.indices
+    1 => flags.global
+    2 => flags.ignore_case
+    3 => flags.multiline
+    4 => flags.dot_all
+    5 => flags.unicode
+    6 => flags.unicode_sets
+    _ => flags.sticky
+  })
+}
+
+priv fn regexp_text(mut vm: Vm, value: Value) -> str {
+  let index = vm.heap.objects[value.id().to_u64()].data
+  let source = std.text.from_utf8_lossy(vm.heap.text(vm.patterns[index].source))
+  let flags = std.text.from_utf8_lossy(vm.heap.text(vm.patterns[index].flags))
+  if source.is_empty() { "/(?:)/$flags" } else { "/$source/$flags" }
+}

@@ -1,0 +1,255 @@
+namespace ichor
+
+priv fn new_promise(mut vm: Vm) -> Value {
+  let prototype = vm.realm.promise
+  promise_with(mut vm, prototype)
+}
+
+priv fn promise_with(mut vm: Vm, prototype: Value) -> Value {
+  let data = if vm.free_promises.try_pop() is .Some(id) {
+    vm.promises[id.to_u64()] = Promise {}
+    id.to_u64()
+  } else {
+    vm.promises.push(Promise {})
+    vm.promises.len() - 1
+  }
+  Value.object(vm.heap.add_object(Object { kind: .Promise, prototype, data }))
+}
+
+priv fn promise_index(vm: Vm, promise: Value) -> u64 { vm.heap.objects[promise.id().to_u64()].data }
+
+priv fn trigger(mut vm: Vm, promise: Value, state: PromiseState, value: Value) {
+  let index = promise_index(vm, promise)
+  if vm.promises[index].state != .Pending { return }
+  vm.promises[index].state = state
+  vm.promises[index].result = value
+  let reactions = std.mem.take(mut vm.promises[index].reactions)
+  if state == .Rejected && !vm.promises[index].handled { vm.rejections.push(promise) }
+  for reaction in reactions { vm.jobs.push_back(Job { reaction, rejected: state == .Rejected, value }) }
+}
+
+priv fn reject_promise(mut vm: Vm, promise: Value, error: Value) { trigger(mut vm, promise, .Rejected, error) }
+
+priv fn resolve_promise(mut vm: Vm, promise: Value, value: Value) fails { Throw } {
+  if value == promise {
+    let _ = type_error(mut vm, "Chaining cycle detected for promise")
+    let error = vm.thrown
+    reject_promise(mut vm, promise, error)
+    return
+  }
+  if !value.is_object() {
+    trigger(mut vm, promise, .Fulfilled, value)
+    return
+  }
+  let threw = false
+  let then = try { get(mut vm, value, vm.names.then)? } catch {
+    Throw {} => {
+      threw = true
+      UNDEFINED
+    }
+  }
+  if threw {
+    if vm.halted { fail Throw {} }
+    let error = vm.thrown
+    reject_promise(mut vm, promise, error)
+    return
+  }
+  if !is_callable(vm, then) {
+    trigger(mut vm, promise, .Fulfilled, value)
+    return
+  }
+  vm.jobs.push_back(Job { reaction: Reaction { capability: Capability { promise } }, value, thenable: value, then })
+}
+
+priv fn settle(mut vm: Vm, capability: Capability, value: Value, rejected: bool) fails { Throw } {
+  let function = if rejected { capability.reject } else { capability.resolve }
+  if function != UNDEFINED {
+    let _ = invoke(mut vm, function, UNDEFINED, [value])?
+    return
+  }
+  if capability.promise == UNDEFINED { return }
+  if rejected { reject_promise(mut vm, capability.promise, value) } else { resolve_promise(mut vm, capability.promise, value)? }
+}
+
+priv fn add_reaction(mut vm: Vm, promise: Value, reaction: Reaction) {
+  let index = promise_index(vm, promise)
+  let state = vm.promises[index].state
+  vm.promises[index].handled = true
+  if state == .Pending {
+    vm.promises[index].reactions.push(reaction)
+  } else {
+    let value = vm.promises[index].result
+    vm.jobs.push_back(Job { reaction, rejected: state == .Rejected, value })
+  }
+}
+
+priv fn to_promise(mut vm: Vm, value: Value) -> Value fails { Throw } {
+  if kind_of(vm, value) == .Promise {
+    let constructor = get(mut vm, value, vm.names.constructor)?
+    if constructor == vm.realm.promise_constructor { return value }
+  }
+  let promise = new_promise(mut vm)
+  resolve_promise(mut vm, promise, value)?
+  promise
+}
+
+priv fn bound_native(mut vm: Vm, native: Value, move captures: Vec<Value>) -> Value {
+  let all: Vec<Value> = [native]
+  for value in captures { all.push(value) }
+  let data = add_closure(mut vm, 0, move all)
+  let prototype = vm.realm.function
+  let function = vm.heap.add_object(Object { kind: .Bound, prototype, data })
+  vm.heap.define(function, vm.names.length, Value.integer(1), CONFIGURABLE)
+  vm.heap.define(function, vm.names.name, Value.string(EMPTY_STRING), CONFIGURABLE)
+  Value.object(function)
+}
+
+priv fn resolving_functions(mut vm: Vm, promise: Value) -> (Value, Value) {
+  let guard = plain_object(mut vm)
+  let native = vm.realm.promise_settle
+  let resolve = bound_native(mut vm, native, [promise, guard, FALSE])
+  let reject = bound_native(mut vm, native, [promise, guard, TRUE])
+  (resolve, reject)
+}
+
+priv fn settle_once(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let guard = argument(vm, call, 0)
+  let rejected = argument(vm, call, 1) == TRUE
+  let value = argument(vm, call, 2)
+  if !vm.heap.objects[guard.id().to_u64()].extensible { return UNDEFINED }
+  vm.heap.objects[guard.id().to_u64()].extensible = false
+  if rejected { reject_promise(mut vm, call.receiver, value) } else { resolve_promise(mut vm, call.receiver, value)? }
+  UNDEFINED
+}
+
+priv fn new_capability(mut vm: Vm, constructor: Value) -> Capability fails { Throw } {
+  if constructor == vm.realm.promise_constructor { return Capability { promise: new_promise(mut vm) } }
+  if !is_constructor(vm, constructor) {
+    let text = display(mut vm, constructor)
+    fail type_error(mut vm, "$text is not a constructor")
+  }
+  let holder = new_array(mut vm, [UNDEFINED, UNDEFINED])
+  let native = vm.realm.promise_executor
+  let executor = bound_native(mut vm, native, [holder])
+  vm.heap.define(executor.id(), vm.names.length, Value.integer(2), CONFIGURABLE)
+  let promise = construct_with(mut vm, constructor, constructor, [executor])?
+  let id = holder.id().to_u64()
+  let resolve = vm.heap.objects[id].elements[0]
+  let reject = vm.heap.objects[id].elements[1]
+  if !is_callable(vm, resolve) || !is_callable(vm, reject) { fail type_error(mut vm, "Promise resolve or reject function is not callable") }
+  Capability { promise, resolve, reject }
+}
+
+priv fn capture_executor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let id = call.receiver.id().to_u64()
+  if vm.heap.objects[id].elements[0] != UNDEFINED || vm.heap.objects[id].elements[1] != UNDEFINED {
+    fail type_error(mut vm, "Promise executor has already been invoked with non-undefined arguments")
+  }
+  vm.heap.objects[id].elements[0] = argument(vm, call, 0)
+  vm.heap.objects[id].elements[1] = argument(vm, call, 1)
+  UNDEFINED
+}
+
+priv fn promise_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  if call.target == UNDEFINED { fail type_error(mut vm, "Promise constructor cannot be invoked without 'new'") }
+  let executor = argument(vm, call, 0)
+  if !is_callable(vm, executor) {
+    let text = display(mut vm, executor)
+    fail type_error(mut vm, "Promise resolver $text is not a function")
+  }
+  let prototype = prototype_from(mut vm, call.target, vm.realm.promise)?
+  let promise = promise_with(mut vm, prototype)
+  let (resolve, reject) = resolving_functions(mut vm, promise)
+  let threw = try {
+    let _ = invoke(mut vm, executor, UNDEFINED, [resolve, reject])?
+    false
+  } catch {
+    Throw {} => true
+  }
+  if threw {
+    if vm.halted { fail Throw {} }
+    let error = vm.thrown
+    let _ = invoke(mut vm, reject, UNDEFINED, [error])?
+  }
+  promise
+}
+
+priv fn promise_then(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  if kind_of(vm, call.receiver) != .Promise {
+    let text = display(mut vm, call.receiver)
+    fail type_error(mut vm, "Method Promise.prototype.then called on incompatible receiver $text")
+  }
+  let constructor = species(mut vm, call.receiver, vm.realm.promise_constructor)?
+  let capability = new_capability(mut vm, constructor)?
+  let fulfilled = argument(vm, call, 0)
+  let rejected = argument(vm, call, 1)
+  add_reaction(mut vm, call.receiver, Reaction {
+    capability,
+    fulfilled: if is_callable(vm, fulfilled) { fulfilled } else { UNDEFINED },
+    rejected: if is_callable(vm, rejected) { rejected } else { UNDEFINED },
+  })
+  capability.promise
+}
+
+priv fn species(mut vm: Vm, object: Value, fallback: Value) -> Value fails { Throw } {
+  let constructor = get(mut vm, object, vm.names.constructor)?
+  if constructor == UNDEFINED || constructor == fallback && fallback == vm.realm.promise_constructor { return fallback }
+  if !constructor.is_object() {
+    let text = display(mut vm, constructor)
+    fail type_error(mut vm, "The .constructor property is not an object: $text")
+  }
+  let found = get(mut vm, constructor, Key.symbol(SYMBOL_SPECIES))?
+  if found.is_nullish() { return fallback }
+  if is_constructor(vm, found) { return found }
+  fail type_error(mut vm, "object.constructor[Symbol.species] is not a constructor")
+}
+
+priv fn promise_resolve(mut vm: Vm, constructor: Value, value: Value) -> Value fails { Throw } {
+  if !constructor.is_object() { fail type_error(mut vm, "PromiseResolve called on non-object") }
+  if kind_of(vm, value) == .Promise && get(mut vm, value, vm.names.constructor)? == constructor { return value }
+  let capability = new_capability(mut vm, constructor)?
+  settle(mut vm, capability, value, false)?
+  capability.promise
+}
+
+priv fn start_job(mut vm: Vm, job: Job) -> bool fails { Throw } {
+  let start = vm.top
+  ensure(mut vm, start + 3)
+  if job.thenable != UNDEFINED {
+    let (resolve, reject) = resolving_functions(mut vm, job.reaction.capability.promise)
+    vm.stack[start] = resolve
+    vm.stack[start + 1] = reject
+    vm.top = start + 2
+    vm.settling = Capability { promise: UNDEFINED, reject }
+    return begin_job(mut vm, Call { callee: job.then, receiver: job.thenable, start, count: 2 })?
+  }
+  if job.reaction.coroutine != 0 {
+    continue_coroutine(mut vm, job.reaction.coroutine, if job.rejected { 1 } else { 0 }, job.value, Landing { delivery: .Exit }, false)?
+    return true
+  }
+  let handler = if job.rejected { job.reaction.rejected } else { job.reaction.fulfilled }
+  if handler == UNDEFINED {
+    settle(mut vm, job.reaction.capability, job.value, job.rejected)?
+    return false
+  }
+  vm.stack[start] = job.value
+  vm.top = start + 1
+  vm.settling = job.reaction.capability
+  begin_job(mut vm, Call { callee: handler, receiver: UNDEFINED, start, count: 1 })?
+}
+
+priv fn begin_job(mut vm: Vm, call: Call) -> bool fails { Throw } {
+  let threw = false
+  let pushed = try { begin_call(mut vm, call, Landing { delivery: .Settle })? } catch {
+    Throw {} => {
+      threw = true
+      false
+    }
+  }
+  if !threw { return pushed }
+  if vm.halted || !vm.frames.is_empty() { fail Throw {} }
+  let error = vm.thrown
+  let capability = vm.settling
+  settle(mut vm, capability, error, true)?
+  false
+}

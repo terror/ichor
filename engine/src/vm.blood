@@ -1,0 +1,563 @@
+namespace ichor
+
+@derive(Copy)
+pub struct Throw {}
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum Delivery { Register, Construct, Step, Discard, Exit, Settle }
+
+@derive(Copy)
+priv struct Landing {
+  delivery: Delivery
+  dst: u16 = 0
+  second: u16 = 0
+}
+
+@derive(Copy)
+priv struct Call {
+  callee: Value
+  receiver: Value
+  start: u64
+  count: u64
+  target: Value = UNDEFINED
+  magic: u8 = 0
+}
+
+priv struct Frame {
+  code: u32
+  pc: u32
+  base: u32
+  landing: Landing
+  wrap: bool = false
+  callee: Value
+  target: Value
+  coroutine: u32 = 0
+  extra: Vec<Value> = []
+}
+
+priv struct Closure {
+  code: u32
+  captures: Vec<Value>
+  fields: Value = UNDEFINED
+}
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum CoroutineState { Fresh, Suspended, Running, Done }
+
+@derive(Copy)
+priv struct Request {
+  mode: u8
+  value: Value
+  promise: Value
+}
+
+priv struct Coroutine {
+  state: CoroutineState = CoroutineState.Fresh
+  frame: Option<Frame> = Option<Frame>.None
+  registers: Vec<Value> = []
+  promise: Value = UNDEFINED
+  object: Value = UNDEFINED
+  detached: bool = false
+  marked: bool = false
+  value: u16 = 0
+  mode: u16 = 0
+  kind: u8 = 0
+  raw: u8 = 0
+  queue: Vec<Request> = []
+}
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum PromiseState { Pending, Fulfilled, Rejected }
+
+@derive(Copy)
+priv struct Capability {
+  promise: Value = UNDEFINED
+  resolve: Value = UNDEFINED
+  reject: Value = UNDEFINED
+}
+
+@derive(Copy)
+priv struct Reaction {
+  capability: Capability
+  fulfilled: Value = UNDEFINED
+  rejected: Value = UNDEFINED
+  coroutine: u32 = 0
+  bare: bool = false
+}
+
+priv struct Promise {
+  state: PromiseState = PromiseState.Pending
+  handled: bool = false
+  result: Value = UNDEFINED
+  reactions: Vec<Reaction> = []
+}
+
+priv struct Job {
+  reaction: Reaction
+  rejected: bool = false
+  value: Value
+  thenable: Value = UNDEFINED
+  then: Value = UNDEFINED
+}
+
+@derive(Copy)
+priv struct Timer {
+  id: u32
+  at: f64
+  interval: f64
+  repeats: bool
+  callback: Value
+  argument: Value
+}
+
+priv struct Table {
+  entries: Vec<Value>
+  index: Map<u64, u32>
+  size: u64 = 0
+  iterators: Vec<u32> = []
+}
+
+priv struct PatternEntry {
+  regex: Regex
+  source: Value
+  flags: Value
+}
+
+@derive(Copy)
+priv struct NativeFunction {
+  id: Native
+  constructor: bool
+  magic: u8 = 0
+}
+
+@derive(Copy)
+priv struct Binding {
+  cell: u32
+  constant: bool
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum Level { Log, Info, Warn, Error, Debug, Result }
+
+pub struct Line {
+  pub level: Level
+  pub parts: Vec<Part>
+  pub position: i64 = -1
+  pub depth: u32 = 0
+}
+
+pub struct Vm {
+  pub heap: Heap
+  pub program: Program
+  priv stack: Vec<Value>
+  priv frames: Vec<Frame>
+  priv closures: Vec<Closure>
+  priv free_closures: Vec<u32>
+  priv free_coroutines: Vec<u32>
+  priv free_promises: Vec<u32>
+  priv free_tables: Vec<u32>
+  priv coroutines: Vec<Coroutine>
+  priv promises: Vec<Promise>
+  priv tables: Vec<Table>
+  priv patterns: Vec<PatternEntry>
+  priv compiled: Map<u64, u32>
+  priv natives: Vec<NativeFunction>
+  priv realm: Realm
+  priv names: Names
+  priv lexicals: Map<Key, Binding>
+  priv registry: Map<u32, u32>
+  priv jobs: std.VecDeque<Job>
+  priv timers: Vec<Timer>
+  priv rejections: Vec<Value>
+  priv caches: Vec<Cache>
+  pub output: Vec<Line>
+  priv thrown: Value
+  priv result: Value
+  priv settling: Capability
+  priv top: u64
+  priv pc: u64
+  priv depth: u32
+  priv fuel: u64
+  priv slice: bool
+  priv halted: bool
+  priv limit: u64
+  priv groups: u32
+  priv next_timer: u32
+  priv seed: u64
+  pub now: f64
+  priv started: f64
+  pub zone: f64
+  priv inspecting: Vec<u32>
+  priv roots: Vec<Value>
+  priv pending: bool
+  priv main: bool
+  priv completion: Value
+  priv failure: Option<Failure>
+}
+
+@derive(Copy)
+priv struct Cache {
+  shape: u32
+  slot: u32
+}
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum Signal { Done, Paused }
+
+priv const MAX_FRAMES: u64 = 10000
+priv const MAX_DEPTH: u32 = 120
+priv const FIRST_LIMIT: u64 = 64_000_000
+priv const NO_REGISTER: u16 = 0xffff
+
+priv fn ensure(mut vm: Vm, size: u64) {
+  while vm.stack.len() < size {
+    let room = std.num.max(size, vm.stack.len() * 2) - vm.stack.len()
+    for _ in 0..room { vm.stack.push(UNDEFINED) }
+  }
+}
+
+priv fn argument(vm: Vm, call: Call, index: u64) -> Value {
+  if index < call.count { vm.stack[call.start + index] } else { UNDEFINED }
+}
+
+priv fn landing_base(vm: Vm) -> u64 { vm.frames[vm.frames.len() - 1].base.to_u64() }
+
+priv fn deliver(mut vm: Vm, landing: Landing, value: Value) fails { Throw } {
+  match landing.delivery {
+    .Register | .Construct => {
+      let base = landing_base(vm)
+      vm.stack[base + landing.dst.to_u64()] = value
+    }
+    .Step => {
+      if !value.is_object() {
+        let text = display(mut vm, value)
+        fail type_error(mut vm, "Iterator result $text is not an object")
+      }
+      let done = get(mut vm, value, vm.names.done)?
+      deliver_step(mut vm, landing, if to_boolean(vm, done) { UNDEFINED } else { get(mut vm, value, vm.names.value)? }, to_boolean(vm, done))
+    }
+    .Discard => {}
+    .Exit => { vm.result = value }
+    .Settle => {
+      let capability = vm.settling
+      settle(mut vm, capability, value, false)?
+    }
+  }
+}
+
+priv fn deliver_step(mut vm: Vm, landing: Landing, value: Value, done: bool) {
+  let base = landing_base(vm)
+  vm.stack[base + landing.dst.to_u64()] = value
+  vm.stack[base + landing.second.to_u64()] = Value.boolean(done)
+}
+
+priv fn begin_call(mut vm: Vm, first: Call, landing: Landing) -> bool fails { Throw } {
+  let call = first
+  while true {
+    if !call.callee.is_object() { fail not_callable(mut vm, call) }
+    let id = call.callee.id().to_u64()
+    match vm.heap.objects[id].kind {
+      .Closure => return enter_closure(mut vm, call, landing)?
+      .Bound => {
+        let bound = vm.heap.objects[id].data
+        let extra = vm.closures[bound].captures.len() - 2
+        let start = vm.top
+        ensure(mut vm, start + extra + call.count + 1)
+        for i in 0..extra { vm.stack[start + i] = vm.closures[bound].captures[i + 2] }
+        for i in 0..call.count { vm.stack[start + extra + i] = vm.stack[call.start + i] }
+        vm.top = start + extra + call.count
+        let target = vm.closures[bound].captures[0]
+        call = Call {
+          callee: target,
+          receiver: vm.closures[bound].captures[1],
+          start,
+          count: extra + call.count,
+          target: if call.target == call.callee { target } else { call.target },
+        }
+      }
+      .Native => {
+        let native = vm.natives[vm.heap.objects[id].data].id
+        if native == .FunctionCall {
+          let receiver = argument(vm, call, 0)
+          call = Call { callee: call.receiver, receiver, start: call.start + 1, count: if call.count == 0 { 0 } else { call.count - 1 } }
+        } else if native == .FunctionApply || native == .ReflectApply {
+          let shift: u64 = if native == .ReflectApply { 1 } else { 0 }
+          let callee = if native == .ReflectApply { argument(vm, call, 0) } else { call.receiver }
+          let receiver = argument(vm, call, shift)
+          let list = argument(vm, call, shift + 1)
+          if !is_callable(vm, callee) { fail not_callable(mut vm, Call { callee, receiver, start: 0, count: 0 }) }
+          call = spread_call(mut vm, callee, receiver, list, UNDEFINED)?
+        } else if native == .Invoke {
+          let shift = std.num.min(call.count, 2)
+          call = Call { callee: argument(vm, call, 0), receiver: argument(vm, call, 1), start: call.start + shift, count: call.count - shift }
+        } else if native == .GeneratorNext || native == .GeneratorReturn || native == .GeneratorThrow {
+          let mode: u8 = if native == .GeneratorNext { 0 } else if native == .GeneratorThrow { 1 } else { 2 }
+          return resume_generator(mut vm, call.receiver, mode, argument(vm, call, 0), landing)?
+        } else {
+          call.magic = vm.natives[vm.heap.objects[id].data].magic
+          let value = call_native(mut vm, native, call)?
+          deliver(mut vm, landing, value)?
+          return false
+        }
+      }
+      _ => fail not_callable(mut vm, call)
+    }
+  }
+  false
+}
+
+priv fn spread_call(mut vm: Vm, callee: Value, receiver: Value, list: Value, target: Value) -> Call fails { Throw } {
+  let start = vm.top
+  if list.is_nullish() { return Call { callee, receiver, start, count: 0, target } }
+  if !list.is_object() { fail type_error(mut vm, "CreateListFromArrayLike called on non-object") }
+  let count = length_of(mut vm, list)?
+  if count > 1_000_000 { fail range_error(mut vm, "Maximum call stack size exceeded") }
+  ensure(mut vm, start + count + 1)
+  vm.top = start + count
+  for i in 0..count { vm.stack[start + i] = UNDEFINED }
+  for i in 0..count { vm.stack[start + i] = get(mut vm, list, Key.index(i.to_u32()))? }
+  Call { callee, receiver, start, count, target }
+}
+
+priv fn enter_closure(mut vm: Vm, call: Call, landing: Landing) -> bool fails { Throw } {
+  let id = call.callee.id().to_u64()
+  let code = vm.closures[vm.heap.objects[id].data].code.to_u64()
+  let kind = vm.program.codes[code].kind
+  let constructs = call.target != UNDEFINED
+  if !constructs && (kind == .Class || kind == .DerivedClass) {
+    let name = std.text.from_utf8_lossy(vm.heap.text(vm.program.codes[code].name))
+    fail type_error(mut vm, "Class constructor $name cannot be invoked without 'new'")
+  }
+  if constructs && !is_constructor(vm, call.callee) { fail not_constructor(mut vm, call) }
+  if vm.frames.len() >= MAX_FRAMES { fail range_error(mut vm, "Maximum call stack size exceeded") }
+  let receiver = if constructs {
+    if kind == .DerivedClass { HOLE } else {
+      let prototype = prototype_from(mut vm, call.target, vm.realm.object)?
+      new_object(mut vm, prototype)
+    }
+  } else if vm.program.codes[code].strict || kind == .Arrow {
+    call.receiver
+  } else if call.receiver.is_nullish() {
+    vm.realm.global
+  } else {
+    to_object(mut vm, call.receiver)?
+  }
+  let base = vm.top
+  let registers = vm.program.codes[code].registers.to_u64()
+  ensure(mut vm, base + registers + 1)
+  vm.stack[base] = receiver
+  let parameters = vm.program.codes[code].parameters.to_u64()
+  for i in 0..parameters {
+    vm.stack[base + 1 + i] = if i < call.count { vm.stack[call.start + i] } else { UNDEFINED }
+  }
+  let extra: Vec<Value> = []
+  if vm.program.codes[code].variadic {
+    for i in 0..call.count { extra.push(vm.stack[call.start + i]) }
+  }
+  let coroutine: u32 = if vm.program.codes[code].asynchronous && !vm.program.codes[code].generator {
+    let promise = new_promise(mut vm)
+    add_coroutine(mut vm, Coroutine { state: .Running, promise })
+  } else {
+    0
+  }
+  vm.top = base + registers
+  vm.frames.push(Frame {
+    code: code.to_u32(),
+    pc: vm.program.codes[code].entry,
+    base: base.to_u32(),
+    landing: if constructs && landing.delivery == .Register { Landing { delivery: .Construct, dst: landing.dst } } else { landing },
+    callee: call.callee,
+    target: call.target,
+    coroutine,
+    extra,
+  })
+  true
+}
+
+priv fn invoke(mut vm: Vm, callee: Value, receiver: Value, arguments: [Value]) -> Value fails { Throw } {
+  let start = vm.top
+  ensure(mut vm, start + arguments.len() + 1)
+  for i in 0..arguments.len() { vm.stack[start + i] = arguments[i] }
+  let call = Call { callee, receiver, start, count: arguments.len() }
+  vm.top = start + arguments.len()
+  let result = invoke_call(mut vm, call)
+  vm.top = start
+  result?
+}
+
+priv fn construct_with(mut vm: Vm, callee: Value, target: Value, arguments: [Value]) -> Value fails { Throw } {
+  if !is_constructor(vm, callee) { fail not_constructor(mut vm, Call { callee, receiver: UNDEFINED, start: 0, count: 0 }) }
+  let start = vm.top
+  ensure(mut vm, start + arguments.len() + 1)
+  for i in 0..arguments.len() { vm.stack[start + i] = arguments[i] }
+  let call = Call { callee, receiver: UNDEFINED, start, count: arguments.len(), target }
+  vm.top = start + arguments.len()
+  let result = invoke_call(mut vm, call)
+  vm.top = start
+  result?
+}
+
+priv fn invoke_call(mut vm: Vm, call: Call) -> Result<Value, Throw> {
+  let floor = vm.frames.len()
+  let pc = vm.pc
+  let top = vm.top
+  if vm.depth >= MAX_DEPTH {
+    let _ = range_error(mut vm, "Maximum call stack size exceeded")
+    return .Err(Throw {})
+  }
+  if floor > 0 { vm.frames[floor - 1].pc = pc.to_u32() + 1 }
+  vm.depth += 1
+  let outcome: Result<Value, Throw> = try {
+    if begin_guarded(mut vm, call, floor)? { let _ = run(mut vm, floor, false)? }
+    .Ok(vm.result)
+  } catch {
+    Throw {} => .Err(Throw {})
+  }
+  vm.depth -= 1
+  vm.pc = pc
+  vm.top = top
+  outcome
+}
+
+priv fn begin_guarded(mut vm: Vm, call: Call, floor: u64) -> bool fails { Throw } {
+  let threw = false
+  let pushed = try { begin_call(mut vm, call, Landing { delivery: .Exit })? } catch {
+    Throw {} => {
+      threw = true
+      false
+    }
+  }
+  if !threw { return pushed }
+  if vm.frames.len() == floor { fail Throw {} }
+  let _ = run(mut vm, floor, true)?
+  false
+}
+
+priv fn run(mut vm: Vm, floor: u64, pending: bool) -> Signal fails { Throw } {
+  let pending = pending
+  while true {
+    if pending && unwind(mut vm, floor)? { return .Done }
+    pending = false
+    let signal: Option<Signal> = try { .Some(execute(mut vm)?) } catch { Throw {} => .None }
+    if signal is .Some(signal) { return signal }
+    pending = true
+  }
+  .Done
+}
+
+priv fn unwind(mut vm: Vm, floor: u64) -> bool fails { Throw } {
+  while vm.frames.len() > floor {
+    let index = vm.frames.len() - 1
+    let code = vm.frames[index].code.to_u64()
+    let pc = vm.pc.to_u32()
+    if !vm.halted {
+      for i in 0..vm.program.codes[code].handlers.len() {
+        let handler = vm.program.codes[code].handlers[i]
+        if handler.start <= pc && pc < handler.end {
+          let base = vm.frames[index].base.to_u64()
+          vm.frames[index].pc = handler.target
+          vm.stack[base + handler.register.to_u64()] = vm.thrown
+          vm.top = base + vm.program.codes[code].registers.to_u64()
+          return false
+        }
+      }
+    }
+    if vm.frames.try_pop() is .Some(frame) {
+      vm.top = frame.base.to_u64()
+      let landing = frame.landing
+      let caller = vm.frames.len()
+      if caller > 0 { vm.pc = vm.frames[caller - 1].pc.to_u64() - 1 }
+      if frame.coroutine != 0 && !vm.halted {
+        if abandon(mut vm, frame.coroutine, landing)? {
+          if landing.delivery == .Exit { return true }
+          if landing.delivery == .Settle { return true }
+          return false
+        }
+      }
+      if landing.delivery == .Settle && !vm.halted {
+        let capability = vm.settling
+        let error = vm.thrown
+        settle(mut vm, capability, error, true)?
+        return true
+      }
+      if landing.delivery == .Exit { fail Throw {} }
+    }
+  }
+  fail Throw {}
+}
+
+priv fn abandon(mut vm: Vm, coroutine: u32, landing: Landing) -> bool fails { Throw } {
+  let id = coroutine.to_u64()
+  vm.coroutines[id].state = .Done
+  if vm.coroutines[id].kind == 1 { return false }
+  if vm.coroutines[id].kind == 2 {
+    let error = vm.thrown
+    finish_request(mut vm, coroutine, error, true, true)?
+    return true
+  }
+  let promise = vm.coroutines[id].promise
+  let error = vm.thrown
+  reject_promise(mut vm, promise, error)
+  deliver(mut vm, landing, if vm.coroutines[id].detached { UNDEFINED } else { promise })?
+  true
+}
+
+priv fn complete(mut vm: Vm, value: Value) -> bool fails { Throw } {
+  if vm.frames.try_pop() is .Some(frame) {
+    vm.top = frame.base.to_u64()
+    let landing = frame.landing
+    let caller = vm.frames.len()
+    if caller > 0 { vm.pc = vm.frames[caller - 1].pc.to_u64() - 1 }
+    let value = if frame.target != UNDEFINED && !value.is_object() { vm.stack[frame.base.to_u64()] } else { value }
+    if frame.coroutine == 0 {
+      deliver(mut vm, landing, value)?
+    } else {
+      finish_coroutine(mut vm, frame.coroutine, landing, frame.wrap, value)?
+    }
+    return landing.delivery == .Exit || landing.delivery == .Settle
+  }
+  true
+}
+
+priv fn finish_coroutine(mut vm: Vm, coroutine: u32, landing: Landing, wrap: bool, value: Value) fails { Throw } {
+  let id = coroutine.to_u64()
+  vm.coroutines[id].state = .Done
+  if vm.coroutines[id].kind == 1 {
+    if wrap {
+      let result = step_result(mut vm, value, true)
+      deliver(mut vm, landing, result)?
+    } else {
+      deliver_step(mut vm, landing, UNDEFINED, true)
+    }
+    return
+  }
+  if vm.coroutines[id].kind == 2 {
+    finish_request(mut vm, coroutine, value, false, true)?
+    return
+  }
+  let promise = vm.coroutines[id].promise
+  resolve_promise(mut vm, promise, value)?
+  deliver(mut vm, landing, if vm.coroutines[id].detached { UNDEFINED } else { promise })?
+}
+
+priv fn checkpoint(mut vm: Vm) -> bool fails { Throw } {
+  if vm.heap.allocated >= vm.heap.threshold && vm.depth == 0 {
+    collect(mut vm)
+    if vm.heap.live > vm.limit {
+      let _ = range_error(mut vm, "Out of memory")
+      vm.halted = true
+      fail Throw {}
+    }
+  }
+  if vm.fuel > 0 { return false }
+  if vm.slice && vm.depth == 0 { return true }
+  if vm.slice { return false }
+  let _ = range_error(mut vm, "Execution limit reached")
+  vm.halted = true
+  fail Throw {}
+}

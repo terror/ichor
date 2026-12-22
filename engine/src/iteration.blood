@@ -1,0 +1,204 @@
+namespace ichor
+
+priv fn step_result(mut vm: Vm, value: Value, done: bool) -> Value {
+  let result = plain_object(mut vm)
+  vm.heap.define(result.id(), vm.names.value, value, DEFAULT_FLAGS)
+  vm.heap.define(result.id(), vm.names.done, Value.boolean(done), DEFAULT_FLAGS)
+  result
+}
+
+priv fn get_iterator(mut vm: Vm, value: Value, target: u64) fails { Throw } {
+  let method = if value.is_nullish() { UNDEFINED } else { get(mut vm, value, Key.symbol(SYMBOL_ITERATOR))? }
+  if !is_callable(vm, method) {
+    let text = display(mut vm, value)
+    fail type_error(mut vm, "$text is not iterable")
+  }
+  let iterator = invoke(mut vm, method, value, [])?
+  if !iterator.is_object() {
+    let text = display(mut vm, iterator)
+    fail type_error(mut vm, "Result of the Symbol.iterator method is not an object: $text")
+  }
+  let next = get(mut vm, iterator, vm.names.next)?
+  vm.stack[target] = iterator
+  vm.stack[target + 1] = next
+}
+
+priv fn get_async_iterator(mut vm: Vm, value: Value, target: u64) fails { Throw } {
+  let method = if value.is_nullish() { UNDEFINED } else { get(mut vm, value, Key.symbol(SYMBOL_ASYNC_ITERATOR))? }
+  if method.is_nullish() {
+    get_iterator(mut vm, value, target)?
+    let wrap = vm.realm.async_from_sync
+    let iterator = vm.stack[target]
+    let next = vm.stack[target + 1]
+    let iterator = invoke(mut vm, wrap, UNDEFINED, [iterator, next])?
+    vm.stack[target] = iterator
+    vm.stack[target + 1] = get(mut vm, iterator, vm.names.next)?
+    return
+  }
+  let iterator = invoke(mut vm, method, value, [])?
+  if !iterator.is_object() {
+    let text = display(mut vm, iterator)
+    fail type_error(mut vm, "Result of the Symbol.asyncIterator method is not an object: $text")
+  }
+  let next = get(mut vm, iterator, vm.names.next)?
+  vm.stack[target] = iterator
+  vm.stack[target + 1] = next
+}
+
+priv fn close_iterator_now(mut vm: Vm, iterator: Value) -> Value fails { Throw } {
+  if kind_of(vm, iterator) == .Iterator && vm.heap.objects[iterator.id().to_u64()].shape == 0 { return HOLE }
+  let method = get(mut vm, iterator, vm.names.return_key)?
+  if method.is_nullish() { return HOLE }
+  invoke(mut vm, method, iterator, [])?
+}
+
+priv fn new_iterator(mut vm: Vm, prototype: Value, target: Value, kind: u64) -> Value {
+  Value.object(vm.heap.add_object(Object { kind: .Iterator, prototype, inner: target, data: kind }))
+}
+
+priv fn step_iterator(mut vm: Vm, iterator: Value) -> bool fails { Throw } {
+  let id = iterator.id().to_u64()
+  let target = vm.heap.objects[id].inner
+  let kind = vm.heap.objects[id].data & 3
+  let position = vm.heap.objects[id].data >> 2
+  vm.result = UNDEFINED
+  if target == UNDEFINED { return true }
+  if target.is_string() {
+    let length = vm.heap.length_of(target).to_u64()
+    if position >= length {
+      vm.heap.objects[id].inner = UNDEFINED
+      return true
+    }
+    let first = vm.heap.unit_at(target, position)
+    let pair = first >= 0xd800 && first < 0xdc00 && position + 1 < length && vm.heap.unit_at(target, position + 1) >> 10 == 0x37
+    let width: u64 = if pair { 2 } else { 1 }
+    vm.heap.objects[id].data = (position + width) << 2 | kind
+    vm.result = vm.heap.substring(target, position, position + width)
+    return false
+  }
+  let source = kind_of(vm, target)
+  if source == .Map || source == .Set {
+    let table = vm.heap.objects[target.id().to_u64()].data
+    let at = position
+    while at < vm.tables[table].entries.len() / 2 && vm.tables[table].entries[at * 2] == HOLE { at += 1 }
+    if at >= vm.tables[table].entries.len() / 2 {
+      vm.heap.objects[id].inner = UNDEFINED
+      return true
+    }
+    vm.heap.objects[id].data = (at + 1) << 2 | kind
+    let key = vm.tables[table].entries[at * 2]
+    let value = vm.tables[table].entries[at * 2 + 1]
+    vm.result = if kind == 0 { key } else if kind == 1 { value } else { new_array(mut vm, [key, value]) }
+    return false
+  }
+  let length = length_of(mut vm, target)?
+  if position >= length {
+    vm.heap.objects[id].inner = UNDEFINED
+    return true
+  }
+  vm.heap.objects[id].data = (position + 1) << 2 | kind
+  if kind == 0 {
+    vm.result = Value.count(position)
+    return false
+  }
+  let value = get(mut vm, target, Key.index(position.to_u32()))?
+  vm.result = if kind == 1 { value } else { new_array(mut vm, [Value.count(position), value]) }
+  false
+}
+
+priv fn array_spread(mut vm: Vm, target: Value, source: Value) fails { Throw } {
+  iterate(mut vm, source, target, UNDEFINED, false)?
+}
+
+priv fn feed(mut vm: Vm, target: Value, adder: Value, keyed: bool, value: Value) fails { Throw } {
+  if adder == UNDEFINED {
+    vm.heap.allocated += 8
+    vm.heap.objects[target.id().to_u64()].elements.push(value)
+    return
+  }
+  if !keyed {
+    let _ = invoke(mut vm, adder, target, [value])?
+    return
+  }
+  if !value.is_object() {
+    let text = display(mut vm, value)
+    fail type_error(mut vm, "Iterator value $text is not an entry object")
+  }
+  let key = get(mut vm, value, Key.index(0))?
+  let entry = get(mut vm, value, Key.index(1))?
+  let _ = invoke(mut vm, adder, target, [key, entry])?
+}
+
+priv fn iterate(mut vm: Vm, source: Value, target: Value, adder: Value, keyed: bool) fails { Throw } {
+  let start = vm.top
+  ensure(mut vm, start + 3)
+  vm.top = start + 2
+  get_iterator(mut vm, source, start)?
+  while true {
+    let iterator = vm.stack[start]
+    let next = vm.stack[start + 1]
+    let native = is_native(vm, next, .IteratorNext) && kind_of(vm, iterator) == .Iterator
+    if native {
+      if step_iterator(mut vm, iterator)? { break }
+    } else {
+      let result = invoke(mut vm, next, iterator, [])?
+      if !result.is_object() {
+        let text = display(mut vm, result)
+        fail type_error(mut vm, "Iterator result $text is not an object")
+      }
+      let done = get(mut vm, result, vm.names.done)?
+      if to_boolean(vm, done) { break }
+      vm.result = get(mut vm, result, vm.names.value)?
+    }
+    let value = vm.result
+    let failed = try {
+      feed(mut vm, target, adder, keyed, value)?
+      false
+    } catch {
+      Throw {} => true
+    }
+    if failed {
+      let thrown = vm.thrown
+      let _ = close_iterator_now(mut vm, iterator) ?? UNDEFINED
+      vm.thrown = thrown
+      fail Throw {}
+    }
+  }
+  vm.top = start
+}
+
+priv fn is_native(vm: Vm, value: Value, native: Native) -> bool {
+  kind_of(vm, value) == .Native && vm.natives[vm.heap.objects[value.id().to_u64()].data].id == native
+}
+
+priv fn enumerate(mut vm: Vm, value: Value) -> Value fails { Throw } {
+  let elements: Vec<Value> = []
+  let object = if value.is_nullish() { UNDEFINED } else { to_object(mut vm, value)? }
+  let seen: Map<Key, bool> = Map.new()
+  let current = object
+  while current.is_object() {
+    let keys = own_keys(mut vm, current.id())
+    let next = vm.heap.objects[current.id().to_u64()].prototype
+    for key in keys {
+      if key.is_symbol() || seen.contains(key) { continue }
+      if own_slot(mut vm, current.id(), key) is .Some(slot) {
+        seen.insert(key, true)
+        if slot.flags & ENUMERABLE != 0 { elements.push(vm.heap.key_text(key)) }
+      }
+    }
+    current = next
+  }
+  Value.object(vm.heap.add_object(Object { kind: .Enumerator, inner: object, elements }))
+}
+
+priv fn next_key(mut vm: Vm, enumerator: Value) -> Value {
+  let id = enumerator.id().to_u64()
+  while vm.heap.objects[id].data < vm.heap.objects[id].elements.len() {
+    let value = vm.heap.objects[id].elements[vm.heap.objects[id].data]
+    vm.heap.objects[id].data += 1
+    let key = vm.heap.key_of_string(value)
+    let object = vm.heap.objects[id].inner
+    if has(mut vm, object, key) { return value }
+  }
+  HOLE
+}

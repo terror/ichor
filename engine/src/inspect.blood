@@ -1,0 +1,398 @@
+namespace ichor
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum PartKind { Plain, String, Number, Keyword, Symbol, Function, Muted, Error }
+
+pub struct Part {
+  pub kind: PartKind
+  pub text: str
+}
+
+pub struct Shown {
+  parts: Vec<Part>
+  width: u64 = 0
+  tall: bool = false
+}
+
+priv const LINE_WIDTH: u64 = 76
+priv const MAX_ITEMS: u64 = 100
+
+pub fn Shown.add(mut shown: Shown, kind: PartKind, text: str) {
+  if text.contains("\n") { shown.tall = true }
+  shown.width += text.len()
+  if !shown.parts.is_empty() {
+    let last = shown.parts.len() - 1
+    if shown.parts[last].kind == kind {
+      shown.parts[last].text.push(text)
+      return
+    }
+  }
+  shown.parts.push(Part { kind, text: text.clone() })
+}
+
+pub fn Shown.append(mut shown: Shown, other: Shown) {
+  for part in other.parts { shown.add(part.kind, part.text) }
+  if other.tall { shown.tall = true }
+}
+
+priv fn display(mut vm: Vm, value: Value) -> str {
+  if value.is_string() {
+    let text = std.text.from_utf8_lossy(vm.heap.text(value))
+    return "\"$text\""
+  }
+  if value.is_symbol() { return symbol_text(mut vm, value) }
+  if !value.is_object() { return primitive_text(value) }
+  if is_callable(vm, value) {
+    let name = function_name(mut vm, value)
+    return if name.is_empty() { "(intermediate value)" } else { name }
+  }
+  if kind_of(vm, value) == .Array { return "[object Array]" }
+  let name = constructor_name(mut vm, value)
+  if name.is_empty() { "[object Object]" } else { "#<$name>" }
+}
+
+priv fn symbol_text(mut vm: Vm, value: Value) -> str {
+  let description = vm.heap.symbols[value.id().to_u64()].description
+  if description == UNDEFINED { return "Symbol()" }
+  let text = std.text.from_utf8_lossy(vm.heap.text(description))
+  "Symbol($text)"
+}
+
+priv fn plain_text(mut vm: Vm, object: Value, key: Key) -> str {
+  if find_slot(mut vm, object, key) is .Some(slot) {
+    if slot.flags & ACCESSOR == 0 && slot.value.is_string() { return std.text.from_utf8_lossy(vm.heap.text(slot.value)) }
+  }
+  ""
+}
+
+priv fn function_name(mut vm: Vm, value: Value) -> str { plain_text(mut vm, value, vm.names.name) }
+
+priv fn constructor_name(mut vm: Vm, value: Value) -> str {
+  let current = value
+  while current.is_object() {
+    if own_slot(mut vm, current.id(), vm.names.constructor) is .Some(slot) {
+      if slot.flags & ACCESSOR == 0 && is_callable(vm, slot.value) { return function_name(mut vm, slot.value) }
+    }
+    current = vm.heap.objects[current.id().to_u64()].prototype
+  }
+  ""
+}
+
+priv fn quoted(text: str) -> str {
+  let quote = if !text.contains("'") { "'" } else if !text.contains("\"") { "\"" } else { "`" }
+  let result = quote.clone()
+  for i in 0..text.len() {
+    let byte = text.byte(i)
+    match byte {
+      '\n' => result.push("\\n")
+      '\t' => result.push("\\t")
+      '\r' => result.push("\\r")
+      '\\' => result.push("\\\\")
+      _ => {}
+    }
+    if byte == '\n' || byte == '\t' || byte == '\r' || byte == '\\' { continue }
+    if byte < 128 {
+      result.push_scalar(byte.to_u32())
+    } else if byte >= 0xc0 {
+      let scalar = ichor.syntax.decode(text, i)
+      result.push_scalar(scalar.value)
+    }
+  }
+  result.push(quote)
+  result
+}
+
+priv fn inspect(mut vm: Vm, value: Value, depth: u32, indent: u64) -> Shown {
+  let shown = Shown { parts: [] }
+  if value.is_string() {
+    let text = std.text.from_utf8_lossy(vm.heap.text(value))
+    shown.add(.String, quoted(text))
+  } else if value.is_number() {
+    let negative_zero = value.is_double() && value.to_double() == 0.0
+    shown.add(.Number, if negative_zero { "-0" } else { primitive_text(value) })
+  } else if value.is_symbol() {
+    shown.add(.Symbol, symbol_text(mut vm, value))
+  } else if value.is_object() {
+    return inspect_object(mut vm, value, depth, indent)
+  } else {
+    shown.add(if value == UNDEFINED { .Muted } else { .Keyword }, primitive_text(value))
+  }
+  shown
+}
+
+priv fn inspect_error(mut vm: Vm, value: Value) -> Shown {
+  let shown = Shown { parts: [] }
+  let name = plain_text(mut vm, value, vm.names.name)
+  let message = plain_text(mut vm, value, vm.names.message)
+  let head = if message.is_empty() { name } else { "$name: $message" }
+  shown.add(.Error, if head.is_empty() { "Error" } else { head })
+  let stack = plain_text(mut vm, value, vm.names.stack)
+  if !stack.is_empty() { shown.add(.Muted, "\n$stack") }
+  shown
+}
+
+priv fn inspect_object(mut vm: Vm, value: Value, depth: u32, indent: u64) -> Shown {
+  let shown = Shown { parts: [] }
+  let id = value.id()
+  if vm.inspecting.contains(id) {
+    shown.add(.Muted, "[Circular]")
+    return shown
+  }
+  let kind = vm.heap.objects[id.to_u64()].kind
+  let inner = vm.heap.objects[id.to_u64()].inner
+  let name = constructor_name(mut vm, value)
+  let label = if name.is_empty() { "[Object: null prototype] " } else if name == "Object" { "" } else { "$name " }
+  let tag = plain_text(mut vm, value, Key.symbol(SYMBOL_TO_STRING_TAG))
+  if !tag.is_empty() && tag != name { label = "${if name.is_empty() { "Object" } else { name }} [$tag] " }
+  let items: Vec<Shown> = []
+  let array = kind == .Array || kind == .Arguments
+  match kind {
+    .Closure | .Native | .Bound => {
+      let class = kind == .Closure && is_class(vm, value)
+      let own = function_name(mut vm, value)
+      let word = if class { "class" } else { "Function" }
+      shown.add(.Function, if own.is_empty() { "[$word (anonymous)]" } else if class { "[class $own]" } else { "[Function: $own]" })
+    }
+    .Error => shown.append(inspect_error(mut vm, value))
+    .RegExp => {
+      let text = regexp_text(mut vm, value)
+      shown.add(.String, text)
+    }
+    .Date => {
+      let text = date_text(inner.to_double())
+      shown.add(.Symbol, text)
+    }
+    .Boolean | .Number | .String | .Symbol => {
+      shown.add(.Function, "[$name: ")
+      shown.append(inspect(mut vm, inner, depth, indent))
+      shown.add(.Function, "]")
+    }
+    _ => {}
+  }
+  let bare = !shown.parts.is_empty()
+  let size = if array { vm.heap.objects[id.to_u64()].elements.len() } else { 0 }
+  if depth == 0 && !bare {
+    let empty = own_keys(mut vm, id).is_empty()
+    if !empty || size > 0 {
+      shown.add(.Muted, if array { "[Array]" } else if name.is_empty() { "[Object]" } else { "[$name]" })
+      return shown
+    }
+  }
+  vm.inspecting.push(id)
+  let deeper = if depth == 0 { 0 } else { depth - 1 }
+  if array { inspect_elements(mut vm, value, deeper, indent + 2, mut items) }
+  if kind == .Map || kind == .Set {
+    let table = vm.heap.objects[id.to_u64()].data
+    label = "$name(${vm.tables[table].size}) "
+    let i: u64 = 0
+    while i < vm.tables[table].entries.len() && items.len() < MAX_ITEMS {
+      let key = vm.tables[table].entries[i]
+      if key != HOLE {
+        let item = inspect(mut vm, key, deeper, indent + 2)
+        if kind == .Map {
+          item.add(.Plain, " => ")
+          item.append(inspect(mut vm, vm.tables[table].entries[i + 1], deeper, indent + 2))
+        }
+        items.push(item)
+      }
+      i += 2
+    }
+  }
+  if kind == .Promise {
+    let index = promise_index(vm, value)
+    let state = vm.promises[index].state
+    let item = Shown { parts: [] }
+    if state == .Pending { item.add(.Muted, "<pending>") } else {
+      if state == .Rejected { item.add(.Error, "<rejected> ") }
+      item.append(inspect(mut vm, vm.promises[index].result, deeper, indent + 2))
+    }
+    items.push(item)
+  }
+  for key in own_keys(mut vm, id) {
+    if array && key.is_index() || kind == .String && key.is_index() { continue }
+    if own_slot(mut vm, id, key) is .Some(slot) {
+      if slot.flags & ENUMERABLE == 0 { continue }
+      if items.len() >= MAX_ITEMS * 2 { break }
+      items.push(inspect_property(mut vm, key, slot, deeper, indent + 2))
+    }
+  }
+  let _ = vm.inspecting.try_pop()
+  if kind == .Arguments { label = "[Arguments] " }
+  if kind == .Array {
+    let plain = name == "Array"
+    label = if plain { "" } else { "$name(${array_length(vm, id)}) " }
+  }
+  if bare && items.is_empty() { return shown }
+  if bare { shown.add(.Plain, " ") } else { shown.add(.Plain, label) }
+  wrap_items(mut shown, items, if array { "[" } else { "{" }, if array { "]" } else { "}" }, indent, array)
+  shown
+}
+
+priv fn is_class(vm: Vm, value: Value) -> bool {
+  let code = vm.closures[vm.heap.objects[value.id().to_u64()].data].code.to_u64()
+  vm.program.codes[code].kind == .Class || vm.program.codes[code].kind == .DerivedClass
+}
+
+priv fn inspect_elements(mut vm: Vm, value: Value, depth: u32, indent: u64, mut items: Vec<Shown>) {
+  let id = value.id()
+  let length = if kind_of(vm, value) == .Array { array_length(vm, id) } else { vm.heap.objects[id.to_u64()].elements.len() }
+  let i: u64 = 0
+  while i < length && items.len() < MAX_ITEMS {
+    if own_slot(mut vm, id, Key.index(i.to_u32())) is .Some(slot) {
+      items.push(if slot.flags & ACCESSOR != 0 { accessor_shown(vm, slot) } else { inspect(mut vm, slot.value, depth, indent) })
+      i += 1
+      continue
+    }
+    let start = i
+    while i < length && !(own_slot(mut vm, id, Key.index(i.to_u32())) is .Some(_)) && (i - start < 1_000_000) { i += 1 }
+    let item = Shown { parts: [] }
+    if i - start == 1_000_000 { i = length }
+    let missing = i - start
+    item.add(.Muted, if missing == 1 { "<1 empty item>" } else { "<$missing empty items>" })
+    items.push(item)
+  }
+  if i < length {
+    let item = Shown { parts: [] }
+    let more = length - i
+    item.add(.Muted, if more == 1 { "... 1 more item" } else { "... $more more items" })
+    items.push(item)
+  }
+}
+
+priv fn accessor_shown(vm: Vm, slot: Slot) -> Shown {
+  let pair = slot.value.id().to_u64()
+  let shown = Shown { parts: [] }
+  let getter = vm.heap.objects[pair].slots[0] != UNDEFINED
+  let setter = vm.heap.objects[pair].slots[1] != UNDEFINED
+  shown.add(.Function, if getter && setter { "[Getter/Setter]" } else if getter { "[Getter]" } else { "[Setter]" })
+  shown
+}
+
+priv fn is_plain_name(text: str) -> bool {
+  if text.is_empty() { return false }
+  for i in 0..text.len() {
+    let byte = text.byte(i)
+    let letter = byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte == '_' || byte == '$' || byte >= 128
+    if !letter && !(i > 0 && byte >= '0' && byte <= '9') { return false }
+  }
+  true
+}
+
+priv fn inspect_property(mut vm: Vm, key: Key, slot: Slot, depth: u32, indent: u64) -> Shown {
+  let shown = Shown { parts: [] }
+  if key.is_symbol() {
+    shown.add(.Plain, "[")
+    shown.add(.Symbol, symbol_text(mut vm, Value.symbol(key.id())))
+    shown.add(.Plain, "]: ")
+  } else {
+    let name = std.text.from_utf8_lossy(vm.heap.text(vm.heap.key_text(key)))
+    if is_plain_name(name) || key.is_index() { shown.add(.Plain, "$name: ") } else {
+      shown.add(.String, quoted(name))
+      shown.add(.Plain, ": ")
+    }
+  }
+  if slot.flags & ACCESSOR != 0 { shown.append(accessor_shown(vm, slot)) } else { shown.append(inspect(mut vm, slot.value, depth, indent)) }
+  shown
+}
+
+priv fn wrap_items(mut shown: Shown, items: Vec<Shown>, open: str, close: str, indent: u64, array: bool) {
+  shown.add(.Plain, open)
+  if items.is_empty() {
+    shown.add(.Plain, close)
+    return
+  }
+  let width = indent + shown.width
+  let tall = false
+  for item in items {
+    width += item.width + 2
+    if item.tall { tall = true }
+  }
+  if !tall && width <= LINE_WIDTH {
+    shown.add(.Plain, " ")
+    for i in 0..items.len() {
+      if i > 0 { shown.add(.Plain, ", ") }
+      shown.append(items[i])
+    }
+    shown.add(.Plain, " $close")
+    return
+  }
+  let pad = " ".repeat(indent + 2)
+  let column: u64 = 0
+  for i in 0..items.len() {
+    let packs = array && !items[i].tall && items[i].width <= 16
+    if column == 0 || !packs || column + items[i].width + 2 > LINE_WIDTH {
+      shown.add(.Plain, "\n$pad")
+      column = pad.len()
+    }
+    shown.append(items[i])
+    column += items[i].width + 2
+    if !packs { column = LINE_WIDTH }
+    if i + 1 < items.len() { shown.add(.Plain, if packs && column + items[i + 1].width + 2 <= LINE_WIDTH { ", " } else { "," }) }
+  }
+  let pad = " ".repeat(indent)
+  shown.add(.Plain, "\n$pad$close")
+  shown.tall = true
+}
+
+priv fn log_values(mut vm: Vm, level: Level, call: Call, first: u64) fails { Throw } {
+  let shown = Shown { parts: [] }
+  let next = first
+  if first < call.count && argument(vm, call, first).is_string() {
+    let format = std.text.from_utf8_lossy(vm.heap.text(argument(vm, call, first)))
+    next = first + 1
+    if call.count > next && format.contains("%") {
+      next = write_format(mut vm, mut shown, format, call, next)?
+    } else {
+      shown.add(.Plain, format)
+    }
+  }
+  for i in next..std.num.max(call.count, next) {
+    if i > first { shown.add(.Plain, " ") }
+    let value = argument(vm, call, i)
+    if value.is_string() { shown.add(.Plain, std.text.from_utf8_lossy(vm.heap.text(value))) } else { shown.append(inspect(mut vm, value, 4, 0)) }
+  }
+  write_line(mut vm, level, move shown)
+}
+
+priv fn write_line(mut vm: Vm, level: Level, move shown: Shown) {
+  let position = visible_position(vm)
+  let Shown { parts, .. } = move shown
+  let depth = vm.groups
+  vm.output.push(Line { level, parts, position, depth })
+}
+
+priv fn write_format(mut vm: Vm, mut shown: Shown, format: str, call: Call, first: u64) -> u64 fails { Throw } {
+  let next = first
+  let start: u64 = 0
+  let i: u64 = 0
+  while i + 1 < format.len() {
+    if format.byte(i) != '%' {
+      i += 1
+      continue
+    }
+    let code = format.byte(i + 1)
+    let known = code == 's' || code == 'd' || code == 'i' || code == 'f' || code == 'o' || code == 'O' || code == 'j' || code == 'c'
+    if code != '%' && (!known || next >= call.count) {
+      i += 2
+      continue
+    }
+    shown.add(.Plain, std.text.from_utf8_lossy(format[start..i]))
+    if code == '%' { shown.add(.Plain, "%") } else {
+      let value = argument(vm, call, next)
+      next += 1
+      if code == 's' && value.is_string() {
+        shown.add(.Plain, std.text.from_utf8_lossy(vm.heap.text(value)))
+      } else if code == 'd' || code == 'i' || code == 'f' {
+        let number = if value.is_object() || value.is_symbol() { std.f64.NAN } else { to_number(mut vm, value)? }
+        shown.add(.Number, number_text(if code == 'i' { std.f64.trunc(number) } else { number }))
+      } else if code != 'c' {
+        shown.append(inspect(mut vm, value, 4, 0))
+      }
+    }
+    i += 2
+    start = i
+  }
+  shown.add(.Plain, std.text.from_utf8_lossy(format[start..format.len()]))
+  next
+}

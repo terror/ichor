@@ -1,0 +1,295 @@
+namespace ichor
+
+priv const STRING_METHODS: [(str, u32); 26] = [
+  ("charAt", 1),
+  ("charCodeAt", 1),
+  ("codePointAt", 1),
+  ("at", 1),
+  ("indexOf", 1),
+  ("lastIndexOf", 1),
+  ("includes", 1),
+  ("startsWith", 1),
+  ("endsWith", 1),
+  ("slice", 2),
+  ("substring", 2),
+  ("substr", 2),
+  ("toUpperCase", 0),
+  ("toLowerCase", 0),
+  ("toLocaleUpperCase", 0),
+  ("toLocaleLowerCase", 0),
+  ("trim", 0),
+  ("trimStart", 0),
+  ("trimEnd", 0),
+  ("padStart", 1),
+  ("padEnd", 1),
+  ("repeat", 1),
+  ("concat", 1),
+  ("localeCompare", 1),
+  ("normalize", 0),
+  ("isWellFormed", 0),
+]
+
+priv fn string_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let value = argument(vm, call, 0)
+  let text = if call.count == 0 { Value.string(EMPTY_STRING) } else if value.is_symbol() && call.target == UNDEFINED {
+    let text = symbol_text(mut vm, value)
+    vm.heap.string(text)
+  } else {
+    to_text(mut vm, value)?
+  }
+  if call.target == UNDEFINED { return text }
+  let prototype = prototype_from(mut vm, call.target, vm.realm.string)?
+  wrap_primitive(mut vm, .String, prototype, text)
+}
+
+priv fn string_codes(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let units: Vec<u16> = []
+  for i in 0..call.count {
+    if call.magic == 0 {
+      units.push(to_uint32(mut vm, argument(vm, call, i))?.to_u16())
+      continue
+    }
+    let number = to_number(mut vm, argument(vm, call, i))?
+    if number != std.f64.trunc(number) || number < 0.0 || number > 1114111.0 {
+      let text = number_text(number)
+      fail range_error(mut vm, "Invalid code point $text")
+    }
+    push_unit(mut units, number.to_u32())
+  }
+  vm.heap.string_of_units(move units)
+}
+
+priv fn push_unit(mut units: Vec<u16>, value: u32) {
+  if value < 0x10000 {
+    units.push(value.to_u16())
+    return
+  }
+  units.push((0xd800 + ((value - 0x10000) >> 10)).to_u16())
+  units.push((0xdc00 + ((value - 0x10000) & 0x3ff)).to_u16())
+}
+
+priv fn code_point(units: Vec<u16>, at: u64) -> (u32, u64) {
+  let first = units[at].to_u32()
+  if first >= 0xd800 && first < 0xdc00 && at + 1 < units.len() {
+    let second = units[at + 1].to_u32()
+    if second >= 0xdc00 && second < 0xe000 { return (0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00), 2) }
+  }
+  (first, 1)
+}
+
+priv fn find_units(text: Vec<u16>, needle: Vec<u16>, from: u64) -> Option<u64> {
+  if needle.len() > text.len() { return .None }
+  for i in from..text.len() - needle.len() + 1 {
+    let matched: u64 = 0
+    while matched < needle.len() && text[i + matched] == needle[matched] { matched += 1 }
+    if matched == needle.len() { return .Some(i) }
+  }
+  .None
+}
+
+priv fn clamp_index(number: f64, length: u64) -> u64 {
+  if number <= 0.0 { 0 } else if number >= length.to_f64() { length } else { number.to_u64() }
+}
+
+priv fn string_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  if call.receiver.is_nullish() {
+    let name = STRING_METHODS[call.magic.to_u64()].0
+    fail type_error(mut vm, "String.prototype.$name called on null or undefined")
+  }
+  let text = to_text(mut vm, call.receiver)?
+  let length = vm.heap.length_of(text).to_u64()
+  let first = argument(vm, call, 0)
+  let second = argument(vm, call, 1)
+  match call.magic {
+    0 | 1 | 2 | 3 => {
+      let number = to_integer_or_infinity(mut vm, first)?
+      let number = if call.magic == 3 && number < 0.0 { length.to_f64() + number } else { number }
+      if number < 0.0 || number >= length.to_f64() { return if call.magic == 0 { Value.string(EMPTY_STRING) } else if call.magic == 1 { NAN } else { UNDEFINED } }
+      let at = number.to_u64()
+      if call.magic == 0 || call.magic == 3 { return vm.heap.substring(text, at, at + 1) }
+      let unit = vm.heap.unit_at(text, at)
+      if call.magic == 2 && unit >= 0xd800 && unit < 0xdc00 && at + 1 < length {
+        let low = vm.heap.unit_at(text, at + 1)
+        if low >= 0xdc00 && low < 0xe000 { return Value.count((0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00)).to_u64()) }
+      }
+      Value.count(unit.to_u64())
+    }
+    4 | 5 | 6 | 7 | 8 => string_search(mut vm, call, text)?
+    9 => {
+      let start = relative(mut vm, first, length, 0)?
+      let end = relative(mut vm, second, length, length)?
+      vm.heap.substring(text, start, end)
+    }
+    10 => {
+      let start = clamp_index(to_integer_or_infinity(mut vm, first)?, length)
+      let end = if second == UNDEFINED { length } else { clamp_index(to_integer_or_infinity(mut vm, second)?, length) }
+      vm.heap.substring(text, std.num.min(start, end), std.num.max(start, end))
+    }
+    11 => {
+      let start = relative(mut vm, first, length, 0)?
+      let count = if second == UNDEFINED { length } else { clamp_index(to_integer_or_infinity(mut vm, second)?, length) }
+      vm.heap.substring(text, start, std.num.min(start + count, length))
+    }
+    12 | 14 => change_case(mut vm, text, true)
+    13 | 15 => change_case(mut vm, text, false)
+    16 | 17 | 18 => {
+      let units = vm.heap.units(text)
+      let start: u64 = 0
+      let end = units.len()
+      if call.magic != 18 {
+        while start < end && is_blank(units[start].to_u32()) { start += 1 }
+      }
+      if call.magic != 17 {
+        while end > start && is_blank(units[end - 1].to_u32()) { end -= 1 }
+      }
+      vm.heap.substring(text, start, end)
+    }
+    19 | 20 => {
+      let target = to_length(mut vm, first)?
+      let filler: Vec<u16> = if second == UNDEFINED { [32] } else {
+        let filler = to_text(mut vm, second)?
+        vm.heap.units(filler)
+      }
+      if target <= length || filler.is_empty() { return text }
+      if target > 0x1fff_ffe8 { fail range_error(mut vm, "Invalid string length") }
+      let units: Vec<u16> = []
+      for i in 0..target - length { units.push(filler[i % filler.len()]) }
+      let padding = vm.heap.string_of_units(move units)
+      if call.magic == 19 { vm.heap.concat(padding, text) } else { vm.heap.concat(text, padding) }
+    }
+    21 => {
+      let number = to_integer_or_infinity(mut vm, first)?
+      if number < 0.0 || !number.is_finite() {
+        let shown = number_text(number)
+        fail range_error(mut vm, "Invalid count value: $shown")
+      }
+      if number * length.to_f64() > 536870888.0 { fail range_error(mut vm, "Invalid string length") }
+      if length == 0 { return text }
+      let source = vm.heap.units(text)
+      let units = Vec.with_capacity<u16>(length * number.to_u64())
+      for _ in 0..number.to_u64() { units.append_copy(source) }
+      vm.heap.string_of_units(move units)
+    }
+    22 => {
+      let result = text
+      for i in 0..call.count {
+        let next = to_text(mut vm, argument(vm, call, i))?
+        result = concat(mut vm, result, next)?
+      }
+      result
+    }
+    23 => {
+      let other = to_text(mut vm, first)?
+      Value.integer(compare_locale(mut vm, text, other))
+    }
+    24 => {
+      if first != UNDEFINED {
+        let form = std.text.from_utf8_lossy(to_utf8(mut vm, first)?)
+        if form != "NFC" && form != "NFD" && form != "NFKC" && form != "NFKD" { fail range_error(mut vm, "The normalization form should be one of NFC, NFD, NFKC, NFKD.") }
+      }
+      text
+    }
+    _ => {
+      let units = vm.heap.units(text)
+      let at: u64 = 0
+      while at < units.len() {
+        let (value, width) = code_point(units, at)
+        if value >= 0xd800 && value < 0xe000 { return FALSE }
+        at += width
+      }
+      TRUE
+    }
+  }
+}
+
+priv fn is_blank(value: u32) -> bool { ichor.syntax.is_space(value) || ichor.syntax.is_line_terminator(value) }
+
+priv fn compare_locale(mut vm: Vm, left: Value, right: Value) -> i32 {
+  let a = vm.heap.units(left)
+  let b = vm.heap.units(right)
+  let length = std.num.min(a.len(), b.len())
+  let tie = 0
+  for i in 0..length {
+    let x = fold(a[i].to_u32())
+    let y = fold(b[i].to_u32())
+    if x != y { return if x < y { -1 } else { 1 } }
+    if tie == 0 && a[i] != b[i] { tie = if a[i] > b[i] { -1 } else { 1 } }
+  }
+  if a.len() != b.len() { return if a.len() < b.len() { -1 } else { 1 } }
+  tie
+}
+
+priv fn upper_unit(value: u32) -> u32 {
+  if value >= 0xd800 && value < 0xe000 { return value }
+  std.text.upper_char(std.text.Char(value))
+}
+
+priv fn lower_unit(value: u32) -> u32 {
+  if value >= 0xd800 && value < 0xe000 { return value }
+  std.text.lower_char(std.text.Char(value))
+}
+
+priv fn fold(value: u32) -> u32 { lower_unit(upper_unit(value)) }
+
+priv fn change_case(mut vm: Vm, text: Value, upper: bool) -> Value {
+  let units = vm.heap.units(text)
+  let result = Vec.with_capacity<u16>(units.len())
+  let at: u64 = 0
+  let changed = false
+  while at < units.len() {
+    let (value, width) = code_point(units, at)
+    let final_sigma = !upper && value == 0x3a3 && at > 0 && is_letter(units[at - 1].to_u32()) && (at + 1 >= units.len() || !is_letter(units[at + 1].to_u32()))
+    let next = if final_sigma { 0x3c2 } else if upper { upper_unit(value) } else { lower_unit(value) }
+    if upper && value == 0xdf {
+      result.push('S')
+      result.push('S')
+      changed = true
+    } else {
+      if next != value { changed = true }
+      push_unit(mut result, next)
+    }
+    at += width
+  }
+  if changed { vm.heap.string_of_units(move result) } else { text }
+}
+
+priv fn is_letter(value: u32) -> bool { upper_unit(value) != value || lower_unit(value) != value }
+
+priv fn string_search(mut vm: Vm, call: Call, text: Value) -> Value fails { Throw } {
+  let first = argument(vm, call, 0)
+  let second = argument(vm, call, 1)
+  if call.magic >= 6 && is_regexp(mut vm, first)? {
+    let name = STRING_METHODS[call.magic.to_u64()].0
+    fail type_error(mut vm, "First argument to String.prototype.$name must not be a regular expression")
+  }
+  let needle = to_text(mut vm, first)?
+  let length = vm.heap.length_of(text).to_u64()
+  let size = vm.heap.length_of(needle).to_u64()
+  if call.magic == 5 {
+    let number = to_number(mut vm, second)?
+    let from = if number != number { length } else { clamp_index(std.f64.trunc(number), length) }
+    if size > length { return Value.integer(-1) }
+    let haystack = vm.heap.units(text)
+    let needle = vm.heap.units(needle)
+    let i = std.num.min(from, length - size) + 1
+    while i > 0 {
+      i -= 1
+      let matched: u64 = 0
+      while matched < size && haystack[i + matched] == needle[matched] { matched += 1 }
+      if matched == size { return Value.count(i) }
+    }
+    return Value.integer(-1)
+  }
+  let position = if call.magic == 8 && second == UNDEFINED { length } else { clamp_index(to_integer_or_infinity(mut vm, second)?, length) }
+  if call.magic >= 7 {
+    let start = if call.magic == 7 { position } else if position >= size { position - size } else { return FALSE }
+    if start + size > length { return FALSE }
+    for i in 0..size {
+      if vm.heap.unit_at(text, start + i) != vm.heap.unit_at(needle, i) { return FALSE }
+    }
+    return TRUE
+  }
+  let found = find_units(vm.heap.units(text), vm.heap.units(needle), position)
+  if call.magic == 6 { return Value.boolean(found is .Some(_)) }
+  if found is .Some(at) { Value.count(at) } else { Value.integer(-1) }
+}

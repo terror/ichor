@@ -1,0 +1,339 @@
+namespace ichor
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum Hint { Default, Number, String }
+
+priv fn is_callable(vm: Vm, value: Value) -> bool {
+  if !value.is_object() { return false }
+  match vm.heap.objects[value.id().to_u64()].kind {
+    .Closure | .Native | .Bound => true
+    _ => false
+  }
+}
+
+priv fn is_constructor(vm: Vm, value: Value) -> bool {
+  if !value.is_object() { return false }
+  let object = value.id().to_u64()
+  let data = vm.heap.objects[object].data
+  match vm.heap.objects[object].kind {
+    .Closure => {
+      let code = vm.closures[data].code.to_u64()
+      let kind = vm.program.codes[code].kind
+      kind == .Class || kind == .DerivedClass || kind == .Normal && !vm.program.codes[code].generator && !vm.program.codes[code].asynchronous
+    }
+    .Native => vm.natives[data].constructor
+    .Bound => is_constructor(vm, vm.closures[data].captures[0])
+    _ => false
+  }
+}
+
+priv fn to_boolean(vm: Vm, value: Value) -> bool {
+  if value == TRUE { return true }
+  if value == FALSE || value == UNDEFINED || value == NULL || value == HOLE { return false }
+  if value.is_integer() { return value.to_integer() != 0 }
+  if value.is_double() {
+    let number = value.to_double()
+    return number != 0.0 && number == number
+  }
+  if value.is_string() { return vm.heap.length_of(value) != 0 }
+  true
+}
+
+priv fn to_primitive(mut vm: Vm, value: Value, hint: Hint) -> Value fails { Throw } {
+  if !value.is_object() { return value }
+  let exotic = get(mut vm, value, Key.symbol(SYMBOL_TO_PRIMITIVE))?
+  if !exotic.is_nullish() {
+    if !is_callable(vm, exotic) { fail type_error(mut vm, "Symbol.toPrimitive is not a function") }
+    let text = match hint {
+      .Default => "default"
+      .Number => "number"
+      .String => "string"
+    }
+    let text = vm.heap.string(text)
+    let result = invoke(mut vm, exotic, value, [text])?
+    if !result.is_object() { return result }
+    fail type_error(mut vm, "Cannot convert object to primitive value")
+  }
+  for i in 0..2 {
+    let method = if (i == 0) == (hint == .String) { vm.names.to_string } else { vm.names.value_of }
+    let function = get(mut vm, value, method)?
+    if is_callable(vm, function) {
+      let result = invoke(mut vm, function, value, [])?
+      if !result.is_object() { return result }
+    }
+  }
+  fail type_error(mut vm, "Cannot convert object to primitive value")
+}
+
+priv fn to_number(mut vm: Vm, value: Value) -> f64 fails { Throw } {
+  if value.is_number() { return value.to_double() }
+  if value == UNDEFINED { return std.f64.NAN }
+  if value == NULL || value == FALSE { return 0.0 }
+  if value == TRUE { return 1.0 }
+  if value.is_string() { return string_to_number(vm.heap.text(value)) }
+  if value.is_symbol() { fail type_error(mut vm, "Cannot convert a Symbol value to a number") }
+  let primitive = to_primitive(mut vm, value, .Number)?
+  to_number(mut vm, primitive)?
+}
+
+priv fn to_integer_or_infinity(mut vm: Vm, value: Value) -> f64 fails { Throw } {
+  if value.is_integer() { return value.to_integer().to_f64() }
+  let number = to_number(mut vm, value)?
+  if number != number { 0.0 } else { std.f64.trunc(number) + 0.0 }
+}
+
+priv fn to_length(mut vm: Vm, value: Value) -> u64 fails { Throw } {
+  let number = to_integer_or_infinity(mut vm, value)?
+  if number <= 0.0 { 0 } else if number >= 9007199254740991.0 { 9007199254740991 } else { number.to_u64() }
+}
+
+priv fn length_of(mut vm: Vm, object: Value) -> u64 fails { Throw } {
+  if object.is_object() && vm.heap.objects[object.id().to_u64()].kind == .Array { return array_length(vm, object.id()) }
+  let length = get(mut vm, object, vm.names.length)?
+  to_length(mut vm, length)?
+}
+
+priv fn double_to_int32(number: f64) -> i32 {
+  if number >= -2147483648.0 && number <= 2147483647.0 { return number.to_i32() }
+  if !number.is_finite() { return 0 }
+  let bits = number.to_bits()
+  let exponent = ((bits >> 52) & 0x7ff).to_i64() - 1075
+  let mantissa = bits & 0xf_ffff_ffff_ffff | 0x10_0000_0000_0000
+  let low = if exponent >= 32 {
+    0
+  } else if exponent >= 0 {
+    mantissa << exponent.to_u64()
+  } else if exponent > -64 {
+    mantissa >> (-exponent).to_u64()
+  } else {
+    0
+  }
+  let wrapped = low.to_u32().to_i32()
+  if number < 0.0 { 0i32.wrapping_sub(wrapped) } else { wrapped }
+}
+
+priv fn to_int32(mut vm: Vm, value: Value) -> i32 fails { Throw } {
+  if value.is_integer() { return value.to_integer() }
+  double_to_int32(to_number(mut vm, value)?)
+}
+
+priv fn to_uint32(mut vm: Vm, value: Value) -> u32 fails { Throw } { to_int32(mut vm, value)?.to_u32() }
+
+priv fn to_text(mut vm: Vm, value: Value) -> Value fails { Throw } {
+  if value.is_string() { return value }
+  if value.is_symbol() { fail type_error(mut vm, "Cannot convert a Symbol value to a string") }
+  if value.is_object() {
+    let primitive = to_primitive(mut vm, value, .String)?
+    return to_text(mut vm, primitive)?
+  }
+  let text = primitive_text(value)
+  vm.heap.string(text)
+}
+
+priv fn primitive_text(value: Value) -> str {
+  if value.is_number() { return number_text(value.to_double()) }
+  if value == UNDEFINED { return "undefined" }
+  if value == NULL { return "null" }
+  if value == TRUE { return "true" }
+  "false"
+}
+
+priv fn to_utf8(mut vm: Vm, value: Value) -> Vec<u8> fails { Throw } {
+  let text = to_text(mut vm, value)?
+  vm.heap.text(text)
+}
+
+priv fn to_key(mut vm: Vm, value: Value) -> Key fails { Throw } {
+  if value.is_integer() && value.to_integer() >= 0 { return Key.index(value.to_integer().to_u32()) }
+  if value.is_symbol() { return Key.symbol(value.id()) }
+  if value.is_string() { return vm.heap.key_of_string(value) }
+  let primitive = to_primitive(mut vm, value, .String)?
+  if primitive.is_symbol() { return Key.symbol(primitive.id()) }
+  let text = to_text(mut vm, primitive)?
+  vm.heap.key_of_string(text)
+}
+
+priv fn key_value(mut vm: Vm, key: Key) -> Value {
+  if key.is_symbol() { Value.symbol(key.id()) } else { vm.heap.key_text(key) }
+}
+
+priv fn wrap_primitive(mut vm: Vm, kind: ObjectKind, prototype: Value, value: Value) -> Value {
+  Value.object(vm.heap.add_object(Object { kind, prototype, inner: value }))
+}
+
+priv fn to_object(mut vm: Vm, value: Value) -> Value fails { Throw } {
+  if value.is_object() { return value }
+  if value.is_nullish() { fail type_error(mut vm, "Cannot convert undefined or null to object") }
+  let prototype = primitive_prototype(vm, value)
+  let kind: ObjectKind = if value.is_string() { .String } else if value.is_number() { .Number } else if value.is_symbol() { .Symbol } else { .Boolean }
+  wrap_primitive(mut vm, kind, prototype, value)
+}
+
+priv fn primitive_prototype(vm: Vm, value: Value) -> Value {
+  if value.is_string() { vm.realm.string } else if value.is_number() { vm.realm.number } else if value.is_symbol() { vm.realm.symbol } else { vm.realm.boolean }
+}
+
+priv fn type_name(vm: Vm, value: Value) -> str {
+  if value.is_number() { return "number" }
+  if value.is_string() { return "string" }
+  if value.is_symbol() { return "symbol" }
+  if value == UNDEFINED { return "undefined" }
+  if value.is_boolean() { return "boolean" }
+  if is_callable(vm, value) { "function" } else { "object" }
+}
+
+priv fn strict_equals(mut vm: Vm, left: Value, right: Value) -> bool {
+  if left.is_number() && right.is_number() { return left.to_double() == right.to_double() }
+  if left.is_string() && right.is_string() { return vm.heap.same_text(left, right) }
+  left == right
+}
+
+priv fn same_value(mut vm: Vm, left: Value, right: Value) -> bool {
+  if left.is_string() && right.is_string() { return vm.heap.same_text(left, right) }
+  left == right
+}
+
+priv fn same_value_zero(mut vm: Vm, left: Value, right: Value) -> bool {
+  if left.is_number() && right.is_number() { return left == right || left.to_double() == right.to_double() }
+  same_value(mut vm, left, right)
+}
+
+priv fn loose_equals(mut vm: Vm, left: Value, right: Value) -> bool fails { Throw } {
+  if left.is_number() && right.is_number() || left.is_string() && right.is_string() { return strict_equals(mut vm, left, right) }
+  if left == right { return true }
+  if left.is_nullish() || right.is_nullish() { return left.is_nullish() && right.is_nullish() }
+  if left.is_object() && right.is_object() { return false }
+  if left.is_boolean() {
+    let number = to_number(mut vm, left)?
+    return loose_equals(mut vm, Value.number(number), right)?
+  }
+  if right.is_boolean() {
+    let number = to_number(mut vm, right)?
+    return loose_equals(mut vm, left, Value.number(number))?
+  }
+  if left.is_object() {
+    let primitive = to_primitive(mut vm, left, .Default)?
+    return loose_equals(mut vm, primitive, right)?
+  }
+  if right.is_object() {
+    let primitive = to_primitive(mut vm, right, .Default)?
+    return loose_equals(mut vm, left, primitive)?
+  }
+  if left.is_symbol() || right.is_symbol() { return false }
+  to_number(mut vm, left)? == to_number(mut vm, right)?
+}
+
+priv fn add_slow(mut vm: Vm, left: Value, right: Value) -> Value fails { Throw } {
+  if left.is_string() && right.is_string() { return concat(mut vm, left, right)? }
+  let left = to_primitive(mut vm, left, .Default)?
+  let right = to_primitive(mut vm, right, .Default)?
+  if left.is_string() || right.is_string() {
+    let left = to_text(mut vm, left)?
+    let right = to_text(mut vm, right)?
+    return concat(mut vm, left, right)?
+  }
+  let left = to_number(mut vm, left)?
+  let right = to_number(mut vm, right)?
+  Value.number(left + right)
+}
+
+priv fn concat(mut vm: Vm, left: Value, right: Value) -> Value fails { Throw } {
+  if vm.heap.length_of(left).to_u64() + vm.heap.length_of(right).to_u64() > 0x1fff_ffe8 { fail range_error(mut vm, "Invalid string length") }
+  vm.heap.concat(left, right)
+}
+
+priv fn compare_slow(mut vm: Vm, left: Value, right: Value, op: Opcode) -> bool fails { Throw } {
+  let left = to_primitive(mut vm, left, .Number)?
+  let right = to_primitive(mut vm, right, .Number)?
+  if left.is_string() && right.is_string() {
+    let order = vm.heap.compare_text(left, right)
+    return match op {
+      .Less => order == .Less
+      .LessEqual => order != .Greater
+      .Greater => order == .Greater
+      _ => order != .Less
+    }
+  }
+  let left = to_number(mut vm, left)?
+  let right = to_number(mut vm, right)?
+  match op {
+    .Less => left < right
+    .LessEqual => left <= right
+    .Greater => left > right
+    _ => left >= right
+  }
+}
+
+priv fn power(base: f64, exponent: f64) -> f64 {
+  if exponent != exponent { return std.f64.NAN }
+  if exponent == 0.0 { return 1.0 }
+  if (base == 1.0 || base == -1.0) && !exponent.is_finite() { return std.f64.NAN }
+  std.f64.pow(base, exponent)
+}
+
+priv fn remainder(left: f64, right: f64) -> f64 {
+  if right != 0.0 && !right.is_finite() && left.is_finite() { return left }
+  if left == 0.0 && right != 0.0 && right == right { return left }
+  let result = left % right
+  if result == 0.0 && left < 0.0 { -0.0 } else { result }
+}
+
+@overflow(wrap)
+priv fn arithmetic(mut vm: Vm, op: Opcode, left: Value, right: Value) -> Value fails { Throw } {
+  match op {
+    .BitAnd | .BitOr | .BitXor | .ShiftLeft | .ShiftRight | .ShiftRightUnsigned => {
+      let a = to_int32(mut vm, left)?
+      let b = to_int32(mut vm, right)?
+      let shift = b.to_u32() & 31
+      match op {
+        .BitAnd => Value.integer(a & b)
+        .BitOr => Value.integer(a | b)
+        .BitXor => Value.integer(a ^ b)
+        .ShiftLeft => Value.integer((a.to_u32() << shift).to_i32())
+        .ShiftRight => Value.integer(a >> shift.to_i32())
+        _ => Value.number((a.to_u32() >> shift).to_f64())
+      }
+    }
+    _ => {
+      let a = to_number(mut vm, left)?
+      let b = to_number(mut vm, right)?
+      Value.number(match op {
+        .Subtract => a - b
+        .Multiply => a * b
+        .Divide => a / b
+        .Remainder => remainder(a, b)
+        _ => power(a, b)
+      })
+    }
+  }
+}
+
+priv fn instance_of(mut vm: Vm, value: Value, target: Value) -> bool fails { Throw } {
+  if !target.is_object() { fail type_error(mut vm, "Right-hand side of 'instanceof' is not callable") }
+  let method = get(mut vm, target, Key.symbol(SYMBOL_HAS_INSTANCE))?
+  if !method.is_nullish() && method != vm.realm.has_instance {
+    let result = invoke(mut vm, method, target, [value])?
+    return to_boolean(vm, result)
+  }
+  if !is_callable(vm, target) { fail type_error(mut vm, "Right-hand side of 'instanceof' is not callable") }
+  ordinary_instance_of(mut vm, value, target)?
+}
+
+priv fn ordinary_instance_of(mut vm: Vm, value: Value, target: Value) -> bool fails { Throw } {
+  if !is_callable(vm, target) { return false }
+  let id = target.id().to_u64()
+  if vm.heap.objects[id].kind == .Bound {
+    let inner = vm.closures[vm.heap.objects[id].data].captures[0]
+    return instance_of(mut vm, value, inner)?
+  }
+  if !value.is_object() { return false }
+  let prototype = get(mut vm, target, vm.names.prototype)?
+  if !prototype.is_object() { fail type_error(mut vm, "Function has non-object prototype in instanceof check") }
+  let current = vm.heap.objects[value.id().to_u64()].prototype
+  while current.is_object() {
+    if current == prototype { return true }
+    current = vm.heap.objects[current.id().to_u64()].prototype
+  }
+  false
+}

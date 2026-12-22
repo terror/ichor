@@ -1,0 +1,411 @@
+namespace ichor
+
+priv const ARRAY_METHODS: [(str, u32); 13] = [
+  ("push", 1),
+  ("pop", 0),
+  ("shift", 0),
+  ("unshift", 1),
+  ("slice", 2),
+  ("splice", 2),
+  ("concat", 1),
+  ("join", 1),
+  ("reverse", 0),
+  ("indexOf", 1),
+  ("lastIndexOf", 1),
+  ("includes", 1),
+  ("fill", 1),
+]
+
+priv const MAX_LENGTH: u64 = 9007199254740991
+
+priv fn index_key(mut vm: Vm, index: u64) -> Key {
+  if index < NOT_FOUND.to_u64() { return Key.index(index.to_u32()) }
+  let text = number_text(index.to_f64())
+  vm.heap.name(text)
+}
+
+priv fn is_dense(vm: Vm, value: Value) -> bool {
+  if kind_of(vm, value) != .Array { return false }
+  let id = value.id().to_u64()
+  !vm.heap.objects[id].indexed && vm.heap.objects[id].extensible && !vm.heap.objects[id].fixed_length
+}
+
+priv fn is_packed(vm: Vm, value: Value) -> bool {
+  if !is_dense(vm, value) { return false }
+  let id = value.id().to_u64()
+  for i in 0..vm.heap.objects[id].elements.len() {
+    if vm.heap.objects[id].elements[i] == HOLE { return false }
+  }
+  true
+}
+
+priv fn array_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let elements: Vec<Value> = []
+  let first = argument(vm, call, 0)
+  let sized = call.count == 1 && first.is_number()
+  if !sized {
+    for i in 0..call.count { elements.push(argument(vm, call, i)) }
+  }
+  let array = new_array(mut vm, move elements)
+  if sized {
+    let length = array_length_value(mut vm, first)?
+    let _ = set_array_length(mut vm, array.id(), length)
+  }
+  if call.target != UNDEFINED && call.target != call.callee {
+    vm.heap.objects[array.id().to_u64()].prototype = prototype_from(mut vm, call.target, vm.realm.array)?
+  }
+  array
+}
+
+priv fn array_species(mut vm: Vm, original: Value, length: u64) -> Value fails { Throw } {
+  let constructor = if kind_of(vm, original) == .Array { get(mut vm, original, vm.names.constructor)? } else { UNDEFINED }
+  let constructor = if constructor.is_object() {
+    if constructor == vm.realm.array_constructor { UNDEFINED } else {
+      let found = get(mut vm, constructor, Key.symbol(SYMBOL_SPECIES))?
+      if found == NULL { UNDEFINED } else { found }
+    }
+  } else {
+    constructor
+  }
+  if constructor == UNDEFINED || constructor == vm.realm.array_constructor {
+    if length > 4294967295 { fail range_error(mut vm, "Invalid array length") }
+    let array = new_array(mut vm, [])
+    let _ = set_array_length(mut vm, array.id(), length)
+    return array
+  }
+  if !is_constructor(vm, constructor) { fail type_error(mut vm, "object.constructor[Symbol.species] is not a constructor") }
+  construct_with(mut vm, constructor, constructor, [Value.count(length)])?
+}
+
+priv fn relative(mut vm: Vm, value: Value, length: u64, fallback: u64) -> u64 fails { Throw } {
+  if value == UNDEFINED { return fallback }
+  let number = to_integer_or_infinity(mut vm, value)?
+  if number < 0.0 {
+    let from_end = length.to_f64() + number
+    return if from_end < 0.0 { 0 } else { from_end.to_u64() }
+  }
+  if number > length.to_f64() { length } else { number.to_u64() }
+}
+
+priv fn set_length(mut vm: Vm, object: Value, length: u64) fails { Throw } {
+  set(mut vm, object, vm.names.length, Value.count(length), true)?
+}
+
+priv fn delete_strict(mut vm: Vm, object: Value, index: u64) fails { Throw } {
+  let key = index_key(mut vm, index)
+  let _ = delete_property(mut vm, object, key, true)?
+}
+
+priv fn move_element(mut vm: Vm, object: Value, from: u64, to: u64) fails { Throw } {
+  let source = index_key(mut vm, from)
+  if has(mut vm, object, source) {
+    let value = get(mut vm, object, source)?
+    let target = index_key(mut vm, to)
+    set(mut vm, object, target, value, true)?
+  } else {
+    delete_strict(mut vm, object, to)?
+  }
+}
+
+priv fn array_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let object = to_object(mut vm, call.receiver)?
+  match call.magic {
+    0 => array_push(mut vm, object, call)?
+    1 => array_pop(mut vm, object)?
+    2 => array_shift(mut vm, object)?
+    3 => array_unshift(mut vm, object, call)?
+    4 => array_slice(mut vm, object, call)?
+    5 => array_splice(mut vm, object, call)?
+    6 => array_concat(mut vm, object, call)?
+    7 => array_join(mut vm, object, argument(vm, call, 0))?
+    8 => array_reverse(mut vm, object)?
+    9 | 10 | 11 => array_search(mut vm, object, call)?
+    _ => {
+      let length = length_of(mut vm, object)?
+      let start = relative(mut vm, argument(vm, call, 1), length, 0)?
+      let end = relative(mut vm, argument(vm, call, 2), length, length)?
+      let value = argument(vm, call, 0)
+      for i in start..std.num.max(start, end) {
+        let key = index_key(mut vm, i)
+        set(mut vm, object, key, value, true)?
+      }
+      object
+    }
+  }
+}
+
+priv fn array_push(mut vm: Vm, object: Value, call: Call) -> Value fails { Throw } {
+  if is_dense(vm, object) {
+    let id = object.id().to_u64()
+    vm.heap.allocated += call.count * 8
+    for i in 0..call.count { vm.heap.objects[id].elements.push(vm.stack[call.start + i]) }
+    return Value.count(vm.heap.objects[id].elements.len())
+  }
+  let length = length_of(mut vm, object)?
+  if length + call.count > MAX_LENGTH { fail type_error(mut vm, "Pushing elements past the maximum array length") }
+  for i in 0..call.count {
+    let key = index_key(mut vm, length + i)
+    set(mut vm, object, key, argument(vm, call, i), true)?
+  }
+  set_length(mut vm, object, length + call.count)?
+  Value.count(length + call.count)
+}
+
+priv fn array_pop(mut vm: Vm, object: Value) -> Value fails { Throw } {
+  let id = object.id().to_u64()
+  if is_dense(vm, object) && !vm.heap.objects[id].elements.is_empty() && vm.heap.objects[id].elements[vm.heap.objects[id].elements.len() - 1] != HOLE {
+    return vm.heap.objects[id].elements.try_pop() ?? UNDEFINED
+  }
+  let length = length_of(mut vm, object)?
+  if length == 0 {
+    set_length(mut vm, object, 0)?
+    return UNDEFINED
+  }
+  let key = index_key(mut vm, length - 1)
+  let value = get(mut vm, object, key)?
+  delete_strict(mut vm, object, length - 1)?
+  set_length(mut vm, object, length - 1)?
+  value
+}
+
+priv fn array_shift(mut vm: Vm, object: Value) -> Value fails { Throw } {
+  let id = object.id().to_u64()
+  if is_packed(vm, object) { return vm.heap.objects[id].elements.try_remove(0) ?? UNDEFINED }
+  let length = length_of(mut vm, object)?
+  if length == 0 {
+    set_length(mut vm, object, 0)?
+    return UNDEFINED
+  }
+  let first = get(mut vm, object, Key.index(0))?
+  for i in 1..length { move_element(mut vm, object, i, i - 1)? }
+  delete_strict(mut vm, object, length - 1)?
+  set_length(mut vm, object, length - 1)?
+  first
+}
+
+priv fn array_unshift(mut vm: Vm, object: Value, call: Call) -> Value fails { Throw } {
+  let id = object.id().to_u64()
+  if is_packed(vm, object) {
+    let elements: Vec<Value> = []
+    for i in 0..call.count { elements.push(vm.stack[call.start + i]) }
+    let old = std.mem.take(mut vm.heap.objects[id].elements)
+    elements.append_copy(old)
+    vm.heap.allocated += elements.len() * 8
+    vm.heap.objects[id].elements = elements
+    return Value.count(vm.heap.objects[id].elements.len())
+  }
+  let length = length_of(mut vm, object)?
+  if call.count > 0 {
+    if length + call.count > MAX_LENGTH { fail type_error(mut vm, "Unshifting elements past the maximum array length") }
+    let i = length
+    while i > 0 {
+      i -= 1
+      move_element(mut vm, object, i, i + call.count)?
+    }
+    for i in 0..call.count { set(mut vm, object, Key.index(i.to_u32()), argument(vm, call, i), true)? }
+  }
+  set_length(mut vm, object, length + call.count)?
+  Value.count(length + call.count)
+}
+
+priv fn array_slice(mut vm: Vm, object: Value, call: Call) -> Value fails { Throw } {
+  let length = length_of(mut vm, object)?
+  let start = relative(mut vm, argument(vm, call, 0), length, 0)?
+  let end = relative(mut vm, argument(vm, call, 1), length, length)?
+  let count = if end > start { end - start } else { 0 }
+  let result = array_species(mut vm, object, count)?
+  if is_dense(vm, object) && is_dense(vm, result) && object != result {
+    let id = object.id().to_u64()
+    let end = std.num.min(end, vm.heap.objects[id].elements.len())
+    if start < end || count == 0 {
+      let elements = if count == 0 { [] } else { vm.heap.objects[id].elements.slice(start, end) }
+      vm.heap.objects[result.id().to_u64()].elements = elements
+      return result
+    }
+  }
+  for i in 0..count {
+    let key = index_key(mut vm, start + i)
+    if has(mut vm, object, key) {
+      let value = get(mut vm, object, key)?
+      define_value(mut vm, result, index_key(mut vm, i), value)?
+    }
+  }
+  set_length(mut vm, result, count)?
+  result
+}
+
+priv fn array_splice(mut vm: Vm, object: Value, call: Call) -> Value fails { Throw } {
+  let length = length_of(mut vm, object)?
+  let start = relative(mut vm, argument(vm, call, 0), length, 0)?
+  let removed = if call.count == 0 { 0 } else if call.count == 1 { length - start } else {
+    let number = to_integer_or_infinity(mut vm, argument(vm, call, 1))?
+    if number <= 0.0 { 0 } else if number > (length - start).to_f64() { length - start } else { number.to_u64() }
+  }
+  let added = if call.count > 2 { call.count - 2 } else { 0 }
+  if length - removed + added > MAX_LENGTH { fail type_error(mut vm, "Splicing elements past the maximum array length") }
+  let result = array_species(mut vm, object, removed)?
+  let id = object.id().to_u64()
+  if is_packed(vm, object) && is_dense(vm, result) && vm.heap.objects[id].elements.len() == length {
+    let old = std.mem.take(mut vm.heap.objects[id].elements)
+    let elements = Vec.with_capacity<Value>(length - removed + added)
+    let taken = Vec.with_capacity<Value>(removed)
+    for i in 0..start { elements.push(old[i]) }
+    for i in 0..added { elements.push(vm.stack[call.start + 2 + i]) }
+    for i in start..start + removed { taken.push(old[i]) }
+    for i in start + removed..length { elements.push(old[i]) }
+    vm.heap.allocated += elements.len() * 8
+    vm.heap.objects[id].elements = elements
+    vm.heap.objects[result.id().to_u64()].elements = taken
+    return result
+  }
+  for i in 0..removed {
+    let key = index_key(mut vm, start + i)
+    if has(mut vm, object, key) {
+      let value = get(mut vm, object, key)?
+      define_value(mut vm, result, index_key(mut vm, i), value)?
+    }
+  }
+  set_length(mut vm, result, removed)?
+  if added < removed {
+    for i in start..length - removed { move_element(mut vm, object, i + removed, i + added)? }
+    let i = length
+    while i > length - removed + added {
+      i -= 1
+      delete_strict(mut vm, object, i)?
+    }
+  } else if added > removed {
+    let i = length - removed
+    while i > start {
+      i -= 1
+      move_element(mut vm, object, i + removed, i + added)?
+    }
+  }
+  for i in 0..added { set(mut vm, object, index_key(mut vm, start + i), argument(vm, call, i + 2), true)? }
+  set_length(mut vm, object, length - removed + added)?
+  result
+}
+
+priv fn is_spreadable(mut vm: Vm, value: Value) -> bool fails { Throw } {
+  if !value.is_object() { return false }
+  let flag = get(mut vm, value, Key.symbol(SYMBOL_SPREADABLE))?
+  if flag != UNDEFINED { return to_boolean(vm, flag) }
+  kind_of(vm, value) == .Array
+}
+
+priv fn array_concat(mut vm: Vm, object: Value, call: Call) -> Value fails { Throw } {
+  let result = array_species(mut vm, object, 0)?
+  let at: u64 = 0
+  for i in 0..call.count + 1 {
+    let value = if i == 0 { object } else { argument(vm, call, i - 1) }
+    if !is_spreadable(mut vm, value)? {
+      if at >= MAX_LENGTH { fail type_error(mut vm, "Concatenating past the maximum array length") }
+      define_value(mut vm, result, index_key(mut vm, at), value)?
+      at += 1
+      continue
+    }
+    let length = length_of(mut vm, value)?
+    if at + length > MAX_LENGTH { fail type_error(mut vm, "Concatenating past the maximum array length") }
+    if is_dense(vm, value) && is_dense(vm, result) && vm.heap.objects[result.id().to_u64()].elements.len() == at && is_packed(vm, value) {
+      let elements = vm.heap.objects[value.id().to_u64()].elements.clone()
+      vm.heap.allocated += elements.len() * 8
+      vm.heap.objects[result.id().to_u64()].elements.append_copy(elements)
+    } else {
+      for n in 0..length {
+        let key = index_key(mut vm, n)
+        if has(mut vm, value, key) {
+          let element = get(mut vm, value, key)?
+          define_value(mut vm, result, index_key(mut vm, at + n), element)?
+        }
+      }
+    }
+    at += length
+  }
+  set_length(mut vm, result, at)?
+  result
+}
+
+priv fn array_join(mut vm: Vm, object: Value, separator: Value) -> Value fails { Throw } {
+  let length = length_of(mut vm, object)?
+  let separator: Vec<u16> = if separator == UNDEFINED { [44] } else {
+    let text = to_text(mut vm, separator)?
+    vm.heap.units(text)
+  }
+  if vm.inspecting.contains(object.id()) { return Value.string(EMPTY_STRING) }
+  vm.inspecting.push(object.id())
+  let units: Vec<u16> = []
+  let failed = try {
+    for i in 0..length {
+      if i > 0 { units.append_copy(separator) }
+      let value = get(mut vm, object, index_key(mut vm, i))?
+      if value.is_nullish() { continue }
+      let text = to_text(mut vm, value)?
+      units.append_copy(vm.heap.units(text))
+      if units.len() > 0x1fff_ffe8 { fail range_error(mut vm, "Invalid string length") }
+    }
+    false
+  } catch {
+    Throw {} => true
+  }
+  let _ = vm.inspecting.try_pop()
+  if failed { fail Throw {} }
+  vm.heap.string_of_units(move units)
+}
+
+priv fn array_reverse(mut vm: Vm, object: Value) -> Value fails { Throw } {
+  if is_packed(vm, object) {
+    vm.heap.objects[object.id().to_u64()].elements.reverse()
+    return object
+  }
+  let length = length_of(mut vm, object)?
+  for low in 0..length / 2 {
+    let lower = index_key(mut vm, low)
+    let upper = index_key(mut vm, length - 1 - low)
+    let has_lower = has(mut vm, object, lower)
+    let first = if has_lower { get(mut vm, object, lower)? } else { UNDEFINED }
+    let has_upper = has(mut vm, object, upper)
+    let last = if has_upper { get(mut vm, object, upper)? } else { UNDEFINED }
+    if has_upper { set(mut vm, object, lower, last, true)? } else if has_lower { delete_strict(mut vm, object, low)? }
+    if has_lower { set(mut vm, object, upper, first, true)? } else if has_upper { delete_strict(mut vm, object, length - 1 - low)? }
+  }
+  object
+}
+
+priv fn array_search(mut vm: Vm, object: Value, call: Call) -> Value fails { Throw } {
+  let length = length_of(mut vm, object)?
+  let missing = if call.magic == 11 { FALSE } else { Value.integer(-1) }
+  if length == 0 { return missing }
+  let needle = argument(vm, call, 0)
+  if call.magic == 10 {
+    let start = if call.count > 1 {
+      let number = to_integer_or_infinity(mut vm, argument(vm, call, 1))?
+      if number < 0.0 {
+        let from_end = length.to_f64() + number
+        if from_end < 0.0 { return missing }
+        from_end.to_u64()
+      } else if number >= length.to_f64() { length - 1 } else { number.to_u64() }
+    } else {
+      length - 1
+    }
+    let i = start + 1
+    while i > 0 {
+      i -= 1
+      let key = index_key(mut vm, i)
+      if has(mut vm, object, key) {
+        let value = get(mut vm, object, key)?
+        if strict_equals(mut vm, value, needle) { return Value.count(i) }
+      }
+    }
+    return missing
+  }
+  for i in relative(mut vm, argument(vm, call, 1), length, 0)?..length {
+    let key = index_key(mut vm, i)
+    if call.magic == 11 {
+      let value = get(mut vm, object, key)?
+      if same_value_zero(mut vm, value, needle) { return TRUE }
+    } else if has(mut vm, object, key) {
+      let value = get(mut vm, object, key)?
+      if strict_equals(mut vm, value, needle) { return Value.count(i) }
+    }
+  }
+  missing
+}
