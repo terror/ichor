@@ -1,6 +1,6 @@
 Package {
-    name: "ichor.syntax"
-    version: "0.1.0"
-    src: "src"
-    caps: []
+  name: "ichor.syntax"
+  version: "0.1.0"
+  src: "src"
+  caps: []
 }
