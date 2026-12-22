@@ -71,3 +71,11 @@ lint:
 [group: 'test']
 test:
   blood test
+
+[group: 'dev']
+wasm $BLOOD_WASM_LD=(justfile_directory() / 'tools/wasm-ld'):
+  blood build ichor-wasm --target wasm32-unknown-unknown --emit cdylib --opt s -o www/public/ichor.wasm
+
+[group: 'dev']
+web: wasm
+  cd www && bun install && bun run dev
