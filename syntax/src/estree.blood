@@ -1,7 +1,10 @@
 namespace ichor.syntax
 
 @derive(Copy)
-pub struct EstreeOptions { pub utf16: bool = false }
+pub struct EstreeOptions {
+  pub utf16: bool = false
+  pub positions: bool = true
+}
 
 @derive(Copy, Eq)
 priv enum StepKind { Child, List, Item, CloseNode, CloseList }
@@ -17,6 +20,7 @@ priv struct EstreeWriter {
   steps: Vec<Step>
   fields: Vec<Step>
   offsets: Vec<u32>
+  positions: bool
 }
 
 pub fn Tree.estree(tree: Tree, options: EstreeOptions) -> Vec<u8> {
@@ -25,6 +29,7 @@ pub fn Tree.estree(tree: Tree, options: EstreeOptions) -> Vec<u8> {
     steps: [Step { kind: .Item, id: tree.root }],
     fields: [],
     offsets: if options.utf16 { utf16_offsets(tree.source) } else { [] },
+    positions: options.positions,
   }
   while w.steps.try_pop() is .Some(step) {
     match step.kind {
@@ -102,6 +107,10 @@ pub fn write_string(mut out: Vec<u8>, text: [u8]) {
 priv fn offset_of(w: EstreeWriter, at: u32) -> u32 { if w.offsets.is_empty() { at } else { w.offsets[at.to_u64()] } }
 
 priv fn open_node(mut w: EstreeWriter, name: str, span: Span) {
+  if !w.positions {
+    w.out.push_bytes("{\"type\":\"$name\"")
+    return
+  }
   let start = offset_of(w, span.start)
   let end = offset_of(w, span.end)
   w.out.push_bytes("{\"type\":\"$name\",\"start\":$start,\"end\":$end")
