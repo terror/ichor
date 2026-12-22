@@ -1,0 +1,259 @@
+namespace ichor
+
+priv fn store_target(mut c: Compiler, id: u32, source: u16, declares: bool) fails { CompileError } {
+  let target = node(c, id)
+  let outer = c.position
+  c.position = target.span.start
+  match target.kind {
+    .Identifier => if declares { initialize_name(mut c, id, source) } else { assign_name(mut c, id, source) }
+    .ArrayPattern => store_array(mut c, target, source, declares)?
+    .ObjectPattern => store_object(mut c, target, source, declares)?
+    .AssignPattern => {
+      let top = mark(c)
+      let value = allocate(mut c)
+      emit_move(mut c, value, source)
+      apply_default(mut c, target, value)?
+      store_target(mut c, target.a, value, declares)?
+      release(mut c, top)
+    }
+    _ => {
+      let top = mark(c)
+      let place = open_place(mut c, id)?
+      store_place(mut c, place, source)
+      release(mut c, top)
+    }
+  }
+  c.position = outer
+}
+
+priv fn apply_default(mut c: Compiler, pattern: ichor.syntax.Node, value: u16) fails { CompileError } {
+  let skip = jump(mut c, .JumpDefined, value)
+  let target = node(c, pattern.a)
+  let name = if target.kind == .Identifier { target.a } else { 0 }
+  named_expression(mut c, pattern.b, value, name)?
+  patch(mut c, skip)
+}
+
+priv fn store_array(mut c: Compiler, pattern: ichor.syntax.Node, source: u16, declares: bool) fails { CompileError } {
+  let top = mark(c)
+  let iterator = allocate_many(mut c, 2)
+  let done = allocate(mut c)
+  emit(mut c, .GetIterator, iterator, source, 0)
+  emit_one(mut c, .False, done)
+  let start = here(c)
+  for i in 0..count(c, pattern.a) {
+    let id = item(c, pattern.a, i)
+    let inner = mark(c)
+    let element = if id == 0 { pattern } else { node(c, id) }
+    let rest = id != 0 && element.kind == .Rest
+    let target = if rest || id != 0 && element.kind == .AssignPattern { element.a } else { id }
+    let simple = target == 0 || declares || is_plain_target(node(c, target).kind)
+    let place = if simple { Place.None } else { open_place(mut c, target)? }
+    let value = allocate(mut c)
+    if rest {
+      collect_rest(mut c, iterator, done, value)
+    } else {
+      let finished = jump(mut c, .JumpTrue, done)
+      emit_one(mut c, .True, done)
+      emit(mut c, .IteratorNext, value, iterator, done)
+      let ready = jump(mut c, .Jump, 0)
+      patch(mut c, finished)
+      emit_one(mut c, .Undefined, value)
+      patch(mut c, ready)
+      if id != 0 && element.kind == .AssignPattern { apply_default(mut c, element, value)? }
+    }
+    if target != 0 {
+      if simple { store_target(mut c, target, value, declares)? } else { store_place(mut c, place, value) }
+    }
+    release(mut c, inner)
+  }
+  let end = here(c)
+  let closed = jump(mut c, .JumpTrue, done)
+  emit_one(mut c, .IteratorClose, iterator)
+  patch(mut c, closed)
+  let finished = jump(mut c, .Jump, 0)
+  let thrown = allocate(mut c)
+  add_handler(mut c, start, end, thrown)
+  let skip = jump(mut c, .JumpTrue, done)
+  emit_one(mut c, .IteratorCloseQuietly, iterator)
+  patch(mut c, skip)
+  emit_one(mut c, .Throw, thrown)
+  patch(mut c, finished)
+  release(mut c, top)
+}
+
+priv fn is_plain_target(kind: ichor.syntax.NodeKind) -> bool {
+  kind == .Identifier || kind == .ArrayPattern || kind == .ObjectPattern
+}
+
+priv fn collect_rest(mut c: Compiler, iterator: u16, done: u16, value: u16) {
+  emit_one(mut c, .NewArray, value)
+  let element = allocate(mut c)
+  let start = here(c)
+  let finished = jump(mut c, .JumpTrue, done)
+  emit_one(mut c, .True, done)
+  emit(mut c, .IteratorNext, element, iterator, done)
+  let last = jump(mut c, .JumpTrue, done)
+  emit(mut c, .ArrayPush, value, element, 0)
+  jump_back(mut c, .Jump, 0, start)
+  patch(mut c, finished)
+  patch(mut c, last)
+}
+
+priv fn add_handler(mut c: Compiler, start: u64, end: u64, register: u16) {
+  let target = here(c).to_u32()
+  let at = state(c)
+  c.states[at].code.handlers.push(Handler { start: start.to_u32(), end: end.to_u32(), target, register })
+}
+
+priv fn store_object(mut c: Compiler, pattern: ichor.syntax.Node, source: u16, declares: bool) fails { CompileError } {
+  emit_one(mut c, .RequireObject, source)
+  let top = mark(c)
+  let length = count(c, pattern.a)
+  let rest = length > 0 && node(c, item(c, pattern.a, length - 1)).kind == .Rest
+  let excluded = allocate(mut c)
+  if rest { emit_one(mut c, .NewArray, excluded) }
+  for i in 0..length {
+    let inner = mark(c)
+    let property = node(c, item(c, pattern.a, i))
+    let value = allocate(mut c)
+    if property.kind == .Rest {
+      emit_one(mut c, .NewObject, value)
+      let _ = emit_full(mut c, .CopyProperties, 1, value, source, excluded)
+      store_target(mut c, property.a, value, declares)?
+      release(mut c, inner)
+      continue
+    }
+    let key = allocate(mut c)
+    property_key(mut c, property, key)?
+    if rest { emit(mut c, .ArrayPush, excluded, key, 0) }
+    let element = node(c, property.b)
+    let target = if element.kind == .AssignPattern { element.a } else { property.b }
+    let simple = declares || is_plain_target(node(c, target).kind)
+    let place = if simple { Place.None } else { open_place(mut c, target)? }
+    emit(mut c, .GetIndex, value, source, key)
+    if element.kind == .AssignPattern { apply_default(mut c, element, value)? }
+    if simple { store_target(mut c, target, value, declares)? } else { store_place(mut c, place, value) }
+    release(mut c, inner)
+  }
+  release(mut c, top)
+}
+
+priv fn property_key(mut c: Compiler, property: ichor.syntax.Node, target: u16) fails { CompileError } {
+  if property.has(ichor.syntax.FLAG_COMPUTED) {
+    expression(mut c, property.a, target)?
+    emit(mut c, .ToKey, target, target, 0)
+    return
+  }
+  let key = node(c, property.a)
+  if key.kind == .Identifier || key.kind == .String {
+    let value = atom_string(mut c, key.a)
+    load_constant(mut c, target, value)
+  } else {
+    expression(mut c, property.a, target)?
+    emit(mut c, .ToKey, target, target, 0)
+  }
+}
+
+@derive(Copy)
+priv enum Place {
+  None
+  Name { id: u32 }
+  Property { object: u16, key: u16 }
+  Index { object: u16, key: u16 }
+  Private { object: u16, key: u16 }
+  Super { base: u16 }
+}
+
+priv fn open_place(mut c: Compiler, id: u32) -> Place fails { CompileError } {
+  let target = node(c, id)
+  match target.kind {
+    .Identifier => .Name(id)
+    .Member | .Index => {
+      if node(c, target.a).kind == .Super {
+        let base = allocate_many(mut c, 4)
+        super_base(mut c, target, base)?
+        return .Super(base)
+      }
+      let object = allocate(mut c)
+      expression(mut c, target.a, object)?
+      if target.kind == .Index {
+        let key = allocate(mut c)
+        expression(mut c, target.b, key)?
+        return .Index { object, key }
+      }
+      let name = node(c, target.b)
+      if name.kind == .PrivateName {
+        let key = allocate(mut c)
+        load_private(mut c, name.a, key)
+        return .Private { object, key }
+      }
+      .Property { object, key: atom_index(mut c, name.a) }
+    }
+    .Call => {
+      let register = allocate(mut c)
+      expression(mut c, id, register)?
+      let message = constant_text(mut c, "Invalid left-hand side in assignment")
+      emit(mut c, .ThrowType, message, 1, 0)
+      .None
+    }
+    _ => unsupported<Place>(target, "This assignment target is not supported")?
+  }
+}
+
+priv fn constant_text(mut c: Compiler, text: str) -> u16 {
+  let value = c.heap.string(text)
+  constant(mut c, Value.string(c.heap.intern(value)))
+}
+
+priv fn super_base(mut c: Compiler, target: ichor.syntax.Node, base: u16) fails { CompileError } {
+  load_variable(mut c, base, current_home(c))
+  load_this(mut c, base + 1)
+  if target.kind == .Index {
+    expression(mut c, target.b, base + 2)?
+  } else {
+    let name = atom_string(mut c, node(c, target.b).a)
+    load_constant(mut c, base + 2, name)
+  }
+}
+
+priv fn load_place(mut c: Compiler, place: Place, target: u16) {
+  match place {
+    .None => {}
+    .Name(id) => load_name(mut c, id, target)
+    .Property { object, key } => emit(mut c, .GetProperty, target, object, key)
+    .Index { object, key } => {
+      emit_one(mut c, .RequireObject, object)
+      emit(mut c, .ToKey, key, key, 0)
+      emit(mut c, .GetIndex, target, object, key)
+    }
+    .Private { object, key } => emit(mut c, .GetPrivate, target, object, key)
+    .Super(base) => emit(mut c, .GetSuper, target, base, 0)
+  }
+}
+
+priv fn store_place(mut c: Compiler, place: Place, source: u16) {
+  match place {
+    .None => {}
+    .Name(id) => assign_name(mut c, id, source)
+    .Property { object, key } => emit(mut c, .SetProperty, object, key, source)
+    .Index { object, key } => emit(mut c, .SetIndex, object, key, source)
+    .Private { object, key } => emit(mut c, .SetPrivate, object, key, source)
+    .Super(base) => {
+      emit_move(mut c, base + 3, source)
+      emit_one(mut c, .SetSuper, base)
+    }
+  }
+}
+
+priv fn load_private(mut c: Compiler, name: u32, target: u16) {
+  let i = c.privates.len()
+  while i > 0 {
+    i -= 1
+    let variable = c.privates[i].names.get(name) ?? 0
+    if variable != 0 {
+      load_variable(mut c, target, variable)
+      return
+    }
+  }
+}

@@ -1,0 +1,209 @@
+namespace ichor
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum Opcode {
+  Constant
+  Move
+  Undefined
+  Null
+  False
+  True
+  Hole
+  NewCell
+  WrapCell
+  CopyCell
+  LoadCell
+  StoreCell
+  LoadCapture
+  StoreCapture
+  CheckHole
+  CheckThis
+  GetGlobal
+  TypeofGlobal
+  SetGlobal
+  DeclareVar
+  DeclareLexical
+  DeclareFunction
+  Add
+  Subtract
+  Multiply
+  Divide
+  Remainder
+  Exponent
+  ShiftLeft
+  ShiftRight
+  ShiftRightUnsigned
+  BitAnd
+  BitOr
+  BitXor
+  Equal
+  NotEqual
+  StrictEqual
+  StrictNotEqual
+  Less
+  LessEqual
+  Greater
+  GreaterEqual
+  In
+  Instanceof
+  Not
+  BitNot
+  ToNumber
+  ToNumeric
+  Negate
+  Typeof
+  Increment
+  Decrement
+  ToKey
+  ToText
+  Jump
+  JumpTrue
+  JumpFalse
+  JumpNullish
+  JumpDefined
+  JumpHole
+  GetProperty
+  GetIndex
+  SetProperty
+  SetIndex
+  DeleteIndex
+  GetPrivate
+  SetPrivate
+  DefinePrivate
+  HasPrivate
+  GetSuper
+  SetSuper
+  NewObject
+  NewArray
+  ArrayPush
+  ArrayHole
+  ArraySpread
+  CopyProperties
+  Define
+  DefineProperty
+  DefineAccessor
+  SetPrototype
+  SetName
+  NewPrivateName
+  Closure
+  NewClass
+  SetFields
+  InitializeFields
+  Call
+  CallSpread
+  New
+  NewSpread
+  SuperCall
+  SuperCallSpread
+  Return
+  Throw
+  ThrowType
+  GetIterator
+  GetAsyncIterator
+  IteratorNext
+  IteratorUnwrap
+  IteratorClose
+  IteratorCloseQuietly
+  ForIn
+  ForInNext
+  Template
+  RegExp
+  CreateGenerator
+  Yield
+  Delegate
+  Await
+  Rest
+  Arguments
+  NewTarget
+  Callee
+  RequireObject
+}
+
+@derive(Copy)
+pub struct Instruction {
+  pub op: Opcode
+  pub x: u8 = 0
+  pub a: u16 = 0
+  pub b: u16 = 0
+  pub c: u16 = 0
+}
+
+@derive(Copy)
+pub struct Handler {
+  pub start: u32
+  pub end: u32
+  pub target: u32
+  pub register: u16
+}
+
+@derive(Copy)
+pub struct Capture {
+  pub local: bool
+  pub index: u16
+}
+
+@derive(Copy)
+pub struct Callee {
+  pub pc: u32
+  pub span: ichor.syntax.Span
+}
+
+@repr(u8)
+@derive(Copy, Eq)
+pub enum FunctionKind { Script, Normal, Arrow, Method, Class, DerivedClass }
+
+pub struct TemplateParts {
+  pub cooked: Vec<Value>
+  pub raw: Vec<Value>
+  pub object: Value = UNDEFINED
+}
+
+pub struct Code {
+  pub name: Value
+  pub kind: FunctionKind
+  pub strict: bool = false
+  pub generator: bool = false
+  pub asynchronous: bool = false
+  pub variadic: bool = false
+  pub source: u32 = 0
+  pub span: ichor.syntax.Span = ichor.syntax.Span { start: 0, end: 0 }
+  pub entry: u32 = 0
+  pub constants: u32 = 0
+  pub keys: u32 = 0
+  pub handlers: Vec<Handler> = []
+  pub captures: Vec<Capture> = []
+  pub functions: Vec<u32> = []
+  pub templates: Vec<TemplateParts> = []
+  pub callees: Vec<Callee> = []
+  pub registers: u32 = 1
+  pub parameters: u32 = 0
+  pub length: u32 = 0
+}
+
+pub struct Source {
+  pub text: Vec<u8>
+  pub hidden: bool
+}
+
+pub struct Program {
+  pub instructions: Vec<Instruction>
+  pub positions: Vec<u32>
+  pub constants: Vec<Value>
+  pub keys: Vec<Key>
+  pub codes: Vec<Code>
+  pub sources: Vec<Source>
+}
+
+pub fn Program.new() -> Program {
+  Program { instructions: [], positions: [], constants: [], keys: [], codes: [], sources: [] }
+}
+
+pub fn Instruction.target(instruction: Instruction) -> u64 { instruction.b.to_u64() | instruction.c.to_u64() << 16 }
+
+priv fn relocates(op: Opcode) -> bool {
+  match op {
+    .Jump | .JumpTrue | .JumpFalse | .JumpNullish | .JumpDefined | .JumpHole => true
+    _ => false
+  }
+}

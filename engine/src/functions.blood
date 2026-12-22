@@ -1,0 +1,422 @@
+namespace ichor
+
+priv fn owner(c: Compiler) -> u64 {
+  let at = state(c)
+  while at > 0 && c.states[at].code.kind == .Arrow { at -= 1 }
+  at
+}
+
+priv fn this_variable(c: Compiler) -> u32 { c.states[owner(c)].this_variable }
+
+priv fn current_home(c: Compiler) -> u32 {
+  if c.homes.is_empty() { 0 } else { c.homes[c.homes.len() - 1] }
+}
+
+priv fn load_this(mut c: Compiler, target: u16) {
+  let variable = this_variable(c)
+  load_variable(mut c, target, variable)
+  if c.states[owner(c)].code.kind == .DerivedClass { emit_one(mut c, .CheckThis, target) }
+}
+
+priv fn load_self(mut c: Compiler, target: u16) {
+  if owner(c) == state(c) { emit_one(mut c, .Callee, target) } else {
+    let variable = c.states[owner(c)].self_variable
+    load_variable(mut c, target, variable)
+  }
+}
+
+priv fn load_new_target(mut c: Compiler, target: u16) {
+  if owner(c) == state(c) { emit_one(mut c, .NewTarget, target) } else {
+    let variable = c.states[owner(c)].target_variable
+    load_variable(mut c, target, variable)
+  }
+}
+
+priv fn bind_this(mut c: Compiler, captured: bool) {
+  let at = state(c)
+  let variable = new_variable(mut c)
+  c.states[at].this_variable = variable
+  if !captured {
+    bind_local(mut c, variable, 0, false)
+    return
+  }
+  let register = allocate(mut c)
+  let _ = emit_full(mut c, .NewCell, 1, register, 0, 0)
+  emit(mut c, .StoreCell, register, 0, 0)
+  bind_local(mut c, variable, register, true)
+  let value = allocate(mut c)
+  let own = new_captured(mut c)
+  emit_one(mut c, .Callee, value)
+  store_variable(mut c, own, value)
+  c.states[at].self_variable = own
+  let target = new_captured(mut c)
+  emit_one(mut c, .NewTarget, value)
+  store_variable(mut c, target, value)
+  c.states[at].target_variable = target
+}
+
+priv fn add_function(mut c: Compiler, id: u32) -> u16 {
+  let at = state(c)
+  let index = c.states[at].code.functions.len().to_u16()
+  c.states[at].code.functions.push(id)
+  index
+}
+
+priv fn closure(mut c: Compiler, id: u32, name: Value, kind: FunctionKind, target: u16) fails { CompileError } {
+  let index = function(mut c, id, name, kind)?
+  emit(mut c, .Closure, target, index, 0)
+}
+
+priv fn function(mut c: Compiler, id: u32, name: Value, kind: FunctionKind) -> u16 fails { CompileError } {
+  let e = node(c, id)
+  let scope = scope_of(c, id)
+  let flags = c.scopes.scopes[scope.to_u64()]
+  let outer = c.position
+  c.position = e.span.start
+  enter_function(mut c, Code {
+    name,
+    kind,
+    strict: flags.has(ichor.syntax.SCOPE_STRICT),
+    generator: e.has(ichor.syntax.FLAG_GENERATOR),
+    asynchronous: e.has(ichor.syntax.FLAG_ASYNC),
+    span: e.span,
+  })
+  parameters_and_body(mut c, e, scope, flags)?
+  let code = leave_function(mut c)?
+  c.position = outer
+  add_function(mut c, code)
+}
+
+priv fn parameters_and_body(mut c: Compiler, e: ichor.syntax.Node, scope: u32, flags: ichor.syntax.LexicalScope) fails { CompileError } {
+  let at = state(c)
+  let total = count(c, e.b)
+  let rest = total > 0 && node(c, item(c, e.b, total - 1)).kind == .Rest
+  let positional = if rest { total - 1 } else { total }
+  c.states[at].code.parameters = positional.to_u32()
+  let first = allocate_many(mut c, positional.to_u32())
+  let length: u64 = 0
+  while length < positional && node(c, item(c, e.b, length)).kind != .AssignPattern { length += 1 }
+  c.states[at].code.length = length.to_u32()
+  let kind = c.states[at].code.kind
+  if kind != .Arrow { bind_this(mut c, flags.has(ichor.syntax.SCOPE_THIS_CAPTURED) || flags.has(ichor.syntax.SCOPE_EVAL)) }
+  if e.kind == .FunctionExpression && e.a != 0 { bind_own_name(mut c, scope - 1) }
+  let body = node(c, e.c)
+  let inner = if body.kind == .Block { scope_of(c, e.c) } else { 0 }
+  let simple = inner == 0
+  open_parameters(mut c, e, scope, first, positional, simple)
+  for i in 0..total {
+    let id = item(c, e.b, i)
+    let parameter = node(c, id)
+    if parameter.kind == .Rest {
+      let top = mark(c)
+      let value = allocate(mut c)
+      c.states[at].code.variadic = true
+      emit(mut c, .Rest, value, positional.to_u16(), 0)
+      store_target(mut c, parameter.a, value, true)?
+      release(mut c, top)
+      continue
+    }
+    if parameter.kind == .Identifier && simple && !c.scopes.variables[variable_of(c, id).to_u64()].captured { continue }
+    store_target(mut c, id, first + i.to_u16(), true)?
+  }
+  if c.states[at].code.generator { emit_one(mut c, .CreateGenerator, 0) }
+  if kind == .Class {
+    let register = allocate(mut c)
+    emit_one(mut c, .Callee, register)
+    emit(mut c, .InitializeFields, register, 0, 0)
+  }
+  if body.kind != .Block {
+    let register = operand(mut c, e.c)?
+    emit_one(mut c, .Return, register)
+    return
+  }
+  if inner != 0 { open_body(mut c, scope, inner) }
+  statements(mut c, body.a)?
+  let register = allocate(mut c)
+  emit_one(mut c, .Undefined, register)
+  emit_return(mut c, register)
+}
+
+priv fn bind_own_name(mut c: Compiler, scope: u32) {
+  let id = c.scopes.scopes[scope.to_u64()].first
+  let variable = c.scopes.variables[id.to_u64()]
+  let register = allocate(mut c)
+  if !variable.captured {
+    emit_one(mut c, .Callee, register)
+    bind_local(mut c, id, register, false)
+    return
+  }
+  emit_one(mut c, .NewCell, register)
+  bind_local(mut c, id, register, true)
+  let top = mark(c)
+  let value = allocate(mut c)
+  emit_one(mut c, .Callee, value)
+  emit(mut c, .StoreCell, register, value, 0)
+  release(mut c, top)
+}
+
+priv fn open_parameters(mut c: Compiler, e: ichor.syntax.Node, scope: u32, first: u16, positional: u64, simple: bool) {
+  if simple {
+    for i in 0..positional {
+      let id = item(c, e.b, i)
+      let variable = variable_of(c, id)
+      if node(c, id).kind == .Identifier && !c.scopes.variables[variable.to_u64()].captured {
+        bind_local(mut c, variable, first + i.to_u16(), false)
+      }
+    }
+  }
+  let at = state(c)
+  let id = c.scopes.scopes[scope.to_u64()].first
+  while id != 0 {
+    let variable = c.scopes.variables[id.to_u64()]
+    if !c.states[at].locals.contains(id) {
+      declare_variable(mut c, id, variable, false)
+      if variable.kind == .Arguments {
+        c.states[at].code.variadic = true
+        let top = mark(c)
+        let value = allocate(mut c)
+        emit_one(mut c, .Arguments, value)
+        store_variable(mut c, id, value)
+        release(mut c, top)
+      }
+    }
+    id = variable.next
+  }
+}
+
+priv fn open_body(mut c: Compiler, parameters: u32, body: u32) {
+  open_scope(mut c, body)
+  let id = c.scopes.scopes[body.to_u64()].first
+  while id != 0 {
+    let variable = c.scopes.variables[id.to_u64()]
+    if variable.kind == .Var {
+      let parameter = c.scopes.scopes[parameters.to_u64()].first
+      while parameter != 0 {
+        if c.scopes.variables[parameter.to_u64()].name == variable.name {
+          let top = mark(c)
+          let value = allocate(mut c)
+          load_variable(mut c, value, parameter)
+          store_variable(mut c, id, value)
+          release(mut c, top)
+        }
+        parameter = c.scopes.variables[parameter.to_u64()].next
+      }
+    }
+    id = variable.next
+  }
+}
+
+priv struct Element {
+  id: u32
+  key: u32
+  method: u32
+}
+
+priv fn default_constructor(mut c: Compiler, name: Value, derived: bool, span: ichor.syntax.Span) -> u16 fails { CompileError } {
+  enter_function(mut c, Code { name, kind: if derived { .DerivedClass } else { .Class }, strict: true, variadic: derived, span })
+  bind_this(mut c, false)
+  if derived {
+    let base = allocate_many(mut c, 3)
+    emit_one(mut c, .Callee, base)
+    emit_one(mut c, .NewTarget, base + 1)
+    emit(mut c, .Rest, base + 2, 0, 0)
+    finish_super(mut c, base, 1, true)
+  } else {
+    let register = allocate(mut c)
+    emit_one(mut c, .Callee, register)
+    emit(mut c, .InitializeFields, register, 0, 0)
+  }
+  let register = allocate(mut c)
+  emit_one(mut c, .Undefined, register)
+  emit_return(mut c, register)
+  let code = leave_function(mut c)?
+  add_function(mut c, code)
+}
+
+priv fn class(mut c: Compiler, id: u32, name: Value, target: u16) fails { CompileError } {
+  let e = node(c, id)
+  let top = mark(c)
+  let base = allocate_many(mut c, 2)
+  let scope = scope_of(c, id)
+  open_scope(mut c, scope)
+  let elements = node(c, e.c).a
+  declare_private_names(mut c, elements)
+  if e.b == 0 { emit_one(mut c, .Hole, base) } else { expression(mut c, e.b, base)? }
+  let super_used = any_within(c.supers, e.span)
+  let prototype_home = if super_used { new_captured(mut c) } else { 0 }
+  let static_home = if super_used { new_captured(mut c) } else { 0 }
+  c.homes.push(prototype_home)
+  let constructor: u32 = 0
+  for i in 0..count(c, elements) {
+    let element = node(c, item(c, elements, i))
+    if element.kind == .Method && element.op == .Constructor { constructor = element.b }
+  }
+  let index = if constructor == 0 {
+    default_constructor(mut c, name, e.b != 0, e.span)?
+  } else {
+    function(mut c, constructor, name, if e.b == 0 { .Class } else { .DerivedClass })?
+  }
+  c.position = e.span.start
+  let code = c.states[state(c)].code.functions[index.to_u64()].to_u64()
+  c.program.codes[code].span = e.span
+  emit(mut c, .NewClass, base, index, 0)
+  if super_used {
+    store_variable(mut c, prototype_home, base + 1)
+    store_variable(mut c, static_home, base)
+  }
+  let instance: Vec<Element> = []
+  let statics: Vec<Element> = []
+  for i in 0..count(c, elements) {
+    let id = item(c, elements, i)
+    let element = node(c, id)
+    c.position = element.span.start
+    let is_static = element.has(ichor.syntax.FLAG_STATIC) || element.kind == .StaticBlock
+    if is_static { c.homes.push(static_home) }
+    if element.kind == .Method && element.op != .Constructor {
+      class_method(mut c, id, element, if is_static { base } else { base + 1 }, is_static, mut instance)?
+    } else if element.kind == .Field || element.kind == .StaticBlock {
+      let key = if element.kind == .Field && element.has(ichor.syntax.FLAG_COMPUTED) {
+        let variable = new_captured(mut c)
+        let inner = mark(c)
+        let register = allocate(mut c)
+        property_key(mut c, element, register)?
+        store_variable(mut c, variable, register)
+        release(mut c, inner)
+        variable
+      } else {
+        0
+      }
+      if is_static { statics.push(Element { id, key, method: 0 }) } else { instance.push(Element { id, key, method: 0 }) }
+    }
+    if is_static { let _ = c.homes.try_pop() }
+  }
+  if e.a != 0 {
+    let variable = c.scopes.scopes[scope.to_u64()].first
+    store_variable(mut c, variable, base)
+  }
+  let value = allocate(mut c)
+  if !instance.is_empty() {
+    let index = initializer(mut c, instance, e.span)?
+    emit(mut c, .Closure, value, index, 0)
+    emit(mut c, .SetFields, base, value, 0)
+  }
+  if !statics.is_empty() {
+    c.homes.push(static_home)
+    let index = initializer(mut c, statics, e.span)?
+    let _ = c.homes.try_pop()
+    let call = allocate_many(mut c, 2)
+    emit(mut c, .Closure, call, index, 0)
+    emit_move(mut c, call + 1, base)
+    emit(mut c, .Call, value, call, 0)
+  }
+  let _ = c.homes.try_pop()
+  let _ = c.privates.try_pop()
+  emit_move(mut c, target, base)
+  release(mut c, top)
+}
+
+priv fn declare_private_names(mut c: Compiler, elements: u32) {
+  let names: Map<u32, u32> = Map.new()
+  for i in 0..count(c, elements) {
+    let element = node(c, item(c, elements, i))
+    if element.kind != .Method && element.kind != .Field { continue }
+    let key = node(c, element.a)
+    if key.kind != .PrivateName || names.contains(key.a) { continue }
+    let variable = new_captured(mut c)
+    let top = mark(c)
+    let register = allocate(mut c)
+    let text = std.text.from_utf8_lossy(c.tree.text(key.a))
+    let description = constant_text(mut c, if text.starts_with("#") { text } else { "#$text" })
+    emit(mut c, .NewPrivateName, register, description, 0)
+    store_variable(mut c, variable, register)
+    release(mut c, top)
+    names.insert(key.a, variable)
+  }
+  c.privates.push(PrivateNames { names })
+}
+
+priv fn class_method(mut c: Compiler, id: u32, element: ichor.syntax.Node, home: u16, is_static: bool, mut instance: Vec<Element>) fails { CompileError } {
+  let top = mark(c)
+  let key = allocate(mut c)
+  let value = allocate(mut c)
+  let name = node(c, element.a)
+  if name.kind != .PrivateName {
+    property_key(mut c, element, key)?
+    method_closure(mut c, element, key, value)?
+    define_method(mut c, element.op, home, key, value, false)
+    release(mut c, top)
+    return
+  }
+  load_private(mut c, name.a, key)
+  method_closure(mut c, element, key, value)?
+  if is_static {
+    define_private_method(mut c, element.op, home, key, value)
+    release(mut c, top)
+    return
+  }
+  release(mut c, top)
+  let kept = allocate(mut c)
+  emit_move(mut c, kept, value)
+  let variable = new_captured(mut c)
+  store_variable(mut c, variable, kept)
+  instance.push(Element { id, key: 0, method: variable })
+}
+
+priv fn define_private_method(mut c: Compiler, op: ichor.syntax.Op, target: u16, key: u16, value: u16) {
+  let x: u8 = if op == .Get { 2 } else if op == .Set { 3 } else { 1 }
+  let _ = emit_full(mut c, .DefinePrivate, x, target, key, value)
+}
+
+priv fn initializer(mut c: Compiler, elements: Vec<Element>, span: ichor.syntax.Span) -> u16 fails { CompileError } {
+  let name = c.heap.string("<instance_members_initializer>")
+  let name = Value.string(c.heap.intern(name))
+  let captured = false
+  for element in elements {
+    let flags = c.scopes.scopes[scope_of(c, element.id).to_u64()]
+    if flags.has(ichor.syntax.SCOPE_THIS_CAPTURED) || flags.has(ichor.syntax.SCOPE_EVAL) { captured = true }
+  }
+  enter_function(mut c, Code { name, kind: .Method, strict: true, span })
+  bind_this(mut c, captured)
+  let key = allocate(mut c)
+  let value = allocate(mut c)
+  let receiver = allocate(mut c)
+  load_this(mut c, receiver)
+  for i in 0..elements.len() {
+    if elements[i].method == 0 { continue }
+    let element = node(c, elements[i].id)
+    load_private(mut c, node(c, element.a).a, key)
+    load_variable(mut c, value, elements[i].method)
+    define_private_method(mut c, element.op, receiver, key, value)
+  }
+  for i in 0..elements.len() {
+    if elements[i].method != 0 { continue }
+    let element = node(c, elements[i].id)
+    c.position = element.span.start
+    let top = mark(c)
+    if element.kind == .StaticBlock {
+      open_scope(mut c, scope_of(c, elements[i].id))
+      statements(mut c, element.a)?
+      release(mut c, top)
+      continue
+    }
+    let private = node(c, element.a).kind == .PrivateName
+    if private {
+      load_private(mut c, node(c, element.a).a, key)
+    } else if elements[i].key != 0 {
+      load_variable(mut c, key, elements[i].key)
+    } else {
+      property_key(mut c, element, key)?
+    }
+    if element.b == 0 { emit_one(mut c, .Undefined, value) } else { named_by_register(mut c, element.b, value, key)? }
+    if private {
+      emit(mut c, .DefinePrivate, receiver, key, value)
+    } else {
+      let _ = emit_full(mut c, .Define, DEFAULT_FLAGS, receiver, key, value)
+    }
+    release(mut c, top)
+  }
+  emit_one(mut c, .Undefined, value)
+  emit_one(mut c, .Return, value)
+  let code = leave_function(mut c)?
+  add_function(mut c, code)
+}

@@ -21,6 +21,13 @@ pub enum ObjectKind {
   Iterator
   Accessor
   Arguments
+  Enumerator
+  RegExp
+  WeakMap
+  WeakSet
+  WeakRef
+  AsyncGenerator
+  Free
 }
 
 pub struct Object {
@@ -34,6 +41,7 @@ pub struct Object {
   pub slots: Vec<Value> = []
   pub elements: Vec<Value> = []
   pub data: u64 = 0
+  pub inner: Value = UNDEFINED
 }
 
 pub struct Symbol {
@@ -51,6 +59,12 @@ pub struct Heap {
   priv names: Map<u64, u32>
   priv free_strings: Vec<u32>
   pub allocated: u64
+  pub threshold: u64 = 32_000_000
+  pub live: u64 = 0
+  priv free_objects: Vec<u32> = []
+  priv free_cells: Vec<u32> = []
+  priv free_shapes: Vec<u32> = []
+  priv marked_cells: Vec<bool> = []
 }
 
 @derive(Copy)
@@ -80,15 +94,23 @@ pub fn Heap.new() -> Heap {
 }
 
 pub fn Heap.add_object(mut heap: Heap, move object: Object) -> u32 {
+  heap.allocated += 112 + object.elements.len() * 8
+  if heap.free_objects.try_pop() is .Some(id) {
+    heap.objects[id.to_u64()] = object
+    return id
+  }
   let id = heap.objects.len().to_u32()
-  heap.allocated += 96 + object.elements.len() * 8
   heap.objects.push(object)
   id
 }
 
 pub fn Heap.add_cell(mut heap: Heap, value: Value) -> Value {
+  heap.allocated += 16
+  if heap.free_cells.try_pop() is .Some(id) {
+    heap.cells[id.to_u64()] = value
+    return Value.cell(id)
+  }
   let id = heap.cells.len().to_u32()
-  heap.allocated += 8
   heap.cells.push(value)
   Value.cell(id)
 }

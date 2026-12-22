@@ -1,0 +1,528 @@
+namespace ichor
+
+pub struct CompileError {
+  pub span: ichor.syntax.Span
+  pub message: str
+}
+
+@derive(Copy, Eq)
+priv enum Location {
+  Register { register: u16 }
+  Cell { register: u16 }
+  Captured { index: u16 }
+  Global
+}
+
+@derive(Copy)
+priv struct Local {
+  register: u16
+  cell: bool
+}
+
+@derive(Copy, Eq)
+priv enum ExitKind { Break, Continue, Return }
+
+@derive(Copy, Eq)
+priv struct Exit {
+  kind: ExitKind
+  control: u64
+}
+
+@derive(Copy, Eq)
+priv enum ControlKind { Target, Catch, Finally, Iterator }
+
+priv struct Control {
+  kind: ControlKind
+  labels: Vec<u32>
+  loops: bool = false
+  breakable: bool = false
+  breaks: Vec<u64> = []
+  continues: Vec<u64> = []
+  register: u16 = 0
+  asynchronous: bool = false
+  gaps: Vec<u64> = []
+  exits: Vec<Exit> = []
+}
+
+priv struct FunctionState {
+  code: Code
+  instructions: Vec<Instruction>
+  positions: Vec<u32>
+  constants: Vec<Value>
+  keys: Vec<Key>
+  top: u32
+  locals: Map<u32, Local>
+  captured: Vec<u32>
+  controls: Vec<Control>
+  chains: Vec<Vec<u64>>
+  self_variable: u32
+  this_variable: u32
+  target_variable: u32
+  completion: u16
+}
+
+priv struct PrivateNames { names: Map<u32, u32> }
+
+priv struct Compiler {
+  tree: ichor.syntax.Tree
+  scopes: ichor.syntax.Scopes
+  heap: Heap
+  program: Program
+  states: Vec<FunctionState>
+  privates: Vec<PrivateNames>
+  homes: Vec<u32>
+  supers: Vec<u32>
+  assignments: Vec<u32>
+  ends: Map<u32, u32>
+  synthetic: u32
+  position: u32
+}
+
+pub fn compile(move heap: Heap, move program: Program, move tree: ichor.syntax.Tree, hidden: bool) -> (Heap, Program, Option<CompileError>) {
+  let scopes = ichor.syntax.analyze(tree)
+  let synthetic = scopes.variables.len().to_u32()
+  let supers: Vec<u32> = []
+  let assignments: Vec<u32> = []
+  for node in tree.nodes {
+    if node.kind == .Super { supers.push(node.span.start) }
+    if node.kind == .Assign || node.kind == .Update { assignments.push(node.span.start) }
+  }
+  supers.sort()
+  assignments.sort()
+  let ends = declaration_ends(tree)
+  program.sources.push(Source { text: tree.source.clone(), hidden })
+  let c = Compiler {
+    tree,
+    scopes,
+    heap,
+    program,
+    states: [],
+    privates: [],
+    homes: [],
+    supers,
+    assignments,
+    ends,
+    synthetic,
+    position: 0,
+  }
+  let failure: Option<CompileError> = try {
+    compile_program(mut c)?
+    .None
+  } catch {
+    CompileError { span, message } => .Some(CompileError { span, message })
+  }
+  let Compiler { heap, program, .. } = move c
+  (heap, program, failure)
+}
+
+priv fn declaration_ends(tree: ichor.syntax.Tree) -> Map<u32, u32> {
+  let ends: Map<u32, u32> = Map.new()
+  for node in tree.nodes {
+    match node.kind {
+      .Declarator => mark_ends(tree, mut ends, node.a, node.span.end)
+      .ClassDeclaration | .ClassExpression => {
+        if node.a != 0 { ends.insert(node.a, node.span.end) }
+      }
+      .ForIn | .ForOf => {
+        let head = tree.node(node.a)
+        if head.kind == .VariableDeclaration {
+          for declarator in tree.list(head.a) { mark_ends(tree, mut ends, tree.node(declarator).a, tree.node(node.b).span.end) }
+        }
+      }
+      _ => {}
+    }
+  }
+  ends
+}
+
+priv fn mark_ends(tree: ichor.syntax.Tree, mut ends: Map<u32, u32>, pattern: u32, end: u32) {
+  let pending: Vec<u32> = [pattern]
+  while pending.try_pop() is .Some(id) {
+    let node = tree.node(id)
+    match node.kind {
+      .Identifier => { ends.insert(id, std.num.max(end, ends.get(id) ?? 0)) }
+      .ArrayPattern | .ObjectPattern => {
+        for item in tree.list(node.a) { pending.push(item) }
+      }
+      .Property => pending.push(node.b)
+      .AssignPattern | .Rest => pending.push(node.a)
+      _ => {}
+    }
+  }
+}
+
+priv fn any_within(starts: Vec<u32>, span: ichor.syntax.Span) -> bool {
+  let low: u64 = 0
+  let high = starts.len()
+  while low < high {
+    let middle = (low + high) / 2
+    if starts[middle] < span.start { low = middle + 1 } else { high = middle }
+  }
+  low < starts.len() && starts[low] < span.end
+}
+
+priv fn unsupported<T>(node: ichor.syntax.Node, message: str) -> T fails { CompileError } {
+  fail CompileError { span: node.span, message: message.clone() }
+}
+
+priv fn node(c: Compiler, id: u32) -> ichor.syntax.Node { c.tree.node(id) }
+
+priv fn count(c: Compiler, list: u32) -> u64 { c.tree.list(list).len() }
+
+priv fn item(c: Compiler, list: u32, index: u64) -> u32 { c.tree.list(list)[index] }
+
+priv fn state(c: Compiler) -> u64 { c.states.len() - 1 }
+
+priv fn enter_function(mut c: Compiler, move code: Code) {
+  c.states.push(FunctionState {
+    code,
+    instructions: [],
+    positions: [],
+    constants: [],
+    keys: [],
+    top: 1,
+    locals: Map.new(),
+    captured: [],
+    controls: [],
+    chains: [],
+    self_variable: 0,
+    this_variable: 0,
+    target_variable: 0,
+    completion: 0,
+  })
+}
+
+priv fn leave_function(mut c: Compiler) -> u32 fails { CompileError } {
+  let id = c.program.codes.len().to_u32()
+  if c.states.try_pop() is .Some(state) {
+    let FunctionState { code, instructions, positions, constants, keys, .. } = move state
+    if code.registers > 60000 || constants.len() > 60000 || keys.len() > 60000 {
+      fail CompileError { span: code.span, message: "Function is too large" }
+    }
+    let entry = c.program.instructions.len()
+    let first = c.program.constants.len()
+    code.entry = entry.to_u32()
+    code.constants = first.to_u32()
+    code.keys = c.program.keys.len().to_u32()
+    code.source = (c.program.sources.len() - 1).to_u32()
+    for i in 0..code.handlers.len() {
+      code.handlers[i].start += code.entry
+      code.handlers[i].end += code.entry
+      code.handlers[i].target += code.entry
+    }
+    for i in 0..code.callees.len() { code.callees[i].pc += code.entry }
+    for source in instructions {
+      let instruction = source
+      if relocates(instruction.op) || instruction.op == .Constant {
+        let target = instruction.target() + (if instruction.op == .Constant { first } else { entry })
+        instruction.b = target.to_u16()
+        instruction.c = (target >> 16).to_u16()
+      }
+      c.program.instructions.push(instruction)
+    }
+    for position in positions { c.program.positions.push(position) }
+    for value in constants { c.program.constants.push(value) }
+    for key in keys { c.program.keys.push(key) }
+    c.program.codes.push(code)
+  }
+  id
+}
+
+priv fn here(c: Compiler) -> u64 { c.states[state(c)].instructions.len() }
+
+priv fn emit_full(mut c: Compiler, op: Opcode, x: u8, a: u16, b: u16, d: u16) -> u64 {
+  let at = state(c)
+  let index = c.states[at].instructions.len()
+  c.states[at].instructions.push(Instruction { op, x, a, b, c: d })
+  c.states[at].positions.push(c.position)
+  index
+}
+
+priv fn emit(mut c: Compiler, op: Opcode, a: u16, b: u16, d: u16) { let _ = emit_full(mut c, op, 0, a, b, d) }
+
+priv fn emit_one(mut c: Compiler, op: Opcode, a: u16) { emit(mut c, op, a, 0, 0) }
+
+priv fn emit_move(mut c: Compiler, target: u16, source: u16) {
+  if target != source { emit(mut c, .Move, target, source, 0) }
+}
+
+priv fn jump(mut c: Compiler, op: Opcode, a: u16) -> u64 { emit_full(mut c, op, 0, a, 0, 0) }
+
+priv fn set_target(mut c: Compiler, index: u64, target: u64) {
+  let at = state(c)
+  c.states[at].instructions[index].b = target.to_u16()
+  c.states[at].instructions[index].c = (target >> 16).to_u16()
+}
+
+priv fn patch(mut c: Compiler, index: u64) {
+  let target = here(c)
+  set_target(mut c, index, target)
+}
+
+priv fn patch_all(mut c: Compiler, jumps: Vec<u64>, target: u64) {
+  for index in jumps { set_target(mut c, index, target) }
+}
+
+priv fn jump_back(mut c: Compiler, op: Opcode, a: u16, target: u64) {
+  let index = jump(mut c, op, a)
+  set_target(mut c, index, target)
+}
+
+priv fn allocate_many(mut c: Compiler, amount: u32) -> u16 {
+  let at = state(c)
+  let register = c.states[at].top
+  c.states[at].top += amount
+  c.states[at].code.registers = std.num.max(c.states[at].code.registers, c.states[at].top)
+  register.to_u16()
+}
+
+priv fn allocate(mut c: Compiler) -> u16 { allocate_many(mut c, 1) }
+
+priv fn mark(c: Compiler) -> u32 { c.states[state(c)].top }
+
+priv fn release(mut c: Compiler, top: u32) {
+  let at = state(c)
+  c.states[at].top = top
+}
+
+priv fn constant(mut c: Compiler, value: Value) -> u16 {
+  let at = state(c)
+  let length = c.states[at].constants.len()
+  for i in std.num.max(length, 64) - 64..length {
+    if c.states[at].constants[i] == value { return i.to_u16() }
+  }
+  c.states[at].constants.push(value)
+  (c.states[at].constants.len() - 1).to_u16()
+}
+
+priv fn key_index(mut c: Compiler, key: Key) -> u16 {
+  let at = state(c)
+  let length = c.states[at].keys.len()
+  for i in std.num.max(length, 64) - 64..length {
+    if c.states[at].keys[i] == key { return i.to_u16() }
+  }
+  c.states[at].keys.push(key)
+  (c.states[at].keys.len() - 1).to_u16()
+}
+
+priv fn atom_string(mut c: Compiler, atom: u32) -> Value {
+  let text = c.tree.text(atom).to_vec()
+  let string = c.heap.string(text)
+  Value.string(c.heap.intern(string))
+}
+
+priv fn atom_key(mut c: Compiler, atom: u32) -> Key {
+  let text = c.tree.text(atom).to_vec()
+  c.heap.name(text)
+}
+
+priv fn atom_index(mut c: Compiler, atom: u32) -> u16 {
+  let key = atom_key(mut c, atom)
+  key_index(mut c, key)
+}
+
+priv fn load_constant(mut c: Compiler, target: u16, value: Value) {
+  let index = constant(mut c, value)
+  emit(mut c, .Constant, target, index, 0)
+}
+
+priv fn load_text(mut c: Compiler, target: u16, text: str) {
+  let value = c.heap.string(text)
+  let value = Value.string(c.heap.intern(value))
+  load_constant(mut c, target, value)
+}
+
+priv fn throw_type(mut c: Compiler, message: str) {
+  let value = c.heap.string(message)
+  let index = constant(mut c, Value.string(c.heap.intern(value)))
+  emit_one(mut c, .ThrowType, index)
+}
+
+priv fn new_variable(mut c: Compiler) -> u32 {
+  c.synthetic += 1
+  c.synthetic
+}
+
+priv fn bind_local(mut c: Compiler, variable: u32, register: u16, cell: bool) {
+  let at = state(c)
+  c.states[at].locals.insert(variable, Local { register, cell })
+}
+
+priv fn capture(mut c: Compiler, at: u64, variable: u32) -> Option<u16> {
+  for i in 0..c.states[at].captured.len() {
+    if c.states[at].captured[i] == variable { return .Some(i.to_u16()) }
+  }
+  if at == 0 { return .None }
+  let captured: Capture = if c.states[at - 1].locals.contains(variable) {
+    let local = c.states[at - 1].locals.get(variable) ?? Local { register: 0, cell: false }
+    Capture { local: true, index: local.register }
+  } else if capture(mut c, at - 1, variable) is .Some(index) {
+    Capture { local: false, index }
+  } else {
+    return .None
+  }
+  c.states[at].captured.push(variable)
+  c.states[at].code.captures.push(captured)
+  .Some((c.states[at].captured.len() - 1).to_u16())
+}
+
+priv fn locate(mut c: Compiler, variable: u32) -> Location {
+  if variable == 0 { return .Global }
+  let at = state(c)
+  if c.states[at].locals.contains(variable) {
+    let local = c.states[at].locals.get(variable) ?? Local { register: 0, cell: false }
+    return if local.cell { .Cell(local.register) } else { .Register(local.register) }
+  }
+  if capture(mut c, at, variable) is .Some(index) { .Captured(index) } else { .Global }
+}
+
+priv fn load_variable(mut c: Compiler, target: u16, variable: u32) {
+  match locate(mut c, variable) {
+    .Register(register) => emit_move(mut c, target, register)
+    .Cell(register) => emit(mut c, .LoadCell, target, register, 0)
+    .Captured(index) => emit(mut c, .LoadCapture, target, index, 0)
+    .Global => {}
+  }
+}
+
+priv fn store_variable(mut c: Compiler, variable: u32, source: u16) {
+  match locate(mut c, variable) {
+    .Register(register) => emit_move(mut c, register, source)
+    .Cell(register) => emit(mut c, .StoreCell, register, source, 0)
+    .Captured(index) => emit(mut c, .StoreCapture, index, source, 0)
+    .Global => {}
+  }
+}
+
+priv fn new_captured(mut c: Compiler) -> u32 {
+  let variable = new_variable(mut c)
+  let register = allocate(mut c)
+  emit_one(mut c, .NewCell, register)
+  bind_local(mut c, variable, register, true)
+  variable
+}
+
+priv fn is_lexical(kind: ichor.syntax.VariableKind) -> bool {
+  match kind {
+    .Let | .Const | .Using | .Class | .ClassName => true
+    _ => false
+  }
+}
+
+priv fn is_constant(kind: ichor.syntax.VariableKind) -> bool {
+  match kind {
+    .Const | .Using | .ClassName | .Import => true
+    _ => false
+  }
+}
+
+priv fn variable_of(c: Compiler, id: u32) -> u32 {
+  (c.scopes.references.get(id) ?? ichor.syntax.Resolution {}).variable
+}
+
+priv fn may_be_uninitialized(mut c: Compiler, id: u32, variable: u32) -> bool {
+  let info = c.scopes.variables[variable.to_u64()]
+  if !is_lexical(info.kind) && info.kind != .Parameter { return false }
+  let scope = c.scopes.scopes[info.scope.to_u64()]
+  if info.kind == .Parameter && !(locate(mut c, variable) is .Captured(_)) {
+    return node(c, id).span.start < node(c, info.node).span.start
+  }
+  if info.kind == .Parameter { return scope_of(c, node(c, scope.node).c) != 0 }
+  if locate(mut c, variable) is .Captured(_) { return true }
+  scope.kind == .Switch || node(c, id).span.start <= declaration_end(c, info.node)
+}
+
+priv fn declaration_end(c: Compiler, id: u32) -> u32 {
+  let span = node(c, id).span
+  c.ends.get(id) ?? span.end
+}
+
+priv fn check_initialized(mut c: Compiler, id: u32, variable: u32, register: u16) {
+  if !may_be_uninitialized(mut c, id, variable) { return }
+  let name = atom_index(mut c, node(c, id).a)
+  emit(mut c, .CheckHole, register, name, 0)
+}
+
+priv fn load_name(mut c: Compiler, id: u32, target: u16) {
+  let name = node(c, id).a
+  let variable = variable_of(c, id)
+  if variable == 0 && name == ichor.syntax.ATOM_UNDEFINED {
+    emit_one(mut c, .Undefined, target)
+    return
+  }
+  if locate(mut c, variable) is .Global {
+    let key = atom_index(mut c, name)
+    emit(mut c, .GetGlobal, target, key, 0)
+    return
+  }
+  load_variable(mut c, target, variable)
+  check_initialized(mut c, id, variable, target)
+}
+
+priv fn assign_name(mut c: Compiler, id: u32, source: u16) {
+  let name = node(c, id).a
+  let variable = variable_of(c, id)
+  if locate(mut c, variable) is .Global {
+    let key = atom_index(mut c, name)
+    emit(mut c, .SetGlobal, key, source, 0)
+    return
+  }
+  let kind = c.scopes.variables[variable.to_u64()].kind
+  if may_be_uninitialized(mut c, id, variable) {
+    let top = mark(c)
+    let register = allocate(mut c)
+    load_variable(mut c, register, variable)
+    check_initialized(mut c, id, variable, register)
+    release(mut c, top)
+  }
+  if is_constant(kind) || kind == .FunctionName && c.states[state(c)].code.strict {
+    throw_type(mut c, "Assignment to constant variable.")
+    return
+  }
+  if kind != .FunctionName { store_variable(mut c, variable, source) }
+}
+
+priv fn initialize_name(mut c: Compiler, id: u32, source: u16) {
+  let variable = variable_of(c, id)
+  if locate(mut c, variable) is .Global {
+    let key = atom_index(mut c, node(c, id).a)
+    emit(mut c, .SetGlobal, key, source, 0)
+  } else {
+    store_variable(mut c, variable, source)
+  }
+}
+
+priv fn open_scope(mut c: Compiler, scope: u32) {
+  if scope == 0 { return }
+  let script = c.scopes.scopes[scope.to_u64()].kind == .Script
+  let id = c.scopes.scopes[scope.to_u64()].first
+  while id != 0 {
+    let variable = c.scopes.variables[id.to_u64()]
+    declare_variable(mut c, id, variable, script)
+    id = variable.next
+  }
+}
+
+priv fn declare_variable(mut c: Compiler, id: u32, variable: ichor.syntax.Variable, script: bool) {
+  let lexical = is_lexical(variable.kind) || variable.kind == .Parameter
+  if script {
+    let key = atom_index(mut c, variable.name)
+    if !lexical {
+      emit_one(mut c, .DeclareVar, key)
+      return
+    }
+    let register = allocate(mut c)
+    emit(mut c, .DeclareLexical, register, key, 0)
+    bind_local(mut c, id, register, true)
+    return
+  }
+  let register = allocate(mut c)
+  if variable.captured {
+    let _ = emit_full(mut c, .NewCell, if lexical { 1 } else { 0 }, register, 0, 0)
+  } else {
+    emit_one(mut c, if lexical { .Hole } else { .Undefined }, register)
+  }
+  bind_local(mut c, id, register, variable.captured)
+}
+
+priv fn scope_of(c: Compiler, id: u32) -> u32 { c.scopes.nodes.get(id) ?? 0 }

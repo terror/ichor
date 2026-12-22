@@ -1,0 +1,758 @@
+namespace ichor
+
+priv fn expression(mut c: Compiler, id: u32, target: u16) fails { CompileError } {
+  let e = node(c, id)
+  let outer = c.position
+  c.position = e.span.start
+  match e.kind {
+    .Identifier => load_name(mut c, id, target)
+    .Null => emit_one(mut c, .Null, target)
+    .Boolean => emit_one(mut c, if e.has(ichor.syntax.FLAG_TRUE) { .True } else { .False }, target)
+    .Number => {
+      let number = c.tree.numbers[e.a.to_u64()]
+      load_constant(mut c, target, Value.number(number))
+    }
+    .String => {
+      let text = atom_string(mut c, e.a)
+      load_constant(mut c, target, text)
+    }
+    .This => load_this(mut c, target)
+    .Regex => {
+      let pattern = atom_string(mut c, e.a)
+      let pattern = constant(mut c, pattern)
+      let flags = atom_string(mut c, e.b)
+      let flags = constant(mut c, flags)
+      emit(mut c, .RegExp, target, pattern, flags)
+    }
+    .Template => template(mut c, e, target)?
+    .TaggedTemplate => call(mut c, id, e, target)?
+    .Array => array(mut c, e, target)?
+    .Object => object(mut c, e, target)?
+    .FunctionExpression | .Arrow | .ClassExpression => named_expression(mut c, id, target, 0)?
+    .Unary => unary(mut c, e, target)?
+    .Update => update(mut c, e, target)?
+    .Binary => binary(mut c, e, target)?
+    .Logical => logical(mut c, e, target)?
+    .Assign => assign(mut c, e, target)?
+    .Conditional => {
+      let otherwise = branch(mut c, e.a, false)?
+      expression(mut c, e.b, target)?
+      let end = jump(mut c, .Jump, 0)
+      patch_here(mut c, otherwise)
+      expression(mut c, e.c, target)?
+      patch(mut c, end)
+    }
+    .Sequence => {
+      for i in 0..count(c, e.a) { expression(mut c, item(c, e.a, i), target)? }
+    }
+    .Yield => yield_value(mut c, e, target)?
+    .Await => {
+      expression(mut c, e.a, target)?
+      emit_one(mut c, .Await, target)
+    }
+    .Member | .Index => member(mut c, e, target)?
+    .Call => call(mut c, id, e, target)?
+    .New => construct(mut c, e, target)?
+    .Chain => {
+      open_chain(mut c)
+      expression(mut c, e.a, target)?
+      close_chain(mut c, target)
+    }
+    .MetaProperty => {
+      if e.op != .NewTarget { unsupported<bool>(e, "`import.meta` is not supported yet")? }
+      load_new_target(mut c, target)
+    }
+    .BigInt => unsupported<()>(e, "BigInt is not supported yet")?
+    .ImportCall => unsupported<()>(e, "Dynamic `import` is not supported yet")?
+    _ => unsupported<()>(e, "This syntax is not supported yet")?
+  }
+  c.position = outer
+}
+
+priv fn patch_here(mut c: Compiler, jumps: Vec<u64>) {
+  let target = here(c)
+  patch_all(mut c, jumps, target)
+}
+
+priv fn open_chain(mut c: Compiler) {
+  let at = state(c)
+  c.states[at].chains.push([])
+}
+
+priv fn close_chain(mut c: Compiler, target: u16) {
+  let at = state(c)
+  let jumps = c.states[at].chains.try_pop() ?? []
+  let end = jump(mut c, .Jump, 0)
+  patch_here(mut c, jumps)
+  emit_one(mut c, .Undefined, target)
+  patch(mut c, end)
+}
+
+priv fn skip_chain(mut c: Compiler, register: u16) {
+  let index = jump(mut c, .JumpNullish, register)
+  let at = state(c)
+  let last = c.states[at].chains.len()
+  if last > 0 { c.states[at].chains[last - 1].push(index) }
+}
+
+priv fn direct_register(mut c: Compiler, id: u32) -> Option<u16> {
+  if node(c, id).kind != .Identifier { return .None }
+  let variable = variable_of(c, id)
+  if variable == 0 { return .None }
+  if locate(mut c, variable) is .Register(register) {
+    if may_be_uninitialized(mut c, id, variable) { return .None }
+    return .Some(register)
+  }
+  .None
+}
+
+priv fn operand(mut c: Compiler, id: u32) -> u16 fails { CompileError } {
+  if direct_register(mut c, id) is .Some(register) { return register }
+  let register = allocate(mut c)
+  expression(mut c, id, register)?
+  register
+}
+
+priv fn operand_before(mut c: Compiler, id: u32, next: u32) -> u16 fails { CompileError } {
+  if !any_within(c.assignments, node(c, next).span) { return operand(mut c, id)? }
+  let register = allocate(mut c)
+  expression(mut c, id, register)?
+  register
+}
+
+priv fn effect(mut c: Compiler, id: u32) fails { CompileError } {
+  let top = mark(c)
+  let register = allocate(mut c)
+  expression(mut c, id, register)?
+  release(mut c, top)
+}
+
+priv fn branch(mut c: Compiler, id: u32, sense: bool) -> Vec<u64> fails { CompileError } {
+  let e = node(c, id)
+  if e.kind == .Unary && e.op == .Not { return branch(mut c, e.a, !sense)? }
+  if e.kind == .Logical && e.op != .Coalesce {
+    let stops = e.op == .Or
+    let first = branch(mut c, e.a, stops)?
+    let second = branch(mut c, e.b, sense)?
+    if stops == sense {
+      for index in second { first.push(index) }
+      return first
+    }
+    patch_here(mut c, first)
+    return second
+  }
+  let top = mark(c)
+  let register = operand(mut c, id)?
+  release(mut c, top)
+  [jump(mut c, if sense { .JumpTrue } else { .JumpFalse }, register)]
+}
+
+priv fn named_expression(mut c: Compiler, id: u32, target: u16, name: u32) fails { CompileError } {
+  let e = node(c, id)
+  match e.kind {
+    .FunctionExpression | .Arrow => {
+      let own = if e.kind == .FunctionExpression && e.a != 0 { node(c, e.a).a } else { name }
+      let name = atom_string(mut c, own)
+      closure(mut c, id, name, if e.kind == .Arrow { .Arrow } else { .Normal }, target)?
+    }
+    .ClassExpression => {
+      let own = if e.a != 0 { node(c, e.a).a } else { name }
+      let name = atom_string(mut c, own)
+      class(mut c, id, name, target)?
+    }
+    _ => expression(mut c, id, target)?
+  }
+}
+
+priv fn is_anonymous_function(c: Compiler, id: u32) -> bool {
+  let e = node(c, id)
+  match e.kind {
+    .Arrow => true
+    .FunctionExpression | .ClassExpression => e.a == 0
+    _ => false
+  }
+}
+
+priv fn template(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { CompileError } {
+  let top = mark(c)
+  let whole = allocate(mut c)
+  let part = allocate(mut c)
+  let text = atom_string(mut c, node(c, item(c, e.a, 0)).a)
+  load_constant(mut c, whole, text)
+  for i in 0..count(c, e.b) {
+    expression(mut c, item(c, e.b, i), part)?
+    emit(mut c, .ToText, part, part, 0)
+    emit(mut c, .Add, whole, whole, part)
+    let atom = node(c, item(c, e.a, i + 1)).a
+    if atom != ichor.syntax.ATOM_EMPTY {
+      let text = atom_string(mut c, atom)
+      load_constant(mut c, part, text)
+      emit(mut c, .Add, whole, whole, part)
+    }
+  }
+  emit_move(mut c, target, whole)
+  release(mut c, top)
+}
+
+priv fn array(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { CompileError } {
+  let top = mark(c)
+  let result = allocate(mut c)
+  let length = count(c, e.a)
+  emit(mut c, .NewArray, result, std.num.min(length, 60000).to_u16(), 0)
+  for i in 0..length {
+    let id = item(c, e.a, i)
+    if id == 0 {
+      emit_one(mut c, .ArrayHole, result)
+      continue
+    }
+    let inner = mark(c)
+    let element = node(c, id)
+    if element.kind == .Spread {
+      let value = operand(mut c, element.a)?
+      c.position = node(c, element.a).span.start
+      emit(mut c, .ArraySpread, result, value, 0)
+    } else {
+      let value = operand(mut c, id)?
+      emit(mut c, .ArrayPush, result, value, 0)
+    }
+    release(mut c, inner)
+  }
+  emit_move(mut c, target, result)
+  release(mut c, top)
+}
+
+priv fn object(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { CompileError } {
+  let top = mark(c)
+  let result = allocate(mut c)
+  emit_one(mut c, .NewObject, result)
+  let home = any_within(c.supers, e.span)
+  if home {
+    let variable = new_captured(mut c)
+    store_variable(mut c, variable, result)
+    c.homes.push(variable)
+  }
+  for i in 0..count(c, e.a) {
+    let inner = mark(c)
+    let property = node(c, item(c, e.a, i))
+    c.position = property.span.start
+    object_property(mut c, property, result)?
+    release(mut c, inner)
+  }
+  if home { let _ = c.homes.try_pop() }
+  emit_move(mut c, target, result)
+  release(mut c, top)
+}
+
+priv fn object_property(mut c: Compiler, property: ichor.syntax.Node, result: u16) fails { CompileError } {
+  if property.kind == .Spread {
+    let value = operand(mut c, property.a)?
+    emit(mut c, .CopyProperties, result, value, 0)
+    return
+  }
+  let key = node(c, property.a)
+  let computed = property.has(ichor.syntax.FLAG_COMPUTED)
+  let method = property.op != .Init
+  if !computed && !method && (key.kind == .Identifier || key.kind == .String) {
+    if key.a == ichor.syntax.ATOM_PROTO && !property.has(ichor.syntax.FLAG_SHORTHAND) {
+      let value = operand(mut c, property.b)?
+      emit(mut c, .SetPrototype, result, value, 0)
+      return
+    }
+    let value = if is_anonymous_function(c, property.b) {
+      let value = allocate(mut c)
+      named_expression(mut c, property.b, value, key.a)?
+      value
+    } else {
+      operand(mut c, property.b)?
+    }
+    let name = atom_index(mut c, key.a)
+    let _ = emit_full(mut c, .DefineProperty, DEFAULT_FLAGS, result, name, value)
+    return
+  }
+  let register = allocate(mut c)
+  property_key(mut c, property, register)?
+  let value = allocate(mut c)
+  if method {
+    method_closure(mut c, property, register, value)?
+    define_method(mut c, property.op, result, register, value, true)
+    return
+  }
+  named_by_register(mut c, property.b, value, register)?
+  let _ = emit_full(mut c, .Define, DEFAULT_FLAGS, result, register, value)
+}
+
+priv fn named_by_register(mut c: Compiler, id: u32, value: u16, key: u16) fails { CompileError } {
+  expression(mut c, id, value)?
+  if is_anonymous_function(c, id) { emit(mut c, .SetName, value, key, 0) }
+}
+
+priv fn method_closure(mut c: Compiler, method: ichor.syntax.Node, key: u16, target: u16) fails { CompileError } {
+  let name = Value.string(EMPTY_STRING)
+  closure(mut c, method.b, name, .Method, target)?
+  let prefix: u8 = if method.op == .Get { 1 } else if method.op == .Set { 2 } else { 0 }
+  let _ = emit_full(mut c, .SetName, prefix, target, key, 0)
+}
+
+priv fn define_method(mut c: Compiler, op: ichor.syntax.Op, target: u16, key: u16, value: u16, enumerable: bool) {
+  if op == .Get || op == .Set {
+    let setter: u8 = if op == .Set { 1 } else { 0 }
+    let shown: u8 = if enumerable { 2 } else { 0 }
+    let _ = emit_full(mut c, .DefineAccessor, setter | shown, target, key, value)
+  } else {
+    let _ = emit_full(mut c, .Define, if enumerable { DEFAULT_FLAGS } else { HIDDEN_FLAGS }, target, key, value)
+  }
+}
+
+priv fn unary(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { CompileError } {
+  let operand_node = node(c, e.a)
+  if e.op == .Delete {
+    delete(mut c, e.a, target)?
+    return
+  }
+  if e.op == .Typeof && operand_node.kind == .Identifier && locate(mut c, variable_of(c, e.a)) is .Global {
+    let key = atom_index(mut c, operand_node.a)
+    emit(mut c, .TypeofGlobal, target, key, 0)
+    return
+  }
+  if e.op == .Minus && operand_node.kind == .Number {
+    let number = c.tree.numbers[operand_node.a.to_u64()]
+    load_constant(mut c, target, Value.number(-number))
+    return
+  }
+  let top = mark(c)
+  let value = operand(mut c, e.a)?
+  let op: Opcode = match e.op {
+    .Not => .Not
+    .BitNot => .BitNot
+    .Plus => .ToNumber
+    .Minus => .Negate
+    .Typeof => .Typeof
+    _ => .Undefined
+  }
+  emit(mut c, op, target, value, 0)
+  release(mut c, top)
+}
+
+priv fn delete(mut c: Compiler, id: u32, target: u16) fails { CompileError } {
+  let e = node(c, id)
+  let top = mark(c)
+  match e.kind {
+    .Chain => {
+      open_chain(mut c)
+      delete(mut c, e.a, target)?
+      let at = state(c)
+      let jumps = c.states[at].chains.try_pop() ?? []
+      let end = jump(mut c, .Jump, 0)
+      patch_here(mut c, jumps)
+      emit_one(mut c, .True, target)
+      patch(mut c, end)
+    }
+    .Member | .Index => {
+      if node(c, e.a).kind == .Super {
+        let message = constant_text(mut c, "Unsupported reference to 'super'")
+        emit(mut c, .ThrowType, message, 1, 0)
+        return
+      }
+      let object = operand(mut c, e.a)?
+      if e.has(ichor.syntax.FLAG_OPTIONAL) { skip_chain(mut c, object) }
+      let key = allocate(mut c)
+      if e.kind == .Index {
+        expression(mut c, e.b, key)?
+      } else {
+        let name = atom_string(mut c, node(c, e.b).a)
+        load_constant(mut c, key, name)
+      }
+      emit(mut c, .DeleteIndex, target, object, key)
+    }
+    .Identifier => {
+      if locate(mut c, variable_of(c, id)) is .Global {
+        let object = allocate(mut c)
+        let key = allocate(mut c)
+        let global = c.heap.name("globalThis")
+        let global = key_index(mut c, global)
+        emit(mut c, .GetGlobal, object, global, 0)
+        let name = atom_string(mut c, e.a)
+        load_constant(mut c, key, name)
+        emit(mut c, .DeleteIndex, target, object, key)
+      } else {
+        emit_one(mut c, .False, target)
+      }
+    }
+    _ => {
+      effect(mut c, id)?
+      emit_one(mut c, .True, target)
+    }
+  }
+  release(mut c, top)
+}
+
+priv fn update(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { CompileError } {
+  let op: Opcode = if e.op == .Increment { .Increment } else { .Decrement }
+  let prefix = e.has(ichor.syntax.FLAG_PREFIX)
+  if direct_register(mut c, e.a) is .Some(register) {
+    if !is_constant(c.scopes.variables[variable_of(c, e.a).to_u64()].kind) {
+      if prefix {
+        emit(mut c, op, register, register, 0)
+        emit_move(mut c, target, register)
+      } else {
+        let top = mark(c)
+        let old = allocate(mut c)
+        emit(mut c, .ToNumeric, old, register, 0)
+        emit(mut c, op, register, old, 0)
+        emit_move(mut c, target, old)
+        release(mut c, top)
+      }
+      return
+    }
+  }
+  let top = mark(c)
+  let place = open_place(mut c, e.a)?
+  let old = allocate(mut c)
+  load_place(mut c, place, old)
+  emit(mut c, .ToNumeric, old, old, 0)
+  let value = allocate(mut c)
+  emit(mut c, op, value, old, 0)
+  store_place(mut c, place, value)
+  emit_move(mut c, target, if prefix { value } else { old })
+  release(mut c, top)
+}
+
+priv fn binary_opcode(op: ichor.syntax.Op) -> Opcode {
+  match op {
+    .Add => .Add
+    .Subtract => .Subtract
+    .Multiply => .Multiply
+    .Divide => .Divide
+    .Remainder => .Remainder
+    .Exponent => .Exponent
+    .ShiftLeft => .ShiftLeft
+    .ShiftRight => .ShiftRight
+    .ShiftRightUnsigned => .ShiftRightUnsigned
+    .BitAnd => .BitAnd
+    .BitOr => .BitOr
+    .BitXor => .BitXor
+    .Equal => .Equal
+    .NotEqual => .NotEqual
+    .StrictEqual => .StrictEqual
+    .StrictNotEqual => .StrictNotEqual
+    .Less => .Less
+    .LessEqual => .LessEqual
+    .Greater => .Greater
+    .GreaterEqual => .GreaterEqual
+    .In => .In
+    _ => .Instanceof
+  }
+}
+
+priv fn binary(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { CompileError } {
+  let top = mark(c)
+  if node(c, e.a).kind == .PrivateName {
+    let key = allocate(mut c)
+    load_private(mut c, node(c, e.a).a, key)
+    let object = operand(mut c, e.b)?
+    emit(mut c, .HasPrivate, target, object, key)
+    release(mut c, top)
+    return
+  }
+  let left = operand_before(mut c, e.a, e.b)?
+  let right = operand(mut c, e.b)?
+  emit(mut c, binary_opcode(e.op), target, left, right)
+  release(mut c, top)
+}
+
+priv fn logical_jump(op: ichor.syntax.Op) -> Opcode {
+  match op {
+    .And => .JumpFalse
+    .Or => .JumpTrue
+    _ => .JumpNullish
+  }
+}
+
+priv fn logical(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { CompileError } {
+  let top = mark(c)
+  let value = allocate(mut c)
+  expression(mut c, e.a, value)?
+  if e.op == .Coalesce {
+    let missing = jump(mut c, .JumpNullish, value)
+    let end = jump(mut c, .Jump, 0)
+    patch(mut c, missing)
+    expression(mut c, e.b, value)?
+    patch(mut c, end)
+  } else {
+    let end = jump(mut c, logical_jump(e.op), value)
+    expression(mut c, e.b, value)?
+    patch(mut c, end)
+  }
+  emit_move(mut c, target, value)
+  release(mut c, top)
+}
+
+priv fn assign(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { CompileError } {
+  let left = node(c, e.a)
+  let top = mark(c)
+  if e.op == .None || e.op == .Init {
+    if left.kind == .ArrayPattern || left.kind == .ObjectPattern {
+      let value = operand(mut c, e.b)?
+      store_target(mut c, e.a, value, false)?
+      emit_move(mut c, target, value)
+      release(mut c, top)
+      return
+    }
+    let place = open_place(mut c, e.a)?
+    let name = if left.kind == .Identifier { left.a } else { 0 }
+    let value = if is_anonymous_function(c, e.b) {
+      let value = allocate(mut c)
+      named_expression(mut c, e.b, value, name)?
+      value
+    } else {
+      operand(mut c, e.b)?
+    }
+    c.position = left.span.start
+    store_place(mut c, place, value)
+    emit_move(mut c, target, value)
+    release(mut c, top)
+    return
+  }
+  let place = open_place(mut c, e.a)?
+  let value = allocate(mut c)
+  load_place(mut c, place, value)
+  if e.op == .And || e.op == .Or || e.op == .Coalesce {
+    let end = if e.op == .Coalesce {
+      let missing = jump(mut c, .JumpNullish, value)
+      let end = jump(mut c, .Jump, 0)
+      patch(mut c, missing)
+      end
+    } else {
+      jump(mut c, logical_jump(e.op), value)
+    }
+    named_expression(mut c, e.b, value, if left.kind == .Identifier { left.a } else { 0 })?
+    store_place(mut c, place, value)
+    patch(mut c, end)
+  } else {
+    let right = operand(mut c, e.b)?
+    emit(mut c, binary_opcode(e.op), value, value, right)
+    store_place(mut c, place, value)
+  }
+  emit_move(mut c, target, value)
+  release(mut c, top)
+}
+
+priv fn member(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { CompileError } {
+  let top = mark(c)
+  if node(c, e.a).kind == .Super {
+    let base = allocate_many(mut c, 4)
+    super_base(mut c, e, base)?
+    emit(mut c, .GetSuper, target, base, 0)
+    release(mut c, top)
+    return
+  }
+  let object = if e.kind == .Index { operand_before(mut c, e.a, e.b)? } else { operand(mut c, e.a)? }
+  member_of(mut c, e, object, target)?
+  release(mut c, top)
+}
+
+priv fn member_of(mut c: Compiler, e: ichor.syntax.Node, object: u16, target: u16) fails { CompileError } {
+  if e.has(ichor.syntax.FLAG_OPTIONAL) { skip_chain(mut c, object) }
+  let top = mark(c)
+  let name = node(c, e.b)
+  if e.kind == .Index {
+    let key = operand(mut c, e.b)?
+    c.position = name.span.start
+    emit(mut c, .GetIndex, target, object, key)
+  } else if name.kind == .PrivateName {
+    let key = allocate(mut c)
+    load_private(mut c, name.a, key)
+    emit(mut c, .GetPrivate, target, object, key)
+  } else {
+    c.position = name.span.start
+    let key = atom_index(mut c, name.a)
+    emit(mut c, .GetProperty, target, object, key)
+  }
+  release(mut c, top)
+}
+
+priv fn callee(mut c: Compiler, id: u32, base: u16) fails { CompileError } {
+  let e = node(c, id)
+  match e.kind {
+    .Member | .Index => {
+      if node(c, e.a).kind == .Super {
+        let top = mark(c)
+        let place = allocate_many(mut c, 4)
+        super_base(mut c, e, place)?
+        emit(mut c, .GetSuper, base, place, 0)
+        emit_move(mut c, base + 1, place + 1)
+        release(mut c, top)
+        return
+      }
+      expression(mut c, e.a, base + 1)?
+      member_of(mut c, e, base + 1, base)?
+    }
+    .Chain => {
+      open_chain(mut c)
+      callee(mut c, e.a, base)?
+      close_chain(mut c, base)
+    }
+    _ => {
+      expression(mut c, id, base)?
+      emit_one(mut c, .Undefined, base + 1)
+    }
+  }
+}
+
+priv fn has_spread(c: Compiler, list: u32) -> bool {
+  for i in 0..count(c, list) {
+    if node(c, item(c, list, i)).kind == .Spread { return true }
+  }
+  false
+}
+
+priv fn arguments(mut c: Compiler, list: u32) -> bool fails { CompileError } {
+  if !has_spread(c, list) {
+    for i in 0..count(c, list) {
+      let register = allocate(mut c)
+      expression(mut c, item(c, list, i), register)?
+    }
+    return false
+  }
+  let spread = allocate(mut c)
+  emit_one(mut c, .NewArray, spread)
+  for i in 0..count(c, list) {
+    let top = mark(c)
+    let argument = node(c, item(c, list, i))
+    let expands = argument.kind == .Spread
+    let value = operand(mut c, if expands { argument.a } else { item(c, list, i) })?
+    emit(mut c, if expands { .ArraySpread } else { .ArrayPush }, spread, value, 0)
+    release(mut c, top)
+  }
+  true
+}
+
+priv fn note_callee(mut c: Compiler, span: ichor.syntax.Span) {
+  let at = state(c)
+  let pc = here(c).to_u32()
+  c.states[at].code.callees.push(Callee { pc, span })
+}
+
+priv fn call(mut c: Compiler, id: u32, e: ichor.syntax.Node, target: u16) fails { CompileError } {
+  let function = node(c, e.a)
+  if function.kind == .Super {
+    super_call(mut c, e, target)?
+    return
+  }
+  let top = mark(c)
+  let base = allocate_many(mut c, 2)
+  callee(mut c, e.a, base)?
+  if e.has(ichor.syntax.FLAG_OPTIONAL) { skip_chain(mut c, base) }
+  let spread = if e.kind == .TaggedTemplate { tagged_arguments(mut c, e)? } else { arguments(mut c, e.b)? }
+  c.position = if function.kind == .Member { node(c, function.b).span.start } else { node(c, id).span.start }
+  note_callee(mut c, function.span)
+  let amount = (mark(c) - base.to_u32() - 2).to_u16()
+  emit(mut c, if spread { .CallSpread } else { .Call }, target, base, amount)
+  release(mut c, top)
+}
+
+priv fn tagged_arguments(mut c: Compiler, e: ichor.syntax.Node) -> bool fails { CompileError } {
+  let quasi = node(c, e.b)
+  let cooked: Vec<Value> = []
+  let raw: Vec<Value> = []
+  for i in 0..count(c, quasi.a) {
+    let element = node(c, item(c, quasi.a, i))
+    cooked.push(if element.has(ichor.syntax.FLAG_UNCOOKED) { UNDEFINED } else { atom_string(mut c, element.a) })
+    raw.push(atom_string(mut c, element.b))
+  }
+  let at = state(c)
+  let index = c.states[at].code.templates.len().to_u16()
+  c.states[at].code.templates.push(TemplateParts { cooked, raw })
+  let strings = allocate(mut c)
+  emit(mut c, .Template, strings, index, 0)
+  for i in 0..count(c, quasi.b) {
+    let register = allocate(mut c)
+    expression(mut c, item(c, quasi.b, i), register)?
+  }
+  false
+}
+
+priv fn construct(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { CompileError } {
+  let top = mark(c)
+  let base = allocate_many(mut c, 2)
+  expression(mut c, e.a, base)?
+  let spread = if e.b == 0 { false } else { arguments(mut c, e.b)? }
+  c.position = e.span.start
+  note_callee(mut c, node(c, e.a).span)
+  let amount = (mark(c) - base.to_u32() - 2).to_u16()
+  emit(mut c, if spread { .NewSpread } else { .New }, target, base, amount)
+  release(mut c, top)
+}
+
+priv fn super_call(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { CompileError } {
+  let top = mark(c)
+  let base = allocate_many(mut c, 2)
+  load_self(mut c, base)
+  load_new_target(mut c, base + 1)
+  let spread = arguments(mut c, e.b)?
+  c.position = e.span.start
+  let amount = (mark(c) - base.to_u32() - 2).to_u16()
+  finish_super(mut c, base, amount, spread)
+  load_this(mut c, target)
+  release(mut c, top)
+}
+
+priv fn finish_super(mut c: Compiler, base: u16, amount: u16, spread: bool) {
+  let result = allocate(mut c)
+  let previous = allocate(mut c)
+  emit(mut c, if spread { .SuperCallSpread } else { .SuperCall }, result, base, amount)
+  let variable = this_variable(c)
+  load_variable(mut c, previous, variable)
+  let _ = emit_full(mut c, .CheckThis, 1, previous, 0, 0)
+  store_variable(mut c, variable, result)
+  load_self(mut c, base)
+  emit(mut c, .InitializeFields, base, result, 0)
+}
+
+priv fn yield_value(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { CompileError } {
+  let top = mark(c)
+  let value = allocate(mut c)
+  let asynchronous = c.states[state(c)].code.asynchronous
+  if e.a == 0 { emit_one(mut c, .Undefined, value) } else { expression(mut c, e.a, value)? }
+  if e.has(ichor.syntax.FLAG_DELEGATE) {
+    delegate(mut c, value, asynchronous)
+  } else {
+    if asynchronous { emit_one(mut c, .Await, value) }
+    let mode = allocate(mut c)
+    emit(mut c, .Yield, value, mode, 0)
+    let resumed = jump(mut c, .JumpFalse, mode)
+    if asynchronous { emit_one(mut c, .Await, value) }
+    leave(mut c, Exit { kind: .Return, control: 0 }, value)
+    patch(mut c, resumed)
+  }
+  emit_move(mut c, target, value)
+  release(mut c, top)
+}
+
+priv fn delegate(mut c: Compiler, value: u16, asynchronous: bool) {
+  let base = allocate_many(mut c, 5)
+  let mode = base + 3
+  let done = allocate(mut c)
+  emit(mut c, if asynchronous { .GetAsyncIterator } else { .GetIterator }, base, value, 0)
+  emit_one(mut c, .Undefined, base + 2)
+  load_constant(mut c, mode, Value.integer(0))
+  let start = here(c)
+  emit(mut c, .Delegate, base, done, 0)
+  let missing = jump(mut c, .JumpTrue, done)
+  if asynchronous { emit_one(mut c, .Await, base + 4) }
+  let _ = emit_full(mut c, .IteratorUnwrap, if asynchronous { 0 } else { 1 }, value, base + 4, done)
+  let finished = jump(mut c, .JumpTrue, done)
+  emit_move(mut c, base + 2, value)
+  let _ = emit_full(mut c, .Yield, if asynchronous { 2 } else { 1 }, base + 2, mode, 0)
+  jump_back(mut c, .Jump, 0, start)
+  patch(mut c, missing)
+  emit_move(mut c, value, base + 2)
+  if asynchronous { emit_one(mut c, .Await, value) }
+  patch(mut c, finished)
+  let kind = allocate(mut c)
+  load_constant(mut c, kind, Value.integer(2))
+  emit(mut c, .StrictEqual, kind, kind, mode)
+  let normal = jump(mut c, .JumpFalse, kind)
+  leave(mut c, Exit { kind: .Return, control: 0 }, value)
+  patch(mut c, normal)
+}

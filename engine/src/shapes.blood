@@ -90,9 +90,14 @@ pub fn Heap.own_shape(mut heap: Heap, object: u32) -> u64 {
   let shape = heap.objects[id].shape.to_u64()
   if heap.shapes[shape].unique { return shape }
   let properties = heap.shapes[shape].properties.clone()
-  let next = heap.shapes.len()
   heap.allocated += 64 + properties.len() * 48
-  heap.shapes.push(new_shape(move properties, true))
+  let next = if heap.free_shapes.try_pop() is .Some(free) {
+    heap.shapes[free.to_u64()] = new_shape(move properties, true)
+    free.to_u64()
+  } else {
+    heap.shapes.push(new_shape(move properties, true))
+    heap.shapes.len() - 1
+  }
   heap.objects[id].shape = next.to_u32()
   next
 }

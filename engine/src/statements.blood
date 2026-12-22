@@ -1,0 +1,569 @@
+namespace ichor
+
+priv fn compile_program(mut c: Compiler) fails { CompileError } {
+  let root = node(c, c.tree.root)
+  let module = root.has(ichor.syntax.FLAG_MODULE)
+  let scope = scope_of(c, c.tree.root)
+  let flags = c.scopes.scopes[scope.to_u64()]
+  enter_function(mut c, Code {
+    name: Value.string(EMPTY_STRING),
+    kind: .Script,
+    strict: flags.has(ichor.syntax.SCOPE_STRICT),
+    asynchronous: module,
+    span: root.span,
+  })
+  let completion = allocate(mut c)
+  emit_one(mut c, .Undefined, completion)
+  c.states[0].completion = if module { 0 } else { completion }
+  bind_this(mut c, flags.has(ichor.syntax.SCOPE_THIS_CAPTURED) || flags.has(ichor.syntax.SCOPE_EVAL))
+  open_scope(mut c, scope)
+  statements(mut c, root.a)?
+  emit_one(mut c, .Return, completion)
+  let _ = leave_function(mut c)?
+}
+
+priv fn hoisted_function(c: Compiler, id: u32) -> u32 {
+  let s = node(c, id)
+  match s.kind {
+    .FunctionDeclaration => id
+    .Labeled => hoisted_function(c, s.b)
+    .ExportNamed | .ExportDefault => if s.a == 0 { 0 } else { hoisted_function(c, s.a) }
+    _ => 0
+  }
+}
+
+priv fn define_function(mut c: Compiler, id: u32) fails { CompileError } {
+  let s = node(c, id)
+  if s.a == 0 { return }
+  let name = node(c, s.a).a
+  let top = mark(c)
+  let register = allocate(mut c)
+  let text = atom_string(mut c, name)
+  closure(mut c, id, text, .Normal, register)?
+  let variable = variable_of(c, s.a)
+  if locate(mut c, variable) is .Global {
+    let key = atom_index(mut c, name)
+    emit(mut c, .DeclareFunction, key, register, 0)
+  } else {
+    store_variable(mut c, variable, register)
+  }
+  release(mut c, top)
+}
+
+priv fn statements(mut c: Compiler, list: u32) fails { CompileError } {
+  for i in 0..count(c, list) {
+    let function = hoisted_function(c, item(c, list, i))
+    if function != 0 { define_function(mut c, function)? }
+  }
+  for i in 0..count(c, list) { statement(mut c, item(c, list, i))? }
+}
+
+priv fn statement(mut c: Compiler, id: u32) fails { CompileError } {
+  if id == 0 { return }
+  let s = node(c, id)
+  c.position = s.span.start
+  let top = mark(c)
+  match s.kind {
+    .Empty | .Debugger | .None => {}
+    .ExpressionStatement => {
+      let completion = c.states[state(c)].completion
+      if completion == 0 { effect(mut c, s.a)? } else { expression(mut c, s.a, completion)? }
+    }
+    .VariableDeclaration => declaration(mut c, s)?
+    .FunctionDeclaration => hoist(mut c, id)
+    .ClassDeclaration => {
+      let register = allocate(mut c)
+      let name = atom_string(mut c, if s.a == 0 { ichor.syntax.ATOM_DEFAULT } else { node(c, s.a).a })
+      class(mut c, id, name, register)?
+      if s.a != 0 { initialize_name(mut c, s.a, register) }
+    }
+    .Block => {
+      open_scope(mut c, scope_of(c, id))
+      statements(mut c, s.a)?
+    }
+    .If => {
+      let otherwise = branch(mut c, s.a, false)?
+      branch_statement(mut c, s.b)?
+      if s.c == 0 { patch_here(mut c, otherwise) } else {
+        let end = jump(mut c, .Jump, 0)
+        patch_here(mut c, otherwise)
+        branch_statement(mut c, s.c)?
+        patch(mut c, end)
+      }
+    }
+    .For | .ForIn | .ForOf | .While | .DoWhile | .Switch => breakable(mut c, id, s, [])?
+    .Labeled => labeled(mut c, id)?
+    .Break | .Continue => jump_statement(mut c, s)
+    .Return => {
+      let register = allocate(mut c)
+      if s.a == 0 { emit_one(mut c, .Undefined, register) } else { expression(mut c, s.a, register)? }
+      let at = state(c)
+      if s.a != 0 && c.states[at].code.generator && c.states[at].code.asynchronous { emit_one(mut c, .Await, register) }
+      leave(mut c, Exit { kind: .Return, control: 0 }, register)
+    }
+    .Throw => {
+      let register = operand(mut c, s.a)?
+      c.position = s.span.start
+      emit_one(mut c, .Throw, register)
+    }
+    .Try => try_statement(mut c, s)?
+    .ExportNamed => {
+      if s.c != 0 { unsupported<bool>(s, "Modules cannot import other modules yet")? }
+      statement(mut c, s.a)?
+    }
+    .ExportDefault => export_default(mut c, s)?
+    .Import | .ExportAll => unsupported<()>(s, "Modules cannot import other modules yet")?
+    .With => unsupported<()>(s, "`with` is not supported yet")?
+    _ => unsupported<()>(s, "This syntax is not supported yet")?
+  }
+  release_statement(mut c, s, top)
+}
+
+priv fn release_statement(mut c: Compiler, s: ichor.syntax.Node, top: u32) {
+  if s.kind != .VariableDeclaration { release(mut c, top) }
+}
+
+priv fn hoist(mut c: Compiler, id: u32) {
+  let outer = c.scopes.hoisted.get(id) ?? 0
+  if outer == 0 { return }
+  let register = allocate(mut c)
+  let name = node(c, id).a
+  load_variable(mut c, register, variable_of(c, name))
+  if locate(mut c, outer) is .Global {
+    let key = atom_index(mut c, node(c, name).a)
+    emit(mut c, .SetGlobal, key, register, 0)
+  } else {
+    store_variable(mut c, outer, register)
+  }
+}
+
+priv fn branch_statement(mut c: Compiler, id: u32) fails { CompileError } {
+  let top = mark(c)
+  if node(c, id).kind == .FunctionDeclaration {
+    let variable = variable_of(c, node(c, id).a)
+    open_scope(mut c, c.scopes.variables[variable.to_u64()].scope)
+    define_function(mut c, id)?
+  }
+  statement(mut c, id)?
+  release(mut c, top)
+}
+
+priv fn export_default(mut c: Compiler, s: ichor.syntax.Node) fails { CompileError } {
+  let value = node(c, s.a)
+  if value.kind == .FunctionDeclaration { return }
+  if value.kind == .ClassDeclaration {
+    statement(mut c, s.a)?
+    return
+  }
+  let register = allocate(mut c)
+  named_expression(mut c, s.a, register, ichor.syntax.ATOM_DEFAULT)?
+}
+
+priv fn declaration(mut c: Compiler, s: ichor.syntax.Node) fails { CompileError } {
+  if s.op == .Using || s.op == .AwaitUsing { unsupported<()>(s, "`using` is not supported yet")? }
+  for i in 0..count(c, s.a) {
+    let declarator = node(c, item(c, s.a, i))
+    let target = node(c, declarator.a)
+    if declarator.b == 0 && s.op == .Var { continue }
+    let top = mark(c)
+    if target.kind == .Identifier {
+      let variable = variable_of(c, declarator.a)
+      if locate(mut c, variable) is .Register(register) {
+        if declarator.b == 0 { emit_one(mut c, .Undefined, register) } else {
+          if any_reference(c, declarator.b, target.a) {
+            let value = allocate(mut c)
+            named_expression(mut c, declarator.b, value, target.a)?
+            emit_move(mut c, register, value)
+          } else {
+            named_expression(mut c, declarator.b, register, target.a)?
+          }
+        }
+        release(mut c, top)
+        continue
+      }
+      let value = allocate(mut c)
+      if declarator.b == 0 { emit_one(mut c, .Undefined, value) } else { named_expression(mut c, declarator.b, value, target.a)? }
+      c.position = target.span.start
+      initialize_name(mut c, declarator.a, value)
+    } else {
+      let value = operand(mut c, declarator.b)?
+      store_target(mut c, declarator.a, value, true)?
+    }
+    release(mut c, top)
+  }
+}
+
+priv fn any_reference(c: Compiler, id: u32, name: u32) -> bool {
+  let e = node(c, id)
+  match e.kind {
+    .Number | .String | .Boolean | .Null | .This | .Regex => false
+    .Identifier => e.a == name
+    _ => true
+  }
+}
+
+priv fn labeled(mut c: Compiler, id: u32) fails { CompileError } {
+  let labels: Vec<u32> = []
+  let id = id
+  while node(c, id).kind == .Labeled {
+    labels.push(node(c, node(c, id).a).a)
+    id = node(c, id).b
+  }
+  let s = node(c, id)
+  match s.kind {
+    .For | .ForIn | .ForOf | .While | .DoWhile | .Switch => breakable(mut c, id, s, move labels)?
+    _ => {
+      open_control(mut c, Control { kind: .Target, labels })
+      statement(mut c, id)?
+      close_target(mut c)
+    }
+  }
+}
+
+priv fn open_control(mut c: Compiler, move control: Control) {
+  let at = state(c)
+  c.states[at].controls.push(control)
+}
+
+priv fn close_control(mut c: Compiler) -> Control {
+  let at = state(c)
+  c.states[at].controls.try_pop() ?? Control { kind: .Target, labels: [] }
+}
+
+priv fn close_target(mut c: Compiler) {
+  let control = close_control(mut c)
+  patch_here(mut c, control.breaks)
+}
+
+priv fn patch_continues(mut c: Compiler) {
+  let at = state(c)
+  let target = here(c)
+  let i = c.states[at].controls.len() - 1
+  while c.states[at].controls[i].kind != .Target { i -= 1 }
+  let jumps = std.mem.take(mut c.states[at].controls[i].continues)
+  patch_all(mut c, jumps, target)
+}
+
+priv fn jump_statement(mut c: Compiler, s: ichor.syntax.Node) {
+  let at = state(c)
+  let continues = s.kind == .Continue
+  let label = if s.a == 0 { 0 } else { node(c, s.a).a }
+  let i = c.states[at].controls.len()
+  while i > 0 {
+    i -= 1
+    if c.states[at].controls[i].kind != .Target { continue }
+    let matches = if s.a != 0 {
+      c.states[at].controls[i].labels.contains(label)
+    } else if continues {
+      c.states[at].controls[i].loops
+    } else {
+      c.states[at].controls[i].breakable
+    }
+    if matches {
+      leave(mut c, Exit { kind: if continues { .Continue } else { .Break }, control: i }, 0)
+      return
+    }
+  }
+}
+
+priv fn close_iterator(mut c: Compiler, register: u16, asynchronous: bool) {
+  if !asynchronous {
+    emit_one(mut c, .IteratorClose, register)
+    return
+  }
+  let top = mark(c)
+  let result = allocate(mut c)
+  let _ = emit_full(mut c, .IteratorClose, 1, register, result, 0)
+  emit_one(mut c, .Await, result)
+  release(mut c, top)
+}
+
+priv fn emit_return(mut c: Compiler, value: u16) {
+  if c.states[state(c)].code.kind != .DerivedClass {
+    emit_one(mut c, .Return, value)
+    return
+  }
+  let top = mark(c)
+  let receiver = allocate(mut c)
+  let variable = this_variable(c)
+  load_variable(mut c, receiver, variable)
+  let _ = emit_full(mut c, .Return, 1, value, receiver, 0)
+  release(mut c, top)
+}
+
+priv fn leave(mut c: Compiler, exit: Exit, value: u16) {
+  let at = state(c)
+  let i = c.states[at].controls.len()
+  let floor = if exit.kind == .Return { 0 } else { exit.control + 1 }
+  let crossed: Vec<u64> = []
+  let parked = false
+  while i > floor && !parked {
+    i -= 1
+    let register = c.states[at].controls[i].register
+    match c.states[at].controls[i].kind {
+      .Target => {}
+      .Catch => {
+        let start = here(c)
+        c.states[at].controls[i].gaps.push(start)
+        crossed.push(i)
+      }
+      .Iterator => {
+        if exit.kind == .Continue && i == exit.control + 1 { continue }
+        let asynchronous = c.states[at].controls[i].asynchronous
+        emit_one(mut c, .True, register + 2)
+        close_iterator(mut c, register, asynchronous)
+      }
+      .Finally => {
+        let index = c.states[at].controls[i].exits.len()
+        for n in 0..index {
+          if c.states[at].controls[i].exits[n] == exit { index = n }
+        }
+        if index == c.states[at].controls[i].exits.len() { c.states[at].controls[i].exits.push(exit) }
+        if exit.kind == .Return { emit_move(mut c, register + 1, value) }
+        load_constant(mut c, register, Value.integer(index.to_i32() + 2))
+        let index = jump(mut c, .Jump, 0)
+        c.states[at].controls[i].breaks.push(index)
+        parked = true
+      }
+    }
+  }
+  if !parked {
+    if exit.kind == .Return { emit_return(mut c, value) } else {
+      let index = jump(mut c, .Jump, 0)
+      if exit.kind == .Break {
+        c.states[at].controls[exit.control].breaks.push(index)
+      } else {
+        c.states[at].controls[exit.control].continues.push(index)
+      }
+    }
+  }
+  let end = here(c)
+  for i in crossed { c.states[at].controls[i].gaps.push(end) }
+}
+
+priv fn breakable(mut c: Compiler, id: u32, s: ichor.syntax.Node, move labels: Vec<u32>) fails { CompileError } {
+  open_control(mut c, Control { kind: .Target, labels, loops: s.kind != .Switch, breakable: true })
+  match s.kind {
+    .While => {
+      let start = here(c)
+      let end = branch(mut c, s.a, false)?
+      statement(mut c, s.b)?
+      patch_continues(mut c)
+      jump_back(mut c, .Jump, 0, start)
+      patch_here(mut c, end)
+    }
+    .DoWhile => {
+      let start = here(c)
+      statement(mut c, s.a)?
+      patch_continues(mut c)
+      let again = branch(mut c, s.b, true)?
+      patch_all(mut c, again, start)
+    }
+    .For => for_statement(mut c, id, s)?
+    .ForIn => for_in(mut c, id, s)?
+    .ForOf => for_of(mut c, id, s)?
+    _ => switch_statement(mut c, id, s)?
+  }
+  close_target(mut c)
+}
+
+priv fn for_statement(mut c: Compiler, id: u32, s: ichor.syntax.Node) fails { CompileError } {
+  let scope = scope_of(c, id)
+  open_scope(mut c, scope)
+  let first = item(c, s.a, 0)
+  let check = item(c, s.a, 1)
+  let step = item(c, s.a, 2)
+  if first != 0 {
+    if node(c, first).kind == .VariableDeclaration { statement(mut c, first)? } else { effect(mut c, first)? }
+  }
+  copy_bindings(mut c, scope)
+  let start = here(c)
+  let end: Vec<u64> = if check == 0 { [] } else { branch(mut c, check, false)? }
+  statement(mut c, s.c)?
+  patch_continues(mut c)
+  copy_bindings(mut c, scope)
+  if step != 0 { effect(mut c, step)? }
+  jump_back(mut c, .Jump, 0, start)
+  patch_here(mut c, end)
+}
+
+priv fn copy_bindings(mut c: Compiler, scope: u32) {
+  if scope == 0 { return }
+  let id = c.scopes.scopes[scope.to_u64()].first
+  while id != 0 {
+    let variable = c.scopes.variables[id.to_u64()]
+    if variable.captured && variable.kind == .Let {
+      if locate(mut c, id) is .Cell(register) { emit_one(mut c, .CopyCell, register) }
+    }
+    id = variable.next
+  }
+}
+
+priv fn bind_loop(mut c: Compiler, id: u32, s: ichor.syntax.Node, value: u16) fails { CompileError } {
+  let head = node(c, s.a)
+  if head.kind != .VariableDeclaration {
+    store_target(mut c, s.a, value, false)?
+    return
+  }
+  let scope = scope_of(c, id)
+  if scope != 0 { reset_scope(mut c, scope) }
+  store_target(mut c, node(c, item(c, head.a, 0)).a, value, true)?
+}
+
+priv fn reset_scope(mut c: Compiler, scope: u32) {
+  let id = c.scopes.scopes[scope.to_u64()].first
+  while id != 0 {
+    if locate(mut c, id) is .Cell(register) { let _ = emit_full(mut c, .NewCell, 1, register, 0, 0) }
+    id = c.scopes.variables[id.to_u64()].next
+  }
+}
+
+priv fn for_in(mut c: Compiler, id: u32, s: ichor.syntax.Node) fails { CompileError } {
+  open_scope(mut c, scope_of(c, id))
+  let head = node(c, s.a)
+  if head.kind == .VariableDeclaration && node(c, item(c, head.a, 0)).b != 0 { declaration(mut c, head)? }
+  let iterator = allocate(mut c)
+  let value = allocate(mut c)
+  let done = allocate(mut c)
+  expression(mut c, s.b, value)?
+  emit(mut c, .ForIn, iterator, value, 0)
+  let start = here(c)
+  emit(mut c, .ForInNext, value, iterator, done)
+  let end = jump(mut c, .JumpTrue, done)
+  bind_loop(mut c, id, s, value)?
+  statement(mut c, s.c)?
+  patch_continues(mut c)
+  jump_back(mut c, .Jump, 0, start)
+  patch(mut c, end)
+}
+
+priv fn for_of(mut c: Compiler, id: u32, s: ichor.syntax.Node) fails { CompileError } {
+  let asynchronous = s.has(ichor.syntax.FLAG_AWAIT)
+  open_scope(mut c, scope_of(c, id))
+  let iterator = allocate_many(mut c, 3)
+  let done = iterator + 2
+  let value = allocate(mut c)
+  expression(mut c, s.b, value)?
+  c.position = node(c, s.b).span.start
+  emit(mut c, if asynchronous { .GetAsyncIterator } else { .GetIterator }, iterator, value, 0)
+  open_control(mut c, Control { kind: .Iterator, labels: [], register: iterator, asynchronous })
+  let start = here(c)
+  emit_one(mut c, .True, done)
+  if asynchronous {
+    let top = mark(c)
+    let base = allocate_many(mut c, 2)
+    emit_move(mut c, base, iterator + 1)
+    emit_move(mut c, base + 1, iterator)
+    emit(mut c, .Call, value, base, 0)
+    release(mut c, top)
+    emit_one(mut c, .Await, value)
+    emit(mut c, .IteratorUnwrap, value, value, done)
+  } else {
+    emit(mut c, .IteratorNext, value, iterator, done)
+  }
+  let end = jump(mut c, .JumpTrue, done)
+  bind_loop(mut c, id, s, value)?
+  statement(mut c, s.c)?
+  patch_continues(mut c)
+  jump_back(mut c, .Jump, 0, start)
+  let finish = here(c)
+  let _ = close_control(mut c)
+  let thrown = allocate(mut c)
+  add_handler(mut c, start, finish, thrown)
+  let skip = jump(mut c, .JumpTrue, done)
+  let _ = emit_full(mut c, .IteratorCloseQuietly, if asynchronous { 1 } else { 0 }, iterator, 0, 0)
+  patch(mut c, skip)
+  let _ = emit_full(mut c, .Throw, 1, thrown, 0, 0)
+  patch(mut c, end)
+}
+
+priv fn switch_statement(mut c: Compiler, id: u32, s: ichor.syntax.Node) fails { CompileError } {
+  let value = allocate(mut c)
+  expression(mut c, s.a, value)?
+  open_scope(mut c, scope_of(c, id))
+  let total = count(c, s.b)
+  for i in 0..total {
+    let list = node(c, item(c, s.b, i)).b
+    for n in 0..count(c, list) {
+      let function = hoisted_function(c, item(c, list, n))
+      if function != 0 { define_function(mut c, function)? }
+    }
+  }
+  let entries: Vec<u64> = []
+  let fallback = total
+  for i in 0..total {
+    let case = node(c, item(c, s.b, i))
+    if case.a == 0 {
+      fallback = i
+      entries.push(0)
+      continue
+    }
+    let top = mark(c)
+    let check = allocate(mut c)
+    expression(mut c, case.a, check)?
+    emit(mut c, .StrictEqual, check, value, check)
+    release(mut c, top)
+    entries.push(jump(mut c, .JumpTrue, check))
+  }
+  let otherwise = jump(mut c, .Jump, 0)
+  for i in 0..total {
+    let case = node(c, item(c, s.b, i))
+    if i == fallback { patch(mut c, otherwise) } else { patch(mut c, entries[i]) }
+    for n in 0..count(c, case.b) { statement(mut c, item(c, case.b, n))? }
+  }
+  if fallback == total { patch(mut c, otherwise) }
+}
+
+priv fn try_statement(mut c: Compiler, s: ichor.syntax.Node) fails { CompileError } {
+  if s.c == 0 {
+    try_catch(mut c, s)?
+    return
+  }
+  let register = allocate_many(mut c, 2)
+  open_control(mut c, Control { kind: .Finally, labels: [], register })
+  let start = here(c)
+  if s.b == 0 { statement(mut c, s.a)? } else { try_catch(mut c, s)? }
+  load_constant(mut c, register, Value.integer(0))
+  let finish = here(c)
+  let normal = jump(mut c, .Jump, 0)
+  let control = close_control(mut c)
+  add_handler(mut c, start, finish, register + 1)
+  load_constant(mut c, register, Value.integer(1))
+  patch(mut c, normal)
+  patch_here(mut c, control.breaks)
+  statement(mut c, s.c)?
+  let check = allocate(mut c)
+  for i in 0..control.exits.len() {
+    load_constant(mut c, check, Value.integer(i.to_i32() + 2))
+    emit(mut c, .StrictEqual, check, check, register)
+    let skip = jump(mut c, .JumpFalse, check)
+    leave(mut c, control.exits[i], register + 1)
+    patch(mut c, skip)
+  }
+  load_constant(mut c, check, Value.integer(1))
+  emit(mut c, .StrictEqual, check, check, register)
+  let skip = jump(mut c, .JumpFalse, check)
+  let _ = emit_full(mut c, .Throw, 1, register + 1, 0, 0)
+  patch(mut c, skip)
+}
+
+priv fn try_catch(mut c: Compiler, s: ichor.syntax.Node) fails { CompileError } {
+  let thrown = allocate(mut c)
+  open_control(mut c, Control { kind: .Catch, labels: [] })
+  let start = here(c)
+  statement(mut c, s.a)?
+  let finish = here(c)
+  let end = jump(mut c, .Jump, 0)
+  let control = close_control(mut c)
+  let from = start
+  for i in 0..control.gaps.len() / 2 {
+    if control.gaps[i * 2] > from { add_handler(mut c, from, control.gaps[i * 2], thrown) }
+    from = control.gaps[i * 2 + 1]
+  }
+  if finish > from { add_handler(mut c, from, finish, thrown) }
+  let clause = node(c, s.b)
+  open_scope(mut c, scope_of(c, s.b))
+  if clause.a != 0 { store_target(mut c, clause.a, thrown, true)? }
+  statements(mut c, node(c, clause.b).a)?
+  patch(mut c, end)
+}

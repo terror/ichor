@@ -7,6 +7,7 @@ pub struct Text {
   priv left: u32 = 0
   priv right: u32 = 0
   priv next: u32 = 0
+  priv hash: u64 = 0
   pub interned: bool = false
   pub marked: bool = false
 }
@@ -186,6 +187,7 @@ pub fn Heap.intern(mut heap: Heap, string: Value) -> u32 {
   }
   heap.strings[id.to_u64()].interned = true
   heap.strings[id.to_u64()].next = first
+  heap.strings[id.to_u64()].hash = hash
   heap.names.insert(hash, id)
   id
 }
