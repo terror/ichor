@@ -1,0 +1,162 @@
+namespace ichor
+
+priv struct Decimal {
+  digits: Vec<u8>
+  point: i64
+}
+
+priv fn shortest(number: f64) -> Decimal {
+  let text = "$number"
+  let digits: Vec<u8> = []
+  let point: i64 = 0
+  let seen_point = false
+  let exponent: i64 = 0
+  let i: u64 = 0
+  while i < text.len() {
+    let byte = text.byte(i)
+    if byte == '.' {
+      seen_point = true
+    } else if byte == 'e' || byte == 'E' {
+      let negative = text.byte(i + 1) == '-'
+      let at = if text.byte(i + 1) == '-' || text.byte(i + 1) == '+' { i + 2 } else { i + 1 }
+      while at < text.len() {
+        exponent = exponent * 10 + (text.byte(at) - '0').to_i64()
+        at += 1
+      }
+      if negative { exponent = -exponent }
+      break
+    } else if byte >= '0' && byte <= '9' {
+      if digits.is_empty() && byte == '0' {
+        if seen_point { point -= 1 }
+      } else {
+        digits.push(byte)
+        if !seen_point { point += 1 }
+      }
+    }
+    i += 1
+  }
+  while !digits.is_empty() && digits[digits.len() - 1] == '0' { let _ = digits.try_pop() }
+  Decimal { digits, point: point + exponent }
+}
+
+priv fn push_digits(mut text: str, digits: Vec<u8>, from: u64, to: u64) {
+  for i in from..to { text.push_scalar(digits[i].to_u32()) }
+}
+
+priv fn push_zeros(mut text: str, amount: i64) {
+  for _ in 0..amount { text.push("0") }
+}
+
+pub fn number_text(number: f64) -> str {
+  if number != number { return "NaN" }
+  if number == 0.0 { return "0" }
+  if number < 0.0 { return "-${number_text(-number)}" }
+  if !number.is_finite() { return "Infinity" }
+  let integer = number.to_i64()
+  if number < 1000000000000000.0 && integer.to_f64() == number { return "$integer" }
+  let decimal = shortest(number)
+  let count = decimal.digits.len().to_i64()
+  let point = decimal.point
+  let text = ""
+  if count <= point && point <= 21 {
+    push_digits(mut text, decimal.digits, 0, decimal.digits.len())
+    push_zeros(mut text, point - count)
+  } else if point > 0 && point <= 21 {
+    push_digits(mut text, decimal.digits, 0, point.to_u64())
+    text.push(".")
+    push_digits(mut text, decimal.digits, point.to_u64(), decimal.digits.len())
+  } else if point > -6 && point <= 0 {
+    text.push("0.")
+    push_zeros(mut text, -point)
+    push_digits(mut text, decimal.digits, 0, decimal.digits.len())
+  } else {
+    push_digits(mut text, decimal.digits, 0, 1)
+    if count > 1 {
+      text.push(".")
+      push_digits(mut text, decimal.digits, 1, decimal.digits.len())
+    }
+    let exponent = point - 1
+    text.push(if exponent < 0 { "e-" } else { "e+" })
+    text.push("${if exponent < 0 { -exponent } else { exponent }}")
+  }
+  text
+}
+
+priv fn digit_of(byte: u8) -> u32 {
+  if byte >= '0' && byte <= '9' { return (byte - '0').to_u32() }
+  if byte >= 'a' && byte <= 'z' { return (byte - 'a').to_u32() + 10 }
+  if byte >= 'A' && byte <= 'Z' { return (byte - 'A').to_u32() + 10 }
+  99
+}
+
+priv fn trim_space(text: [u8]) -> [u8] {
+  let start: u64 = 0
+  let end = text.len()
+  while start < end {
+    let scalar = ichor.syntax.decode(text, start)
+    if !ichor.syntax.is_space(scalar.value) && !ichor.syntax.is_line_terminator(scalar.value) { break }
+    start += scalar.width
+  }
+  while end > start {
+    let at = end - 1
+    while at > start && text[at] & 0xc0 == 0x80 { at -= 1 }
+    let scalar = ichor.syntax.decode(text, at)
+    if !ichor.syntax.is_space(scalar.value) && !ichor.syntax.is_line_terminator(scalar.value) { break }
+    end = at
+  }
+  text[start..end]
+}
+
+priv fn decimal_prefix(text: [u8]) -> u64 {
+  let at: u64 = 0
+  let digits: u64 = 0
+  while at < text.len() && text[at] >= '0' && text[at] <= '9' {
+    at += 1
+    digits += 1
+  }
+  if at < text.len() && text[at] == '.' {
+    let next = at + 1
+    while next < text.len() && text[next] >= '0' && text[next] <= '9' {
+      next += 1
+      digits += 1
+    }
+    if digits > 0 { at = next }
+  }
+  if digits == 0 { return 0 }
+  if at < text.len() && (text[at] == 'e' || text[at] == 'E') {
+    let next = at + 1
+    if next < text.len() && (text[next] == '+' || text[next] == '-') { next += 1 }
+    let first = next
+    while next < text.len() && text[next] >= '0' && text[next] <= '9' { next += 1 }
+    if next > first { at = next }
+  }
+  at
+}
+
+priv fn string_to_number(text: [u8]) -> f64 {
+  let text = trim_space(text)
+  if text.is_empty() { return 0.0 }
+  if text.len() > 2 && text[0] == '0' {
+    let radix: u32 = match text[1] {
+      'x' | 'X' => 16
+      'o' | 'O' => 8
+      'b' | 'B' => 2
+      _ => 0
+    }
+    if radix != 0 {
+      let value = 0.0
+      for i in 2..text.len() {
+        let digit = digit_of(text[i])
+        if digit >= radix { return std.f64.NAN }
+        value = value * radix.to_f64() + digit.to_f64()
+      }
+      return value
+    }
+  }
+  let negative = text[0] == '-'
+  let body = if negative || text[0] == '+' { text[1..text.len()] } else { text }
+  if body.len() == 8 && std.text.from_utf8_lossy(body) == "Infinity" { return if negative { -std.f64.INFINITY } else { std.f64.INFINITY } }
+  if body.is_empty() || decimal_prefix(body) != body.len() { return std.f64.NAN }
+  let value = ichor.syntax.parse_decimal(body)
+  if negative { -value } else { value }
+}

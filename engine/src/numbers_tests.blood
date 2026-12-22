@@ -1,0 +1,25 @@
+namespace ichor
+
+test "numbers are written like JavaScript" {
+  let cases: [(f64, str); 9] = [
+    (0.1, "0.1"),
+    (-0.0, "0"),
+    (100.0, "100"),
+    (123456789012345680000.0, "123456789012345680000"),
+    (1e21, "1e+21"),
+    (1.5e300, "1.5e+300"),
+    (0.000001, "0.000001"),
+    (0.0000001, "1e-7"),
+    (-1.25, "-1.25"),
+  ]
+  for case in cases { assert number_text(case.0) == case.1 }
+}
+
+test "strings are read as numbers" {
+  let cases: [(str, f64); 7] = [(" 12 ", 12.0), ("", 0.0), ("0x1f", 31.0), ("-.5", -0.5), ("1e3", 1000.0), ("5.", 5.0), ("-Infinity", -std.f64.INFINITY)]
+  for case in cases { assert string_to_number(case.0) == case.1 }
+  for text in ["foo", "1_0", "0x", "1e", "."] {
+    let value = string_to_number(text)
+    assert value != value
+  }
+}
