@@ -27,7 +27,7 @@ function table(name, values) {
   const lines = []
 
   for (let i = 0; i < values.length; i += 12) {
-    lines.push(`    ${values.slice(i, i + 12).join(', ')},`)
+    lines.push(`  ${values.slice(i, i + 12).join(', ')},`)
   }
 
   return `priv const ${name}: [u32; ${values.length}] = [\n${lines.join('\n')}\n]\n`
