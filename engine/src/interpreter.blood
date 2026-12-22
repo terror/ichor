@@ -13,6 +13,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
     let pc = vm.frames[index].pc.to_u64()
     let keys = vm.program.codes[code].keys.to_u64()
     let strict = vm.program.codes[code].strict
+    vm.top = base + vm.program.codes[code].registers.to_u64()
     while true {
       let i = vm.program.instructions[pc]
       vm.pc = pc
@@ -526,6 +527,23 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           if vm.stack[a].is_nullish() {
             let text = display(mut vm, vm.stack[a])
             fail type_error(mut vm, "Cannot destructure '$text' as it is $text.")
+          }
+        }
+        .Step => {
+          vm.frames[index].pc = pc.to_u32()
+          let top = vm.top
+          match step(mut vm, base)? {
+            .Finish => {
+              let value = vm.result
+              if complete(mut vm, value)? { return .Done }
+              break
+            }
+            .Call => {
+              let staged = vm.staged
+              if begin_call(mut vm, staged, Landing { delivery: .Register, dst: 0 })? { break }
+              vm.top = top
+            }
+            .Again => {}
           }
         }
       }

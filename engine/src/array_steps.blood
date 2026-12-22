@@ -1,0 +1,388 @@
+namespace ichor
+
+priv const ARRAY_EACH: [(str, u32); 12] = [
+  ("forEach", 1),
+  ("map", 1),
+  ("filter", 1),
+  ("some", 1),
+  ("every", 1),
+  ("find", 1),
+  ("findIndex", 1),
+  ("findLast", 1),
+  ("findLastIndex", 1),
+  ("reduce", 1),
+  ("reduceRight", 1),
+  ("flatMap", 1),
+]
+
+priv fn element_at(mut vm: Vm, list: Value, index: u64, checked: bool) -> Value fails { Throw } {
+  let id = list.id().to_u64()
+  if index < vm.heap.objects[id].elements.len() {
+    let value = vm.heap.objects[id].elements[index]
+    if value != HOLE { return value }
+  }
+  let key = index_key(mut vm, index)
+  if checked && !has(mut vm, list, key) { return HOLE }
+  get(mut vm, list, key)?
+}
+
+priv fn array_each(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
+  let searching = kind >= 5 && kind <= 8
+  let folding = kind == 9 || kind == 10
+  let backward = kind == 7 || kind == 8 || kind == 10
+  if vm.stack[base + STAGE] == Value.integer(0) {
+    let list = to_object(mut vm, vm.stack[base + SELF])?
+    vm.stack[base + LIST] = list
+    let length = length_of(mut vm, list)?
+    vm.stack[base + LENGTH] = Value.count(length)
+    check_callable(mut vm, vm.stack[base + FIRST])?
+    vm.stack[base + OUTPUT] = match kind {
+      1 => array_species(mut vm, list, length)?
+      2 | 11 => array_species(mut vm, list, 0)?
+      9 | 10 => if counter(vm, base + COUNT) > 1 { vm.stack[base + SECOND] } else { HOLE }
+      _ => UNDEFINED
+    }
+    vm.stack[base + INDEX] = Value.integer(0)
+    vm.stack[base + TOTAL] = Value.integer(0)
+    vm.stack[base + STAGE] = Value.integer(1)
+  }
+  let list = vm.stack[base + LIST]
+  let length = counter(vm, base + LENGTH)
+  let visited = counter(vm, base + INDEX)
+  if vm.stack[base + STAGE] == Value.integer(2) {
+    let result = vm.stack[base + RESULT]
+    let current = vm.stack[base + CURRENT]
+    let output = vm.stack[base + OUTPUT]
+    let index = if backward { length - visited } else { visited - 1 }
+    match kind {
+      0 => {}
+      1 => {
+        let key = index_key(mut vm, index)
+        define_value(mut vm, output, key, result)?
+      }
+      2 => {
+        if to_boolean(vm, result) {
+          let total = counter(vm, base + TOTAL)
+          let key = index_key(mut vm, total)
+          define_value(mut vm, output, key, current)?
+          vm.stack[base + TOTAL] = Value.count(total + 1)
+        }
+      }
+      3 => if to_boolean(vm, result) { return finish(mut vm, TRUE) }
+      4 => if !to_boolean(vm, result) { return finish(mut vm, FALSE) }
+      5 | 7 => if to_boolean(vm, result) { return finish(mut vm, current) }
+      6 | 8 => if to_boolean(vm, result) { return finish(mut vm, Value.count(index)) }
+      9 | 10 => { vm.stack[base + OUTPUT] = result }
+      _ => { vm.stack[base + TOTAL] = Value.count(flatten_element(mut vm, output, result, counter(vm, base + TOTAL), 1, 0)?) }
+    }
+    vm.stack[base + STAGE] = Value.integer(1)
+  }
+  for n in visited..length {
+    if n - visited == PATIENCE {
+      vm.stack[base + INDEX] = Value.count(n)
+      return .Again
+    }
+    let index = if backward { length - 1 - n } else { n }
+    let value = element_at(mut vm, list, index, !searching)?
+    if value == HOLE { continue }
+    if folding && vm.stack[base + OUTPUT] == HOLE {
+      vm.stack[base + OUTPUT] = value
+      continue
+    }
+    vm.stack[base + INDEX] = Value.count(n + 1)
+    vm.stack[base + CURRENT] = value
+    vm.stack[base + STAGE] = Value.integer(2)
+    let callback = vm.stack[base + FIRST]
+    if folding { return stage(mut vm, callback, UNDEFINED, [vm.stack[base + OUTPUT], value, Value.count(index), list]) }
+    return stage(mut vm, callback, vm.stack[base + SECOND], [value, Value.count(index), list])
+  }
+  let output = vm.stack[base + OUTPUT]
+  if output == HOLE { fail type_error(mut vm, "Reduce of empty array with no initial value") }
+  finish(mut vm, match kind {
+    3 => FALSE
+    4 => TRUE
+    6 | 8 => Value.integer(-1)
+    _ => output
+  })
+}
+
+priv fn flatten_element(mut vm: Vm, target: Value, element: Value, at: u64, depth: u64, level: u64) -> u64 fails { Throw } {
+  if depth == 0 || kind_of(vm, element) != .Array {
+    let key = index_key(mut vm, at)
+    define_value(mut vm, target, key, element)?
+    return at + 1
+  }
+  flatten(mut vm, target, element, at, depth - 1, level)?
+}
+
+priv fn flatten(mut vm: Vm, target: Value, source: Value, at: u64, depth: u64, level: u64) -> u64 fails { Throw } {
+  if level > 1000 { fail range_error(mut vm, "Maximum call stack size exceeded") }
+  let length = length_of(mut vm, source)?
+  let at = at
+  for i in 0..length {
+    let element = element_at(mut vm, source, i, true)?
+    if element != HOLE { at = flatten_element(mut vm, target, element, at, depth, level + 1)? }
+  }
+  at
+}
+
+priv fn array_sort(mut vm: Vm, base: u64, copies: bool) -> Step fails { Throw } {
+  let compare = vm.stack[base + FIRST]
+  if vm.stack[base + STAGE] == Value.integer(0) {
+    if compare != UNDEFINED && !is_callable(vm, compare) { fail type_error(mut vm, "The comparison function must be either a function or undefined") }
+    let list = to_object(mut vm, vm.stack[base + SELF])?
+    vm.stack[base + LIST] = list
+    let length = length_of(mut vm, list)?
+    if copies && length > 4294967295 { fail range_error(mut vm, "Invalid array length") }
+    vm.stack[base + LENGTH] = Value.count(length)
+    vm.stack[base + INDEX] = Value.integer(0)
+    vm.stack[base + TOTAL] = Value.integer(0)
+    vm.stack[base + VALUES] = new_array(mut vm, [])
+    vm.stack[base + STAGE] = Value.integer(1)
+  }
+  let list = vm.stack[base + LIST]
+  let length = counter(vm, base + LENGTH)
+  if vm.stack[base + STAGE] == Value.integer(1) {
+    let first = counter(vm, base + INDEX)
+    let values = vm.stack[base + VALUES].id().to_u64()
+    let last = std.num.min(length, first + PATIENCE)
+    for i in first..last {
+      let value = element_at(mut vm, list, i, !copies)?
+      if value == HOLE { continue }
+      if value == UNDEFINED { vm.stack[base + TOTAL] = Value.count(counter(vm, base + TOTAL) + 1) } else {
+        vm.heap.allocated += 8
+        vm.heap.objects[values].elements.push(value)
+      }
+    }
+    vm.stack[base + INDEX] = Value.count(last)
+    if last < length { return .Again }
+    if compare == UNDEFINED {
+      sort_texts(mut vm, values)?
+      vm.stack[base + STAGE] = Value.integer(4)
+    } else {
+      vm.stack[base + SPARE] = new_array(mut vm, vm.heap.objects[values].elements.clone())
+      vm.heap.allocated += vm.heap.objects[values].elements.len() * 8
+      vm.stack[base + WIDTH] = Value.integer(1)
+      begin_run(mut vm, base, 0)
+      vm.stack[base + STAGE] = Value.integer(2)
+    }
+  }
+  if vm.stack[base + STAGE] != Value.integer(4) {
+    if merge_step(mut vm, base, compare)? { return .Call }
+    vm.stack[base + STAGE] = Value.integer(4)
+  }
+  write_sorted(mut vm, base, copies)?
+}
+
+priv fn begin_run(mut vm: Vm, base: u64, low: u64) {
+  let count = vm.heap.objects[vm.stack[base + VALUES].id().to_u64()].elements.len()
+  vm.stack[base + LOW] = Value.count(low)
+  vm.stack[base + LEFT] = Value.count(low)
+  vm.stack[base + RIGHT] = Value.count(std.num.min(low + counter(vm, base + WIDTH), count))
+}
+
+priv fn merge_step(mut vm: Vm, base: u64, compare: Value) -> bool fails { Throw } {
+  let decided = vm.stack[base + STAGE] == Value.integer(3)
+  let order = if decided { to_number(mut vm, vm.stack[base + RESULT])? } else { 0.0 }
+  vm.stack[base + STAGE] = Value.integer(2)
+  while true {
+    let values = vm.stack[base + VALUES].id().to_u64()
+    let spare = vm.stack[base + SPARE].id().to_u64()
+    let count = vm.heap.objects[values].elements.len()
+    let width = counter(vm, base + WIDTH)
+    let low = counter(vm, base + LOW)
+    if width >= count { return false }
+    if low >= count {
+      let source = vm.stack[base + VALUES]
+      vm.stack[base + VALUES] = vm.stack[base + SPARE]
+      vm.stack[base + SPARE] = source
+      vm.stack[base + WIDTH] = Value.count(width * 2)
+      begin_run(mut vm, base, 0)
+      continue
+    }
+    let left = counter(vm, base + LEFT)
+    let right = counter(vm, base + RIGHT)
+    let middle = std.num.min(low + width, count)
+    let high = std.num.min(low + width * 2, count)
+    if left >= middle && right >= high {
+      begin_run(mut vm, base, high)
+      continue
+    }
+    let contested = left < middle && right < high
+    if contested && !decided {
+      let first = vm.heap.objects[values].elements[left]
+      let second = vm.heap.objects[values].elements[right]
+      vm.stack[base + STAGE] = Value.integer(3)
+      let _ = stage(mut vm, compare, UNDEFINED, [first, second])
+      return true
+    }
+    let takes_left = if contested { !(order > 0.0) } else { left < middle }
+    if contested { decided = false }
+    vm.heap.objects[spare].elements[left + right - middle] = vm.heap.objects[values].elements[if takes_left { left } else { right }]
+    if takes_left { vm.stack[base + LEFT] = Value.count(left + 1) } else { vm.stack[base + RIGHT] = Value.count(right + 1) }
+  }
+  false
+}
+
+priv fn sort_texts(mut vm: Vm, values: u64) fails { Throw } {
+  let source: Vec<(Value, Value)> = []
+  let start = vm.top
+  let count = vm.heap.objects[values].elements.len()
+  for i in 0..count {
+    let value = vm.heap.objects[values].elements[i]
+    source.push((to_text(mut vm, value)?, value))
+  }
+  vm.top = start
+  let target = source.clone()
+  let width: u64 = 1
+  while width < count {
+    let low: u64 = 0
+    while low < count {
+      let middle = std.num.min(low + width, count)
+      let high = std.num.min(low + width * 2, count)
+      let left = low
+      let right = middle
+      for i in low..high {
+        if left < middle && (right >= high || vm.heap.compare_text(source[left].0, source[right].0) != .Greater) {
+          target[i] = source[left]
+          left += 1
+        } else {
+          target[i] = source[right]
+          right += 1
+        }
+      }
+      low = high
+    }
+    std.mem.swap(mut source, mut target)
+    width *= 2
+  }
+  for i in 0..count { vm.heap.objects[values].elements[i] = source[i].1 }
+}
+
+priv fn write_sorted(mut vm: Vm, base: u64, copies: bool) -> Step fails { Throw } {
+  let sorted = vm.stack[base + VALUES]
+  let missing = counter(vm, base + TOTAL)
+  let list = vm.stack[base + LIST]
+  let id = sorted.id().to_u64()
+  if vm.stack[base + CURRENT] == UNDEFINED {
+    vm.heap.allocated += missing * 8
+    for _ in 0..missing { vm.heap.objects[id].elements.push(UNDEFINED) }
+    if copies { return finish(mut vm, sorted) }
+    let count = vm.heap.objects[id].elements.len()
+    for i in 0..count {
+      let key = index_key(mut vm, i)
+      set(mut vm, list, key, vm.heap.objects[id].elements[i], true)?
+    }
+    vm.stack[base + CURRENT] = Value.count(count)
+  }
+  let first = counter(vm, base + CURRENT)
+  let length = counter(vm, base + LENGTH)
+  let last = std.num.max(first, std.num.min(length, first + PATIENCE))
+  for i in first..last {
+    let key = index_key(mut vm, i)
+    if has(mut vm, list, key) { delete_strict(mut vm, list, i)? }
+  }
+  vm.stack[base + CURRENT] = Value.count(last)
+  if last < length { return .Again }
+  finish(mut vm, list)
+}
+
+priv fn array_at(mut vm: Vm, object: Value, call: Call) -> Value fails { Throw } {
+  let length = length_of(mut vm, object)?
+  let position = to_integer_or_infinity(mut vm, argument(vm, call, 0))?
+  let position = if position < 0.0 { length.to_f64() + position } else { position }
+  if position < 0.0 || position >= length.to_f64() { return UNDEFINED }
+  element_at(mut vm, object, position.to_u64(), false)?
+}
+
+priv fn check_sized(mut vm: Vm, length: u64) fails { Throw } {
+  if length > 4294967295 { fail range_error(mut vm, "Invalid array length") }
+}
+
+priv fn array_flat(mut vm: Vm, object: Value, call: Call) -> Value fails { Throw } {
+  let length = length_of(mut vm, object)?
+  let depth = argument(vm, call, 0)
+  let depth = if depth == UNDEFINED { 1.0 } else { to_integer_or_infinity(mut vm, depth)? }
+  let depth = if depth <= 0.0 { 0 } else { std.num.min(depth, 1e9).to_u64() }
+  let result = array_species(mut vm, object, 0)?
+  let at: u64 = 0
+  for i in 0..length {
+    let element = element_at(mut vm, object, i, true)?
+    if element != HOLE { at = flatten_element(mut vm, result, element, at, depth, 0)? }
+  }
+  result
+}
+
+priv fn array_copied(mut vm: Vm, object: Value, call: Call) -> Value fails { Throw } {
+  let length = length_of(mut vm, object)?
+  if call.magic == 15 {
+    check_sized(mut vm, length)?
+    let elements: Vec<Value> = []
+    for i in 0..length { elements.push(element_at(mut vm, object, length - 1 - i, false)?) }
+    return new_array(mut vm, move elements)
+  }
+  if call.magic == 17 {
+    let position = to_integer_or_infinity(mut vm, argument(vm, call, 0))?
+    let index = if position < 0.0 { length.to_f64() + position } else { position }
+    if index < 0.0 || index >= length.to_f64() {
+      let shown = number_text(position)
+      fail range_error(mut vm, "Invalid index : $shown")
+    }
+    check_sized(mut vm, length)?
+    let elements: Vec<Value> = []
+    for i in 0..length { elements.push(if i == index.to_u64() { argument(vm, call, 1) } else { element_at(mut vm, object, i, false)? }) }
+    return new_array(mut vm, move elements)
+  }
+  let start = relative(mut vm, argument(vm, call, 0), length, 0)?
+  let removed = if call.count == 0 { 0 } else if call.count == 1 { length - start } else {
+    let number = to_integer_or_infinity(mut vm, argument(vm, call, 1))?
+    if number <= 0.0 { 0 } else if number > (length - start).to_f64() { length - start } else { number.to_u64() }
+  }
+  let added = if call.count > 2 { call.count - 2 } else { 0 }
+  if length - removed + added > MAX_LENGTH { fail type_error(mut vm, "Invalid array length") }
+  check_sized(mut vm, length - removed + added)?
+  let elements: Vec<Value> = []
+  for i in 0..start { elements.push(element_at(mut vm, object, i, false)?) }
+  for i in 0..added { elements.push(argument(vm, call, i + 2)) }
+  for i in start + removed..length { elements.push(element_at(mut vm, object, i, false)?) }
+  new_array(mut vm, move elements)
+}
+
+priv fn array_copy_within(mut vm: Vm, object: Value, call: Call) -> Value fails { Throw } {
+  let length = length_of(mut vm, object)?
+  let to = relative(mut vm, argument(vm, call, 0), length, 0)?
+  let from = relative(mut vm, argument(vm, call, 1), length, 0)?
+  let end = relative(mut vm, argument(vm, call, 2), length, length)?
+  let count = std.num.min(if end > from { end - from } else { 0 }, length - to)
+  let backward = from < to && to < from + count
+  for n in 0..count {
+    let i = if backward { count - 1 - n } else { n }
+    move_element(mut vm, object, from + i, to + i)?
+  }
+  object
+}
+
+priv fn array_text(mut vm: Vm, object: Value, local: bool) -> Value fails { Throw } {
+  if !local {
+    let key = vm.heap.name("join")
+    let join = get(mut vm, object, key)?
+    if is_callable(vm, join) { return invoke(mut vm, join, object, [])? }
+    let tag = object_tag(mut vm, object)?
+    return vm.heap.string("[object $tag]")
+  }
+  let length = length_of(mut vm, object)?
+  let comma = vm.heap.string(",")
+  let key = vm.heap.name("toLocaleString")
+  let result = Value.string(EMPTY_STRING)
+  for i in 0..length {
+    if i > 0 { result = vm.heap.concat(result, comma) }
+    let value = element_at(mut vm, object, i, false)?
+    if value.is_nullish() { continue }
+    let convert = get(mut vm, value, key)?
+    check_callable(mut vm, convert)?
+    let text = invoke(mut vm, convert, value, [])?
+    let text = to_text(mut vm, text)?
+    result = vm.heap.concat(result, text)
+  }
+  result
+}

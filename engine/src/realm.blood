@@ -28,6 +28,8 @@ priv enum Native {
   ArrayConstructor
   ArrayIsArray
   Array
+  ArrayEach
+  ArraySort
   StringConstructor
   StringCodes
   String
@@ -156,6 +158,7 @@ pub const SYMBOL_TO_PRIMITIVE: u32 = 3
 pub const SYMBOL_TO_STRING_TAG: u32 = 4
 pub const SYMBOL_SPECIES: u32 = 5
 pub const SYMBOL_SPREADABLE: u32 = 6
+pub const SYMBOL_UNSCOPABLES: u32 = 7
 
 priv const WELL_KNOWN: [str; 13] = [
   "iterator",
@@ -234,6 +237,7 @@ pub fn Vm.new() -> Vm {
     timers: [],
     rejections: [],
     caches: [],
+    staged: Call { callee: UNDEFINED, receiver: UNDEFINED, start: 0, count: 0 },
     output: [],
     thrown: UNDEFINED,
     result: UNDEFINED,
@@ -330,6 +334,7 @@ priv fn constructor(mut vm: Vm, name: str, length: u32, id: Native, magic: u8, p
 }
 
 priv fn build_realm(mut vm: Vm) {
+  build_steps(mut vm)
   let length = vm.heap.extend_shape(0, vm.names.length, CONFIGURABLE)
   vm.realm.function_shape = vm.heap.extend_shape(length, vm.names.name, CONFIGURABLE)
   vm.realm.constructor_shape = vm.heap.extend_shape(vm.realm.function_shape, vm.names.prototype, WRITABLE)
@@ -563,6 +568,14 @@ priv fn build_iterators(mut vm: Vm) {
   method(mut vm, function, "isArray", 1, .ArrayIsArray, 0)
   species_getter(mut vm, function)
   methods(mut vm, prototype, ARRAY_METHODS, .Array)
+  methods(mut vm, prototype, ARRAY_EACH, .ArrayEach)
+  methods(mut vm, prototype, [("sort", 1), ("toSorted", 1)], .ArraySort)
+  let hidden_names = new_object(mut vm, NULL)
+  for name in ["at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast", "findLastIndex", "flat", "flatMap", "includes", "keys", "toReversed", "toSorted", "toSpliced", "values"] {
+    let key = vm.heap.name(name)
+    vm.heap.define(hidden_names.id(), key, TRUE, DEFAULT_FLAGS)
+  }
+  vm.heap.define(prototype.id(), Key.symbol(SYMBOL_UNSCOPABLES), hidden_names, CONFIGURABLE)
   method(mut vm, prototype, "keys", 0, .IteratorOf, 0)
   let values = native(mut vm, "values", 0, .IteratorOf, 1, false)
   vm.realm.array_values = values

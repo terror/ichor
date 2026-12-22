@@ -2,7 +2,7 @@ namespace ichor
 
 priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Throw } {
   match native {
-    .FunctionCall | .FunctionApply | .ReflectApply | .GeneratorNext | .GeneratorReturn | .GeneratorThrow | .Invoke | .Nothing => UNDEFINED
+    .FunctionCall | .FunctionApply | .ReflectApply | .GeneratorNext | .GeneratorReturn | .GeneratorThrow | .Invoke | .Nothing | .ArrayEach | .ArraySort => UNDEFINED
     .FunctionBind => function_bind(mut vm, call)?
     .FunctionText => function_text(mut vm, call)?
     .FunctionHasInstance => Value.boolean(ordinary_instance_of(mut vm, argument(vm, call, 0), call.receiver)?)

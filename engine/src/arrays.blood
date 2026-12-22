@@ -1,6 +1,6 @@
 namespace ichor
 
-priv const ARRAY_METHODS: [(str, u32); 13] = [
+priv const ARRAY_METHODS: [(str, u32); 21] = [
   ("push", 1),
   ("pop", 0),
   ("shift", 0),
@@ -14,6 +14,14 @@ priv const ARRAY_METHODS: [(str, u32); 13] = [
   ("lastIndexOf", 1),
   ("includes", 1),
   ("fill", 1),
+  ("at", 1),
+  ("flat", 0),
+  ("toReversed", 0),
+  ("toSpliced", 2),
+  ("with", 2),
+  ("copyWithin", 2),
+  ("toString", 0),
+  ("toLocaleString", 0),
 ]
 
 priv const MAX_LENGTH: u64 = 9007199254740991
@@ -120,6 +128,11 @@ priv fn array_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
     7 => array_join(mut vm, object, argument(vm, call, 0))?
     8 => array_reverse(mut vm, object)?
     9 | 10 | 11 => array_search(mut vm, object, call)?
+    13 => array_at(mut vm, object, call)?
+    14 => array_flat(mut vm, object, call)?
+    15 | 16 | 17 => array_copied(mut vm, object, call)?
+    18 => array_copy_within(mut vm, object, call)?
+    19 | 20 => array_text(mut vm, object, call.magic == 20)?
     _ => {
       let length = length_of(mut vm, object)?
       let start = relative(mut vm, argument(vm, call, 1), length, 0)?

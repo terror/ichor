@@ -19,7 +19,7 @@ priv fn printed(source: str) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 30] = [
+  let cases: [(str, str); 32] = [
     ("console.log('foo', 1 + 2, [1, 'bar'], { baz: null })", "foo 3 [ 1, 'bar' ] { baz: null }"),
     ("let n = 0; for (let i = 0; i < 5; i++) { if (i === 3) continue; n += i } console.log(n)", "7"),
     ("const f = []; for (let i = 0; i < 3; i++) f.push(() => i); console.log(f.map((g) => g()))", "[ 0, 1, 2 ]"),
@@ -49,6 +49,8 @@ test "programs" {
     ("null.foo", "Uncaught TypeError: Cannot read properties of null (reading 'foo')\n    at 1:6"),
     ("Promise.reject(1)", "Uncaught 1"),
     ("try { (function f() { f() })() } catch (e) { console.log(e.name) }", "RangeError"),
+    ("const f = (n) => n ? [n].map(() => f(n - 1))[0] : 'foo'; console.log(f(1000))", "foo"),
+    ("console.log([3, , 1, undefined, 2].sort((a, b) => a - b), [1, 2, 3].reduceRight((a, b) => a + '-' + b), [[1], 2].flatMap((x) => [x, 0]))", "[ 1, 2, 3, undefined, <1 empty item> ] 3-2-1 [ [ 1 ], 0, 2, 0 ]"),
     ("let x; let x", "SyntaxError: `x` has already been declared"),
   ]
   for case in cases { assert printed(case.0) == case.1 }

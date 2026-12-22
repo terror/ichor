@@ -174,6 +174,7 @@ pub struct Vm {
   priv timers: Vec<Timer>
   priv rejections: Vec<Value>
   priv caches: Vec<Cache>
+  priv staged: Call
   pub output: Vec<Line>
   priv thrown: Value
   priv result: Value
@@ -212,6 +213,7 @@ priv enum Signal { Done, Paused }
 
 priv const MAX_FRAMES: u64 = 10000
 priv const MAX_DEPTH: u32 = 120
+priv const STEP_CODE: u32 = 0
 priv const FIRST_LIMIT: u64 = 64_000_000
 priv const NO_REGISTER: u16 = 0xffff
 
@@ -299,6 +301,8 @@ priv fn begin_call(mut vm: Vm, first: Call, landing: Landing) -> bool fails { Th
         } else if native == .GeneratorNext || native == .GeneratorReturn || native == .GeneratorThrow {
           let mode: u8 = if native == .GeneratorNext { 0 } else if native == .GeneratorThrow { 1 } else { 2 }
           return resume_generator(mut vm, call.receiver, mode, argument(vm, call, 0), landing)?
+        } else if is_step(native) {
+          return enter_step(mut vm, call, landing)?
         } else {
           call.magic = vm.natives[vm.heap.objects[id].data].magic
           let value = call_native(mut vm, native, call)?
@@ -468,6 +472,7 @@ priv fn unwind(mut vm: Vm, floor: u64) -> bool fails { Throw } {
         }
       }
     }
+    if vm.frames[index].code == STEP_CODE && !vm.halted { abandon_step(mut vm, vm.frames[index].base.to_u64()) }
     if vm.frames.try_pop() is .Some(frame) {
       vm.top = frame.base.to_u64()
       let landing = frame.landing

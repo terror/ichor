@@ -1,0 +1,111 @@
+namespace ichor
+
+priv const STEP_REGISTERS: u32 = 24
+
+priv const RESULT: u64 = 0
+priv const SELF: u64 = 1
+priv const FIRST: u64 = 2
+priv const SECOND: u64 = 3
+priv const THIRD: u64 = 4
+priv const COUNT: u64 = 5
+priv const STAGE: u64 = 6
+priv const DONE: u64 = 7
+priv const OPEN: u64 = 8
+priv const LIST: u64 = 9
+priv const LENGTH: u64 = 10
+priv const INDEX: u64 = 11
+priv const OUTPUT: u64 = 12
+priv const CURRENT: u64 = 13
+priv const TOTAL: u64 = 14
+priv const VALUES: u64 = 15
+priv const SPARE: u64 = 16
+priv const WIDTH: u64 = 17
+priv const LOW: u64 = 18
+priv const LEFT: u64 = 19
+priv const RIGHT: u64 = 20
+
+priv const PATIENCE: u64 = 1000
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum Step { Finish, Call, Again }
+
+priv fn is_step(native: Native) -> bool {
+  match native {
+    .ArrayEach | .ArraySort => true
+    _ => false
+  }
+}
+
+priv fn build_steps(mut vm: Vm) {
+  vm.program.sources.push(Source { text: [], hidden: true })
+  vm.program.instructions.push(Instruction { op: .Step })
+  vm.program.instructions.push(Instruction { op: .Jump })
+  for _ in 0..2 {
+    vm.program.positions.push(0)
+    vm.caches.push(Cache { shape: 0, slot: 0 })
+  }
+  vm.program.codes.push(Code { name: Value.string(EMPTY_STRING), kind: .Method, strict: true, registers: STEP_REGISTERS })
+}
+
+priv fn enter_step(mut vm: Vm, call: Call, landing: Landing) -> bool fails { Throw } {
+  if vm.frames.len() >= MAX_FRAMES { fail range_error(mut vm, "Maximum call stack size exceeded") }
+  let base = vm.top
+  let registers = STEP_REGISTERS.to_u64()
+  ensure(mut vm, base + registers + 1)
+  let first = argument(vm, call, 0)
+  let second = argument(vm, call, 1)
+  let third = argument(vm, call, 2)
+  for i in 0..registers { vm.stack[base + i] = UNDEFINED }
+  vm.stack[base + SELF] = call.receiver
+  vm.stack[base + FIRST] = first
+  vm.stack[base + SECOND] = second
+  vm.stack[base + THIRD] = third
+  vm.stack[base + COUNT] = Value.count(call.count)
+  vm.stack[base + STAGE] = Value.integer(0)
+  vm.top = base + registers
+  vm.frames.push(Frame { code: STEP_CODE, pc: 0, base: base.to_u32(), landing, callee: call.callee, target: call.target })
+  true
+}
+
+priv fn step(mut vm: Vm, base: u64) -> Step fails { Throw } {
+  let callee = vm.frames[vm.frames.len() - 1].callee
+  let native = vm.natives[vm.heap.objects[callee.id().to_u64()].data]
+  match native.id {
+    .ArrayEach => array_each(mut vm, base, native.magic)?
+    .ArraySort => array_sort(mut vm, base, native.magic == 1)?
+    _ => .Finish
+  }
+}
+
+priv fn abandon_step(mut vm: Vm, base: u64) {
+  let iterator = vm.stack[base + OPEN]
+  if !iterator.is_object() { return }
+  vm.stack[base + OPEN] = UNDEFINED
+  let thrown = vm.thrown
+  vm.top = base + STEP_REGISTERS.to_u64()
+  let _ = close_iterator_now(mut vm, iterator) ?? UNDEFINED
+  vm.thrown = thrown
+}
+
+priv fn finish(mut vm: Vm, value: Value) -> Step {
+  vm.result = value
+  .Finish
+}
+
+priv fn stage(mut vm: Vm, callee: Value, receiver: Value, arguments: [Value]) -> Step {
+  let start = vm.top
+  ensure(mut vm, start + arguments.len() + 1)
+  for i in 0..arguments.len() { vm.stack[start + i] = arguments[i] }
+  vm.top = start + arguments.len()
+  vm.staged = Call { callee, receiver, start, count: arguments.len() }
+  .Call
+}
+
+priv fn counter(vm: Vm, slot: u64) -> u64 { vm.stack[slot].to_double().to_u64() }
+
+priv fn check_callable(mut vm: Vm, value: Value) fails { Throw } {
+  if is_callable(vm, value) { return }
+  let text = display(mut vm, value)
+  fail type_error(mut vm, "$text is not a function")
+}

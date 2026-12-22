@@ -118,6 +118,7 @@ pub enum Opcode {
   NewTarget
   Callee
   RequireObject
+  Step
 }
 
 @derive(Copy)
