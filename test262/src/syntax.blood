@@ -10,7 +10,11 @@ priv fn check_variant(source: str, options: ichor.syntax.Options, rejected: bool
   let output = ichor.syntax.parse(source, options)
   if output.errors.is_empty() {
     let _ = ichor.syntax.analyze(output.tree)
-    return if rejected { .Fail("$label: accepted invalid source") } else { .Pass }
+    if rejected { return .Fail("$label: accepted invalid source") }
+    let printed = ichor.syntax.parse_bytes(output.tree.print(), options)
+    if !printed.errors.is_empty() { return .Fail("$label: printed source is invalid: ${printed.errors[0].message}") }
+    let shape = ichor.syntax.EstreeOptions { positions: false }
+    return if printed.tree.estree(shape) == output.tree.estree(shape) { .Pass } else { .Fail("$label: printed source has a different tree") }
   }
   if rejected { return .Pass }
   let error = output.errors[0]
