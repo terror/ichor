@@ -42,11 +42,13 @@ priv fn build(mut vm: Vm, name: str, source: [u8], module: u32, unit: Unit) -> M
     fail throw_error(mut vm, .SyntaxError, message)
   }
   let ichor.syntax.Output { tree, .. } = move output
+  let first = vm.program.codes.len()
   let heap = std.mem.replace(mut vm.heap, Heap.empty())
   let program = std.mem.replace(mut vm.program, Program.new())
   let (heap, program, outcome) = compile(move heap, move program, move tree, name, module, unit)
   vm.heap = heap
   vm.program = program
+  for i in first..vm.program.codes.len() { vm.program.codes[i].realm = vm.current }
   while vm.caches.len() < vm.program.instructions.len() { vm.caches.push(Cache { shape: 0, slot: 0 }) }
   match outcome {
     .Ok(code) => code
@@ -215,6 +217,7 @@ pub fn Vm.advance(mut vm: Vm, budget: u64) -> Status {
     }
     vm.fuel = if vm.fuel == 0 { 0 } else { vm.fuel - 1 }
     vm.kept.clear()
+    restore_realm(mut vm)
     if vm.jobs.pop_front() is .Some(job) {
       let threw = try {
         let _ = start_job(mut vm, job)?

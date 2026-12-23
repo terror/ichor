@@ -1,3 +1,0 @@
-built-ins/Proxy/revocable/tco-fn-realm.js
-built-ins/TypedArrayConstructors/internals/DefineOwnProperty/BigInt/detached-buffer-throws-realm.js
-built-ins/TypedArrayConstructors/internals/DefineOwnProperty/detached-buffer-throws-realm.js

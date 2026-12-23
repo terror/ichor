@@ -138,7 +138,8 @@ priv fn date_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
     let primitive = to_primitive(mut vm, first, .Default)?
     if primitive.is_string() { parse_date(vm.heap.text(primitive), vm.zone) } else { to_number(mut vm, primitive)? }
   }
-  let prototype = prototype_from(mut vm, call.target, vm.realm.date)?
+  let fallback = vm.realm.date
+  let prototype = prototype_from(mut vm, call.target, fallback)?
   wrap_primitive(mut vm, .Date, prototype, Value.number(clip_time(time)))
 }
 

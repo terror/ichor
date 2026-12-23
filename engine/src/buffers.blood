@@ -220,7 +220,8 @@ priv fn buffer_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let size = to_index(mut vm, argument(vm, call, 0))?
   let limit = buffer_limit(mut vm, argument(vm, call, 1))?
   if limit is .Some(limit) && size > limit { fail range_error(mut vm, "Invalid array buffer max length") }
-  let prototype = prototype_from(mut vm, call.target, vm.realm.array_buffer)?
+  let fallback = vm.realm.array_buffer
+  let prototype = prototype_from(mut vm, call.target, fallback)?
   if limit is .Some(limit) && limit > MAX_BUFFER { fail range_error(mut vm, "Invalid array buffer max length") }
   let bytes = zeroed(mut vm, size)?
   let result = new_buffer(mut vm, prototype, move bytes)
@@ -703,7 +704,8 @@ priv fn data_view_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   check_attached(mut vm, buffer_of(vm, buffer))?
   if offset > vm.buffers[buffer_of(vm, buffer)].bytes.len() { fail range_error(mut vm, "Start offset $offset is outside the bounds of the buffer") }
   let length = view_window(mut vm, buffer, offset, argument(vm, call, 2), 1)?
-  let prototype = prototype_from(mut vm, call.target, vm.realm.data_view)?
+  let fallback = vm.realm.data_view
+  let prototype = prototype_from(mut vm, call.target, fallback)?
   let _ = view_window(mut vm, buffer, offset, if length is .Some(length) { Value.count(length) } else { UNDEFINED }, 1)?
   new_view(mut vm, .DataView, prototype, buffer, .Uint8, offset, length)
 }

@@ -175,7 +175,8 @@ priv fn number_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let value = if call.count == 0 { Value.integer(0) } else { to_numeric(mut vm, argument(vm, call, 0))? }
   let number = if value.is_bigint() { vm.heap.bigints[value.id().to_u64()].value.to_f64() } else { value.to_double() }
   if call.target == UNDEFINED { return Value.number(number) }
-  let prototype = prototype_from(mut vm, call.target, vm.realm.number)?
+  let fallback = vm.realm.number
+  let prototype = prototype_from(mut vm, call.target, fallback)?
   wrap_primitive(mut vm, .Number, prototype, Value.number(number))
 }
 

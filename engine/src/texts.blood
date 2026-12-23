@@ -38,7 +38,8 @@ priv fn string_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
     to_text(mut vm, value)?
   }
   if call.target == UNDEFINED { return text }
-  let prototype = prototype_from(mut vm, call.target, vm.realm.string)?
+  let fallback = vm.realm.string
+  let prototype = prototype_from(mut vm, call.target, fallback)?
   wrap_primitive(mut vm, .String, prototype, text)
 }
 

@@ -365,7 +365,7 @@ priv fn check_declaration(mut vm: Vm, key: Key, kind: u8) fails { Throw } {
 
 priv fn declare_var(mut vm: Vm, key: Key, mode: u8) fails { Throw } {
   let global = vm.realm.global
-  if mode & 2 != 0 && (vm.lexicals.contains(key) || !can_declare_function(mut vm, key)?) { return }
+  if mode & 2 != 0 && (vm.realm.lexicals.contains(key) || !can_declare_function(mut vm, key)?) { return }
   if has_own(mut vm, global, key)? { return }
   vm.heap.define(global.id(), key, UNDEFINED, WRITABLE | ENUMERABLE | (if mode & 1 != 0 { CONFIGURABLE } else { 0 }))
 }

@@ -34,6 +34,7 @@ priv struct Frame {
   target: Value
   coroutine: u32 = 0
   extra: Vec<Value> = []
+  realm: u32
 }
 
 priv struct Closure {
@@ -131,6 +132,7 @@ priv struct NativeFunction {
   id: Native
   constructor: bool
   magic: u8 = 0
+  realm: u32
 }
 
 @derive(Copy)
@@ -173,7 +175,9 @@ pub struct Vm {
   priv natives: Vec<NativeFunction>
   priv realm: Realm
   priv names: Names
-  priv lexicals: Map<Key, Binding>
+  priv realms: Vec<Realm>
+  priv current: u32 = 0
+  priv undetectable: Value = HOLE
   priv registry: Map<u32, u32>
   priv modules: Vec<Module>
   priv module_names: Map<str, u32>
@@ -283,6 +287,7 @@ priv fn deliver_step(mut vm: Vm, landing: Landing, value: Value, done: bool) {
 
 priv fn begin_call(mut vm: Vm, first: Call, landing: Landing) -> bool fails { Throw } {
   let call = first
+  let realm = vm.current
   while true {
     if !call.callee.is_object() { fail not_callable(mut vm, call) }
     let id = call.callee.id().to_u64()
@@ -307,6 +312,7 @@ priv fn begin_call(mut vm: Vm, first: Call, landing: Landing) -> bool fails { Th
       }
       .Native => {
         let native = vm.natives[vm.heap.objects[id].data].id
+        enter_realm(mut vm, vm.natives[vm.heap.objects[id].data].realm)
         if native == .FunctionCall {
           let receiver = argument(vm, call, 0)
           call = Call { callee: call.receiver, receiver, start: call.start + 1, count: if call.count == 0 { 0 } else { call.count - 1 } }
@@ -326,6 +332,7 @@ priv fn begin_call(mut vm: Vm, first: Call, landing: Landing) -> bool fails { Th
         } else {
           call.magic = vm.natives[vm.heap.objects[id].data].magic
           let value = call_native(mut vm, native, call)?
+          enter_realm(mut vm, realm)
           deliver(mut vm, landing, value)?
           return false
         }
@@ -361,15 +368,18 @@ priv fn enter_closure(mut vm: Vm, call: Call, landing: Landing) -> bool fails { 
   let code = vm.closures[vm.heap.objects[id].data].code.to_u64()
   let kind = vm.program.codes[code].kind
   let constructs = call.target != UNDEFINED
+  if constructs && !is_constructor(vm, call.callee) { fail not_constructor(mut vm, call) }
+  let realm = vm.program.codes[code].realm
+  enter_realm(mut vm, realm)
   if !constructs && (kind == .Class || kind == .DerivedClass) {
     let name = std.text.from_utf8_lossy(vm.heap.text(vm.program.codes[code].name))
     fail type_error(mut vm, "Class constructor $name cannot be invoked without 'new'")
   }
-  if constructs && !is_constructor(vm, call.callee) { fail not_constructor(mut vm, call) }
   if vm.frames.len() >= MAX_FRAMES { fail range_error(mut vm, "Maximum call stack size exceeded") }
   let receiver = if constructs {
     if kind == .DerivedClass { HOLE } else {
-      let prototype = prototype_from(mut vm, call.target, vm.realm.object)?
+      let fallback = vm.realm.object
+      let prototype = prototype_from(mut vm, call.target, fallback)?
       new_object(mut vm, prototype)
     }
   } else if vm.program.codes[code].strict || kind == .Arrow {
@@ -407,6 +417,7 @@ priv fn enter_closure(mut vm: Vm, call: Call, landing: Landing) -> bool fails { 
     target: call.target,
     coroutine,
     extra,
+    realm,
   })
   true
 }
@@ -446,6 +457,7 @@ priv fn invoke_call(mut vm: Vm, call: Call) -> Result<Value, Throw> {
   vm.depth += 1
   let nesting = vm.nesting
   let bottom = vm.floor
+  let realm = vm.current
   vm.floor = nesting
   let outcome: Result<Value, Throw> = try {
     if begin_guarded(mut vm, call, floor)? { let _ = run(mut vm, floor, false)? }
@@ -456,6 +468,7 @@ priv fn invoke_call(mut vm: Vm, call: Call) -> Result<Value, Throw> {
   vm.depth -= 1
   vm.nesting = nesting
   vm.floor = bottom
+  enter_realm(mut vm, realm)
   vm.pc = pc
   vm.top = top
   outcome
@@ -490,6 +503,7 @@ priv fn run(mut vm: Vm, floor: u64, pending: bool) -> Signal fails { Throw } {
 priv fn unwind(mut vm: Vm, floor: u64) -> bool fails { Throw } {
   vm.nesting = vm.floor
   while vm.frames.len() > floor {
+    restore_realm(mut vm)
     let index = vm.frames.len() - 1
     let code = vm.frames[index].code.to_u64()
     let pc = vm.pc.to_u32()
@@ -511,6 +525,7 @@ priv fn unwind(mut vm: Vm, floor: u64) -> bool fails { Throw } {
       let landing = frame.landing
       let caller = vm.frames.len()
       if caller > 0 { vm.pc = vm.frames[caller - 1].pc.to_u64() - 1 }
+      restore_realm(mut vm)
       if frame.coroutine != 0 && !vm.halted {
         if abandon(mut vm, frame.coroutine, landing)? {
           if landing.delivery == .Exit { return true }
@@ -552,6 +567,7 @@ priv fn complete(mut vm: Vm, value: Value) -> bool fails { Throw } {
     let landing = frame.landing
     let caller = vm.frames.len()
     if caller > 0 { vm.pc = vm.frames[caller - 1].pc.to_u64() - 1 }
+    restore_realm(mut vm)
     let value = if frame.target != UNDEFINED && !value.is_object() { vm.stack[frame.base.to_u64()] } else { value }
     if frame.coroutine == 0 {
       deliver(mut vm, landing, value)?

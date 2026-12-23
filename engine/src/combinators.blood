@@ -140,7 +140,8 @@ priv fn promise_extra(mut vm: Vm, call: Call) -> Value fails { Throw } {
     1 => call_method(mut vm, call.receiver, vm.names.then, [UNDEFINED, argument(vm, call, 0)])?
     2 => {
       require_object(mut vm, call.receiver, "Promise.prototype.finally")?
-      let constructor = species(mut vm, call.receiver, vm.realm.promise_constructor)?
+      let fallback = vm.realm.promise_constructor
+      let constructor = species(mut vm, call.receiver, fallback)?
       let callback = argument(vm, call, 0)
       if !is_callable(vm, callback) { return call_method(mut vm, call.receiver, vm.names.then, [callback, callback])? }
       let native = vm.realm.promise_finally

@@ -31,7 +31,7 @@ priv fn text_of(lines: Vec<Line>) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 71] = [
+  let cases: [(str, str); 72] = [
     ("console.log('foo', 1 + 2, [1, 'bar'], { baz: null })", "foo 3 [ 1, 'bar' ] { baz: null }"),
     ("let n = 0; for (let i = 0; i < 5; i++) { if (i === 3) continue; n += i } console.log(n)", "7"),
     ("const f = []; for (let i = 0; i < 3; i++) f.push(() => i); console.log(f.map((g) => g()))", "[ 0, 1, 2 ]"),
@@ -102,6 +102,7 @@ test "programs" {
     ("const a = new Map([['foo', 1]]); console.log(a.getOrInsert('foo', 2), a.getOrInsert('bar', 3), a.getOrInsertComputed('baz', (x) => x + '!'), a.size, new WeakMap().getOrInsert(a, 4)); try { new WeakMap().getOrInsertComputed(1, () => 0) } catch (e) { console.log(e.message) }", "1 3 baz! 3 4\nInvalid value used as weak map key: 1"),
     ("const a = new Uint8Array(3); console.log(Uint8Array.fromBase64('Zm9v YmE='), Uint8Array.fromHex('00ff').toHex(), a.setFromBase64('AQIDBA', { lastChunkHandling: 'stop-before-partial' }), a, new Uint8Array([251, 255]).toBase64({ alphabet: 'base64url', omitPadding: true }), new Uint8Array(1).toBase64()); for (const x of ['a', 'Zg=', '=']) try { Uint8Array.fromBase64(x) } catch (e) { console.log(e.message) }", "Uint8Array(5) [ 102, 111, 111, 98, 97 ] 00ff { read: 4, written: 3 } Uint8Array(3) [ 1, 2, 3 ] -_8 AA==\nThe base64 input terminates with an incomplete chunk\nIncomplete padding in base64 input\nUnexpected padding in base64 input"),
     ("console.log(JSON.parse('[1.0, {\"foo\": 2e1}]', (k, v, { source }) => source ?? v), JSON.stringify([JSON.rawJSON('1.0')]), JSON.isRawJSON({})); try { JSON.rawJSON('[]') } catch (e) { console.log(e.message) }", "[ '1.0', { foo: '2e1' } ] [1.0] false\nUnexpected token '[' in JSON at position 0"),
+    ("function f() { return f.caller } function g() { return f() } console.log(g() === g, f(), (function () { 'use strict'; return f() })(), f.arguments); try { (class { static m() {} }).m.caller } catch (e) { console.log(e.name) }", "true null null null\nTypeError"),
     ("let x; let x", "SyntaxError: `x` has already been declared"),
   ]
   for case in cases { assert printed(case.0) == case.1 }
@@ -119,12 +120,18 @@ test "modules" {
   for case in cases { assert ran(case.0[0], case.0) == case.1 }
 }
 
-test "weak references are cleared" {
-  let vm = Vm.new()
-  vm.expose_internals("host")
-  let _ = vm.start("", "let foo = {}; const a = new WeakRef(foo), b = new WeakRef({}), c = new WeakMap([[foo, {}]]), d = new WeakRef(c.get(foo)); const e = new FinalizationRegistry((x) => console.log(x)); e.register({}, 'bar'); Promise.resolve().then(() => { host.gc(); console.log(a.deref() === foo, b.deref(), d.deref()) })", false)
-  let _ = vm.advance(10_000)
-  assert text_of(vm.take_output()) == "true undefined {}\nbar"
+test "host internals" {
+  let programs: [(str, str); 2] = [
+    ("let foo = {}; const a = new WeakRef(foo), b = new WeakRef({}), c = new WeakMap([[foo, {}]]), d = new WeakRef(c.get(foo)); const e = new FinalizationRegistry((x) => console.log(x)); e.register({}, 'bar'); Promise.resolve().then(() => { host.gc(); console.log(a.deref() === foo, b.deref(), d.deref()) })", "true undefined {}\nbar"),
+    ("const foo = host.createRealm().global, a = new foo.Array(1), f = new foo.Function(); f.prototype = 1; console.log(a instanceof Array, Array.isArray(a), Array.prototype.map.call(a, (x) => x) instanceof Array, foo.eval('this') === foo, Reflect.construct(Map, [], f) instanceof foo.Map, (() => { try { foo.eval('null.x') } catch (e) { return e instanceof foo.TypeError } })()); console.log(typeof host.IsHTMLDDA, host.IsHTMLDDA == null, !host.IsHTMLDDA, host.IsHTMLDDA ?? 1)", "false true true true true true\nundefined true true [Function (anonymous)]"),
+  ]
+  for (source, expected) in programs {
+    let vm = Vm.new()
+    vm.expose_internals("host")
+    let _ = vm.start("", source, false)
+    let _ = vm.advance(10_000)
+    assert text_of(vm.take_output()) == expected
+  }
 }
 
 test "garbage is collected" {

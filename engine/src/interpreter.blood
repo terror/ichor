@@ -67,7 +67,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
         .DeclareLexical => {
           let key = vm.program.keys[keys + i.b.to_u64()]
           let cell = vm.heap.add_cell(HOLE)
-          vm.lexicals.insert(key, Binding { cell: cell.id(), constant: i.x != 0 })
+          vm.realm.lexicals.insert(key, Binding { cell: cell.id(), constant: i.x != 0 })
           vm.stack[a] = cell
         }
         .DeclareFunction => {
@@ -78,12 +78,12 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
         .HoistGlobal => {
           let key = vm.program.keys[keys + i.a.to_u64()]
           let global = vm.realm.global
-          if !vm.lexicals.contains(key) { set(mut vm, global, key, vm.stack[b], false)? }
+          if !vm.realm.lexicals.contains(key) { set(mut vm, global, key, vm.stack[b], false)? }
         }
         .DeleteGlobal => {
           let key = vm.program.keys[keys + i.b.to_u64()]
           let global = vm.realm.global
-          vm.stack[a] = Value.boolean(!vm.lexicals.contains(key) && delete_property(mut vm, global, key, false)?)
+          vm.stack[a] = Value.boolean(!vm.realm.lexicals.contains(key) && delete_property(mut vm, global, key, false)?)
         }
         .EnterWith => { vm.stack[a] = to_object(mut vm, vm.stack[a])? }
         .FindScope => { vm.stack[a] = find_scoped(mut vm, b, i.x.to_u64(), vm.program.keys[keys + i.c.to_u64()])? }
@@ -394,7 +394,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
         .ResolveGlobal => {
           let key = vm.program.keys[keys + i.b.to_u64()]
           let global = vm.realm.global
-          vm.stack[a] = Value.boolean(vm.lexicals.contains(key) || has(mut vm, global, key)?)
+          vm.stack[a] = Value.boolean(vm.realm.lexicals.contains(key) || has(mut vm, global, key)?)
         }
         .CheckResolved => {
           if vm.stack[a] == FALSE { fail undefined_name(mut vm, vm.program.keys[keys + i.b.to_u64()]) }
@@ -411,6 +411,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           }
           let landing = vm.frames[index].landing
           let _ = vm.frames.try_pop()
+          restore_realm(mut vm)
           vm.top = base
           let _ = begin_call(mut vm, Call { callee: vm.stack[b], receiver: vm.stack[b + 1], start: b + 2, count: i.c.to_u64() }, landing)?
           break
@@ -655,6 +656,7 @@ priv fn type_index(vm: Vm, value: Value) -> u64 {
   if value.is_string() { return 3 }
   if value.is_symbol() { return 4 }
   if value.is_bigint() { return 7 }
+  if value == vm.undetectable { return 0 }
   if is_callable(vm, value) { 5 } else { 6 }
 }
 
@@ -672,7 +674,7 @@ priv fn capture_cells(vm: Vm, function: u32, index: u64, base: u64) -> Vec<Value
 }
 
 priv fn check_lexical(mut vm: Vm, key: Key) fails { Throw } {
-  if vm.lexicals.contains(key) { fail redeclared(mut vm, key) }
+  if vm.realm.lexicals.contains(key) { fail redeclared(mut vm, key) }
 }
 
 priv fn redeclared(mut vm: Vm, key: Key) -> Throw {
@@ -681,7 +683,7 @@ priv fn redeclared(mut vm: Vm, key: Key) -> Throw {
 }
 
 priv fn get_global(mut vm: Vm, key: Key, quiet: bool) -> Value fails { Throw } {
-  if vm.lexicals.lookup(key) is .Some(binding) {
+  if vm.realm.lexicals.lookup(key) is .Some(binding) {
     let value = vm.heap.cells[binding.cell.to_u64()]
     if value != HOLE { return value }
     let name = key_display(mut vm, key)
@@ -695,7 +697,7 @@ priv fn get_global(mut vm: Vm, key: Key, quiet: bool) -> Value fails { Throw } {
 }
 
 priv fn set_global(mut vm: Vm, key: Key, value: Value, strict: bool) fails { Throw } {
-  if vm.lexicals.lookup(key) is .Some(binding) {
+  if vm.realm.lexicals.lookup(key) is .Some(binding) {
     if vm.heap.cells[binding.cell.to_u64()] == HOLE {
       let name = key_display(mut vm, key)
       fail throw_error(mut vm, .ReferenceError, "Cannot access '$name' before initialization")
@@ -806,11 +808,13 @@ priv fn define_private(mut vm: Vm, object: Value, name: Value, value: Value, kin
 
 priv fn derived_result(mut vm: Vm, value: Value, receiver: Value) -> Value fails { Throw } {
   if value.is_object() { return value }
-  if value != UNDEFINED { fail type_error(mut vm, "Derived constructors may only return object or undefined") }
-  if receiver == HOLE {
-    fail throw_error(mut vm, .ReferenceError, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor")
+  if value == UNDEFINED && receiver != HOLE { return receiver }
+  if vm.frames.len() > 1 {
+    let realm = vm.frames[vm.frames.len() - 2].realm
+    enter_realm(mut vm, realm)
   }
-  receiver
+  if value != UNDEFINED { fail type_error(mut vm, "Derived constructors may only return object or undefined") }
+  fail throw_error(mut vm, .ReferenceError, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor")
 }
 
 priv fn has_plain_prototype(vm: Vm, id: u64) -> bool {

@@ -157,7 +157,8 @@ priv fn promise_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
     let text = display(mut vm, executor)
     fail type_error(mut vm, "Promise resolver $text is not a function")
   }
-  let prototype = prototype_from(mut vm, call.target, vm.realm.promise)?
+  let fallback = vm.realm.promise
+  let prototype = prototype_from(mut vm, call.target, fallback)?
   let promise = promise_with(mut vm, prototype)
   let (resolve, reject) = resolving_functions(mut vm, promise)
   let threw = try {
@@ -179,7 +180,8 @@ priv fn promise_then(mut vm: Vm, call: Call) -> Value fails { Throw } {
     let text = display(mut vm, call.receiver)
     fail type_error(mut vm, "Method Promise.prototype.then called on incompatible receiver $text")
   }
-  let constructor = species(mut vm, call.receiver, vm.realm.promise_constructor)?
+  let fallback = vm.realm.promise_constructor
+  let constructor = species(mut vm, call.receiver, fallback)?
   let capability = new_capability(mut vm, constructor)?
   let fulfilled = argument(vm, call, 0)
   let rejected = argument(vm, call, 1)

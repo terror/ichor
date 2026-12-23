@@ -61,7 +61,8 @@ priv fn regexp_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let source = if native { vm.patterns[vm.heap.objects[pattern.id().to_u64()].data].source } else if like { get(mut vm, pattern, vm.heap.name("source"))? } else { pattern }
   let flags = if flags != UNDEFINED { flags } else if native { vm.patterns[vm.heap.objects[pattern.id().to_u64()].data].flags } else if like { get(mut vm, pattern, vm.heap.name("flags"))? } else { UNDEFINED }
   let target = if call.target == UNDEFINED { call.callee } else { call.target }
-  let prototype = prototype_from(mut vm, target, vm.realm.regexp)?
+  let fallback = vm.realm.regexp
+  let prototype = prototype_from(mut vm, target, fallback)?
   let source = if source == UNDEFINED { Value.string(EMPTY_STRING) } else { to_text(mut vm, source)? }
   let flags = if flags == UNDEFINED { Value.string(EMPTY_STRING) } else { to_text(mut vm, flags)? }
   new_regexp(mut vm, prototype, source, flags)?

@@ -269,7 +269,8 @@ priv fn wrapper_method(mut vm: Vm, base: u64, closes: bool) -> Step fails { Thro
 
 priv fn iterator_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   if call.target == UNDEFINED || call.target == call.callee { fail type_error(mut vm, "Abstract class Iterator not directly constructable") }
-  let prototype = prototype_from(mut vm, call.target, vm.realm.iterator)?
+  let fallback = vm.realm.iterator
+  let prototype = prototype_from(mut vm, call.target, fallback)?
   new_object(mut vm, prototype)
 }
 

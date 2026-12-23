@@ -100,6 +100,26 @@ priv fn read_slot(mut vm: Vm, slot: Slot, receiver: Value) -> Value fails { Thro
   invoke(mut vm, getter, receiver, [])?
 }
 
+priv fn is_restricted(vm: Vm, slot: Slot, receiver: Value) -> bool {
+  let getter = vm.heap.objects[slot.value.id().to_u64()].slots[0]
+  if !getter.is_object() || kind_of(vm, receiver) != .Closure || kind_of(vm, getter) != .Native { return false }
+  if vm.natives[vm.heap.objects[getter.id().to_u64()].data].id != .Thrower { return false }
+  let code = vm.closures[vm.heap.objects[receiver.id().to_u64()].data].code.to_u64()
+  !vm.program.codes[code].strict && vm.program.codes[code].kind == .Normal && !vm.program.codes[code].generator && !vm.program.codes[code].asynchronous
+}
+
+priv fn calling_function(mut vm: Vm, function: Value, key: Key) -> Value {
+  if key != vm.heap.name("caller") { return NULL }
+  for i in 1..vm.frames.len() {
+    let at = vm.frames.len() - i
+    if vm.frames[at].callee != function { continue }
+    let caller = vm.frames[at - 1].callee
+    let code = vm.frames[at - 1].code.to_u64()
+    return if kind_of(vm, caller) == .Closure && !vm.program.codes[code].strict && vm.program.codes[code].kind != .Script { caller } else { NULL }
+  }
+  NULL
+}
+
 priv fn raw_find(mut vm: Vm, object: Value, key: Key) -> Option<Slot> {
   let current = object
   while current.is_object() {
@@ -123,6 +143,7 @@ priv fn get_from(mut vm: Vm, object: Value, key: Key, receiver: Value) -> Value 
     if traps(vm, id, key) { return proxy_get(mut vm, id, key, receiver)? }
     if raw_slot(mut vm, id, key) is .Some(slot) {
       check_ready(mut vm, key, slot)?
+      if slot.flags & ACCESSOR != 0 && is_restricted(vm, slot, receiver) { return calling_function(mut vm, receiver, key) }
       return read_slot(mut vm, slot, receiver)?
     }
     if typed_key(mut vm, id, key) is .Some(_) { return UNDEFINED }
@@ -473,25 +494,6 @@ priv fn from_descriptor(mut vm: Vm, slot: Slot) -> Value {
   vm.heap.define(id, vm.names.enumerable, Value.boolean(slot.flags & ENUMERABLE != 0), DEFAULT_FLAGS)
   vm.heap.define(id, vm.names.configurable, Value.boolean(slot.flags & CONFIGURABLE != 0), DEFAULT_FLAGS)
   result
-}
-
-priv fn prototype_from(mut vm: Vm, target: Value, fallback: Value) -> Value fails { Throw } {
-  if !target.is_object() { return fallback }
-  let prototype = get(mut vm, target, vm.names.prototype)?
-  if prototype.is_object() { return prototype }
-  check_realm(mut vm, target)?
-  fallback
-}
-
-priv fn check_realm(mut vm: Vm, target: Value) fails { Throw } {
-  let current = target
-  while true {
-    current = match kind_of(vm, current) {
-      .Proxy => proxy_parts(mut vm, current.id(), "construct")?.0
-      .Bound => vm.closures[vm.heap.objects[current.id().to_u64()].data].captures[0]
-      _ => return
-    }
-  }
 }
 
 priv fn raw_set_prototype(mut vm: Vm, object: Value, prototype: Value) -> bool {

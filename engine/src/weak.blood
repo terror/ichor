@@ -13,7 +13,8 @@ priv fn weak_ref_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   if call.target == UNDEFINED { fail type_error(mut vm, "Constructor WeakRef requires 'new'") }
   let value = argument(vm, call, 0)
   if !is_weakly_holdable(vm, value) { fail type_error(mut vm, "WeakRef: target must be an object") }
-  let prototype = prototype_from(mut vm, call.target, vm.realm.weak_ref)?
+  let fallback = vm.realm.weak_ref
+  let prototype = prototype_from(mut vm, call.target, fallback)?
   vm.kept.push(value)
   wrap_primitive(mut vm, .WeakRef, prototype, value)
 }
@@ -29,7 +30,8 @@ priv fn registry_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   if call.target == UNDEFINED { fail type_error(mut vm, "Constructor FinalizationRegistry requires 'new'") }
   let callback = argument(vm, call, 0)
   check_callable(mut vm, callback)?
-  let prototype = prototype_from(mut vm, call.target, vm.realm.finalization_registry)?
+  let fallback = vm.realm.finalization_registry
+  let prototype = prototype_from(mut vm, call.target, fallback)?
   wrap_primitive(mut vm, .FinalizationRegistry, prototype, callback)
 }
 

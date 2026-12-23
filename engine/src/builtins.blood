@@ -18,7 +18,8 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
     .BooleanConstructor => {
       let value = Value.boolean(to_boolean(vm, argument(vm, call, 0)))
       if call.target == UNDEFINED { return value }
-      let prototype = prototype_from(mut vm, call.target, vm.realm.boolean)?
+      let fallback = vm.realm.boolean
+      let prototype = prototype_from(mut vm, call.target, fallback)?
       wrap_primitive(mut vm, .Boolean, prototype, value)
     }
     .Boolean => {
@@ -297,7 +298,8 @@ priv fn reflect(mut vm: Vm, call: Call) -> Value fails { Throw } {
 priv fn object_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let value = argument(vm, call, 0)
   if call.target != UNDEFINED && call.target != call.callee {
-    let prototype = prototype_from(mut vm, call.target, vm.realm.object)?
+    let fallback = vm.realm.object
+    let prototype = prototype_from(mut vm, call.target, fallback)?
     return new_object(mut vm, prototype)
   }
   if value.is_nullish() { return plain_object(mut vm) }

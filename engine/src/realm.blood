@@ -195,6 +195,7 @@ priv struct Realm {
   iterator_constructor: Value = UNDEFINED
   function_shape: u32 = 0
   constructor_shape: u32 = 0
+  lexicals: Map<Key, Binding> = Map.new()
 }
 
 priv struct Names {
@@ -313,8 +314,8 @@ pub fn Vm.new() -> Vm {
     characters: Characters.new(),
     natives: [],
     realm: Realm {},
+    realms: [Realm {}],
     names,
-    lexicals: Map.new(),
     registry: Map.new(),
     modules: [blank_module("")],
     module_names: Map.new(),
@@ -357,7 +358,7 @@ pub fn Vm.new() -> Vm {
 
 priv fn native(mut vm: Vm, name: str, length: u32, id: Native, magic: u8, constructor: bool) -> Value {
   let data = vm.natives.len()
-  vm.natives.push(NativeFunction { id, constructor, magic })
+  vm.natives.push(NativeFunction { id, constructor, magic, realm: vm.current })
   let prototype = vm.realm.function
   let shape = vm.realm.function_shape
   let text = vm.heap.string(name)
@@ -434,10 +435,16 @@ priv fn build_realm(mut vm: Vm) {
     let text = Value.string(vm.heap.intern(text))
     vm.realm.types.push(text)
   }
+  build_globals(mut vm)
+  collect_roots(mut vm)
+}
+
+priv fn build_globals(mut vm: Vm) {
   vm.realm.object = new_object(mut vm, NULL)
   let parent = vm.realm.object
-  vm.natives.push(NativeFunction { id: .Nothing, constructor: false })
-  vm.realm.function = Value.object(vm.heap.add_object(Object { kind: .Native, prototype: parent }))
+  let data = vm.natives.len()
+  vm.natives.push(NativeFunction { id: .Nothing, constructor: false, realm: vm.current })
+  vm.realm.function = Value.object(vm.heap.add_object(Object { kind: .Native, prototype: parent, data }))
   vm.heap.define(vm.realm.function.id(), vm.names.length, Value.integer(0), CONFIGURABLE)
   vm.heap.define(vm.realm.function.id(), vm.names.name, Value.string(EMPTY_STRING), CONFIGURABLE)
   vm.realm.global = new_object(mut vm, parent)
@@ -462,7 +469,6 @@ priv fn build_realm(mut vm: Vm) {
   vm.realm.module_run = native(mut vm, "", 0, .ModuleRun, 0, false)
   vm.realm.module_settled = native(mut vm, "", 0, .ModuleSettled, 0, false)
   vm.realm.module_namespace = native(mut vm, "", 0, .ModuleNamespace, 0, false)
-  collect_roots(mut vm)
 }
 
 priv fn constructor_of(vm: Vm, prototype: Value) -> Value {
@@ -571,7 +577,7 @@ priv fn build_helpers(mut vm: Vm) {
 }
 
 priv fn collect_roots(mut vm: Vm) {
-  let r = view_realm(vm)
+  let r = view_realm(vm.realm)
   vm.roots = r
   for entry in vm.patterns {
     vm.roots.push(entry.source)
@@ -583,64 +589,64 @@ priv fn collect_roots(mut vm: Vm) {
   }
 }
 
-priv fn view_realm(vm: Vm) -> Vec<Value> {
+priv fn view_realm(realm: Realm) -> Vec<Value> {
   let values: Vec<Value> = [
-    vm.realm.global,
-    vm.realm.object,
-    vm.realm.function,
-    vm.realm.array,
-    vm.realm.string,
-    vm.realm.number,
-    vm.realm.boolean,
-    vm.realm.symbol,
-    vm.realm.iterator,
-    vm.realm.array_iterator,
-    vm.realm.string_iterator,
-    vm.realm.map_iterator,
-    vm.realm.set_iterator,
-    vm.realm.async_iterator,
-    vm.realm.generator,
-    vm.realm.async_generator,
-    vm.realm.generator_function,
-    vm.realm.async_generator_function,
-    vm.realm.async_function,
-    vm.realm.promise,
-    vm.realm.regexp,
-    vm.realm.match_iterator,
-    vm.realm.date,
-    vm.realm.weak_ref,
-    vm.realm.finalization_registry,
-    vm.realm.array_buffer,
-    vm.realm.typed_array,
-    vm.realm.data_view,
-    vm.realm.bigint,
-    vm.realm.proxy_revoker,
-    vm.realm.eval,
-    vm.realm.module_run,
-    vm.realm.module_settled,
-    vm.realm.module_namespace,
-    vm.realm.has_instance,
-    vm.realm.array_values,
-    vm.realm.array_constructor,
-    vm.realm.thrower,
-    vm.realm.promise_constructor,
-    vm.realm.promise_settle,
-    vm.realm.promise_executor,
-    vm.realm.async_generator_settle,
-    vm.realm.async_from_sync,
-    vm.realm.async_unwrap,
-    vm.realm.promise_element,
-    vm.realm.promise_finally,
-    vm.realm.promise_constant,
-    vm.realm.helper,
-    vm.realm.wrapper,
-    vm.realm.iterator_constructor,
+    realm.global,
+    realm.object,
+    realm.function,
+    realm.array,
+    realm.string,
+    realm.number,
+    realm.boolean,
+    realm.symbol,
+    realm.iterator,
+    realm.array_iterator,
+    realm.string_iterator,
+    realm.map_iterator,
+    realm.set_iterator,
+    realm.async_iterator,
+    realm.generator,
+    realm.async_generator,
+    realm.generator_function,
+    realm.async_generator_function,
+    realm.async_function,
+    realm.promise,
+    realm.regexp,
+    realm.match_iterator,
+    realm.date,
+    realm.weak_ref,
+    realm.finalization_registry,
+    realm.array_buffer,
+    realm.typed_array,
+    realm.data_view,
+    realm.bigint,
+    realm.proxy_revoker,
+    realm.eval,
+    realm.module_run,
+    realm.module_settled,
+    realm.module_namespace,
+    realm.has_instance,
+    realm.array_values,
+    realm.array_constructor,
+    realm.thrower,
+    realm.promise_constructor,
+    realm.promise_settle,
+    realm.promise_executor,
+    realm.async_generator_settle,
+    realm.async_from_sync,
+    realm.async_unwrap,
+    realm.promise_element,
+    realm.promise_finally,
+    realm.promise_constant,
+    realm.helper,
+    realm.wrapper,
+    realm.iterator_constructor,
   ]
-  for value in vm.realm.collections { values.push(value) }
-  for value in vm.realm.errors { values.push(value) }
-  for value in vm.realm.typed_arrays { values.push(value) }
-  for value in vm.realm.typed_constructors { values.push(value) }
-  for value in vm.realm.types { values.push(value) }
+  for value in realm.collections { values.push(value) }
+  for value in realm.errors { values.push(value) }
+  for value in realm.typed_arrays { values.push(value) }
+  for value in realm.typed_constructors { values.push(value) }
+  for value in realm.types { values.push(value) }
   values
 }
 

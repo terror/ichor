@@ -1,0 +1,61 @@
+namespace ichor
+
+priv fn enter_realm(mut vm: Vm, id: u32) {
+  if id == vm.current { return }
+  let next = std.mem.replace(mut vm.realms[id.to_u64()], Realm {})
+  let previous = std.mem.replace(mut vm.realm, move next)
+  vm.realms[vm.current.to_u64()] = previous
+  vm.current = id
+}
+
+priv fn restore_realm(mut vm: Vm) {
+  if vm.realms.len() == 1 { return }
+  let id = if vm.frames.is_empty() { 0 } else { vm.frames[vm.frames.len() - 1].realm }
+  enter_realm(mut vm, id)
+}
+
+priv fn create_realm(mut vm: Vm) -> u32 {
+  let previous = vm.current
+  let id = vm.realms.len().to_u32()
+  vm.realms.push(Realm { types: vm.realm.types.clone(), function_shape: vm.realm.function_shape, constructor_shape: vm.realm.constructor_shape })
+  enter_realm(mut vm, id)
+  build_globals(mut vm)
+  let values = view_realm(vm.realm)
+  vm.roots.append_copy(values)
+  enter_realm(mut vm, previous)
+  id
+}
+
+priv fn function_realm(mut vm: Vm, function: Value) -> u32 fails { Throw } {
+  let current = function
+  while true {
+    let data = vm.heap.objects[current.id().to_u64()].data
+    current = match kind_of(vm, current) {
+      .Closure => return vm.program.codes[vm.closures[data].code.to_u64()].realm
+      .Native => return vm.natives[data].realm
+      .Bound => vm.closures[data].captures[0]
+      .Proxy => proxy_parts(mut vm, current.id(), "construct")?.0
+      _ => return vm.current
+    }
+  }
+  vm.current
+}
+
+priv fn prototype_from(mut vm: Vm, target: Value, fallback: Value) -> Value fails { Throw } {
+  if !target.is_object() { return fallback }
+  let prototype = get(mut vm, target, vm.names.prototype)?
+  if prototype.is_object() { return prototype }
+  let realm = function_realm(mut vm, target)?
+  if realm == vm.current { return fallback }
+  let values = view_realm(vm.realm)
+  for i in 0..values.len() {
+    if values[i] == fallback { return view_realm(vm.realms[realm.to_u64()])[i] }
+  }
+  fallback
+}
+
+priv fn is_foreign_array(mut vm: Vm, constructor: Value) -> bool fails { Throw } {
+  if vm.realms.len() == 1 || !is_constructor(vm, constructor) { return false }
+  let realm = function_realm(mut vm, constructor)?
+  realm != vm.current && vm.realms[realm.to_u64()].array_constructor == constructor
+}

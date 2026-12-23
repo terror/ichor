@@ -3,7 +3,7 @@ namespace ichor.test262
 priv const MAX_SLICES: u64 = 2000
 priv const COMPLETE: str = "Test262:AsyncTestComplete"
 
-priv const MISSING: [str; 27] = [
+priv const MISSING: [str; 24] = [
   "Atomics",
   "Atomics.pause",
   "Atomics.waitAsync",
@@ -23,13 +23,10 @@ priv const MISSING: [str; 27] = [
   "Intl.Segmenter",
   "Intl-enumeration",
   "canonical-tz",
-  "cross-realm",
   "CanBlockIsFalse",
   "CanBlockIsTrue",
   "explicit-resource-management",
   "ShadowRealm",
-  "IsHTMLDDA",
-  "caller",
   "host-gc-required",
 ]
 

@@ -81,7 +81,10 @@ priv fn enter_step(mut vm: Vm, call: Call, landing: Landing) -> bool fails { Thr
   vm.stack[base + STAGE] = Value.integer(0)
   vm.stack[base + THROWN] = HOLE
   vm.top = base + registers
-  let native = vm.natives[vm.heap.objects[call.callee.id().to_u64()].data].id
+  let data = vm.heap.objects[call.callee.id().to_u64()].data
+  let native = vm.natives[data].id
+  let realm = vm.natives[data].realm
+  enter_realm(mut vm, realm)
   let extra: Vec<Value> = []
   if native == .PromiseTry {
     for i in 0..call.count { extra.push(vm.stack[call.start + i]) }
@@ -92,7 +95,7 @@ priv fn enter_step(mut vm: Vm, call: Call, landing: Landing) -> bool fails { Thr
   } else {
     0
   }
-  vm.frames.push(Frame { code: step_code(native), pc: 0, base: base.to_u32(), landing, callee: call.callee, target: call.target, coroutine, extra })
+  vm.frames.push(Frame { code: step_code(native), pc: 0, base: base.to_u32(), landing, callee: call.callee, target: call.target, coroutine, extra, realm })
   true
 }
 

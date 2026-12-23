@@ -70,7 +70,8 @@ priv fn array_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
     let _ = set_array_length(mut vm, array.id(), length)
   }
   if call.target != UNDEFINED && call.target != call.callee {
-    vm.heap.objects[array.id().to_u64()].prototype = prototype_from(mut vm, call.target, vm.realm.array)?
+    let fallback = vm.realm.array
+    vm.heap.objects[array.id().to_u64()].prototype = prototype_from(mut vm, call.target, fallback)?
   }
   array
 }
@@ -78,7 +79,7 @@ priv fn array_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
 priv fn array_species(mut vm: Vm, original: Value, length: u64) -> Value fails { Throw } {
   let constructor = if is_array(mut vm, original)? { get(mut vm, original, vm.names.constructor)? } else { UNDEFINED }
   let constructor = if constructor.is_object() {
-    if constructor == vm.realm.array_constructor { UNDEFINED } else {
+    if constructor == vm.realm.array_constructor || is_foreign_array(mut vm, constructor)? { UNDEFINED } else {
       let found = get(mut vm, constructor, Key.symbol(SYMBOL_SPECIES))?
       if found == NULL { UNDEFINED } else { found }
     }

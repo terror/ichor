@@ -40,7 +40,7 @@ priv fn to_boolean(vm: Vm, value: Value) -> bool {
   }
   if value.is_string() { return vm.heap.length_of(value) != 0 }
   if value.is_bigint() { return !vm.heap.bigints[value.id().to_u64()].value.is_zero() }
-  true
+  value != vm.undetectable
 }
 
 priv fn to_primitive(mut vm: Vm, value: Value, hint: Hint) -> Value fails { Throw } {
@@ -213,7 +213,7 @@ priv fn same_value_zero(mut vm: Vm, left: Value, right: Value) -> bool {
 priv fn loose_equals(mut vm: Vm, left: Value, right: Value) -> bool fails { Throw } {
   if left.is_number() && right.is_number() || left.is_string() && right.is_string() { return strict_equals(mut vm, left, right) }
   if left == right { return true }
-  if left.is_nullish() || right.is_nullish() { return left.is_nullish() && right.is_nullish() }
+  if left.is_nullish() || right.is_nullish() { return (left.is_nullish() || left == vm.undetectable) && (right.is_nullish() || right == vm.undetectable) }
   if left.is_object() && right.is_object() { return false }
   if left.is_boolean() {
     let number = to_number(mut vm, left)?

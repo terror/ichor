@@ -1,11 +1,21 @@
 namespace ichor
 
 pub fn Vm.expose_internals(mut vm: Vm, name: str) {
+  if vm.undetectable == HOLE {
+    vm.undetectable = native(mut vm, "", 0, .Internals, 4, false)
+    vm.roots.push(vm.undetectable)
+  }
+  let _ = expose_object(mut vm, name)
+}
+
+priv fn expose_object(mut vm: Vm, name: str) -> Value {
   let object = plain_object(mut vm)
+  hidden(mut vm, object, "IsHTMLDDA", vm.undetectable)
   let global = vm.realm.global
   hidden(mut vm, object, "global", global)
-  methods(mut vm, object, [("evalScript", 1), ("gc", 0), ("detachArrayBuffer", 1)], .Internals)
+  methods(mut vm, object, [("evalScript", 1), ("gc", 0), ("detachArrayBuffer", 1), ("createRealm", 0)], .Internals)
   hidden(mut vm, global, name, object)
+  object
 }
 
 priv fn internals(mut vm: Vm, call: Call) -> Value fails { Throw } {
@@ -20,6 +30,15 @@ priv fn internals(mut vm: Vm, call: Call) -> Value fails { Throw } {
       if vm.depth == 0 { collect(mut vm) } else { vm.heap.allocated = vm.heap.threshold }
       UNDEFINED
     }
+    3 => {
+      let previous = vm.current
+      let id = create_realm(mut vm)
+      enter_realm(mut vm, id)
+      let object = expose_object(mut vm, "$$262")
+      enter_realm(mut vm, previous)
+      object
+    }
+    4 => NULL
     _ => {
       let buffer = argument(vm, call, 0)
       if kind_of(vm, buffer) != .ArrayBuffer { fail type_error(mut vm, "Expected an ArrayBuffer") }

@@ -43,6 +43,7 @@ priv fn park(mut vm: Vm, coroutine: u32, value: u16, mode: u16) {
     vm.top = base
     let caller = vm.frames.len()
     if caller > 0 { vm.pc = vm.frames[caller - 1].pc.to_u64() - 1 }
+    restore_realm(mut vm)
   }
 }
 
@@ -57,8 +58,9 @@ priv fn unpark(mut vm: Vm, coroutine: u32, landing: Landing, wrap: bool) fails {
     for i in 0..saved.len() { vm.stack[base + i] = saved[i] }
     vm.top = base + saved.len()
     vm.coroutines[id].state = .Running
-    let Frame { code, pc, callee, target, extra, .. } = move frame
-    vm.frames.push(Frame { code, pc, base: base.to_u32(), landing, wrap, callee, target, coroutine, extra })
+    let Frame { code, pc, callee, target, extra, realm, .. } = move frame
+    vm.frames.push(Frame { code, pc, base: base.to_u32(), landing, wrap, callee, target, coroutine, extra, realm })
+    enter_realm(mut vm, realm)
     vm.pc = pc.to_u64() - 1
   }
 }
