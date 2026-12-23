@@ -1,0 +1,440 @@
+namespace ichor.fuzz
+
+priv const PRELUDE: str = """
+let fuel = 4000, effects = 0;
+const show = (value, depth = 0) => {
+  if (typeof value === 'number') return Object.is(value, -0) ? '-0' : String(value);
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'bigint') return value + 'n';
+  if (typeof value === 'function') return 'function';
+  if (typeof value !== 'object' || value === null) return String(value);
+  if (value instanceof Error) return value.constructor.name;
+  if (depth > 3) return '...';
+  let text = Object.prototype.toString.call(value) + '{';
+  for (const key of Reflect.ownKeys(value)) {
+    const field = Reflect.getOwnPropertyDescriptor(value, key);
+    text += String(key) + ':' + (field.get ? 'get' : show(field.value, depth + 1)) + (field.writable ? '' : 'r') + (field.enumerable ? '' : 'h') + (field.configurable ? '' : 'f') + ',';
+  }
+  return text + '}';
+};
+const attempt = (action) => { try { return action(); } catch (error) { return error; } };
+class Point {
+  constructor(x, y) { this.x = x; this.y = y; }
+  get sum() { effects++; return this.x + this.y; }
+  set sum(value) { this.x = value; }
+  add(other) { return new Point(this.x + other.x, this.y + other.y); }
+  scale(by) { return this.x * by; }
+}
+class Solid extends Point {
+  #z = 1;
+  constructor(x, y, z) { super(x, y); this.#z = z; this.w = z; }
+  scale(by) { return super.scale(by) + this.#z; }
+}
+const shared = {
+  number: 1, text: 'foo', point: new Point(1, 2), solid: new Solid(1, 2, 3),
+  list: [1, 2, 3, 4, 5, 6, 7, 8], reals: [0.5, 1.5, -0, 1e300], holes: [1, , 'bar', , 5],
+  bytes: new Uint8Array(8), words: new Int32Array(8), floats: new Float32Array(8), clamped: new Uint8ClampedArray(8),
+  odd: { valueOf() { effects++; return 7; }, toString() { effects++; return 'baz'; } },
+};
+function* count(limit) { for (let i = 0; i < limit; i++) { const sent = yield i; if (sent) return sent; } }
+"""
+
+priv const NUMBERS: [str; 22] = ["0", "1", "2", "3", "7", "-1", "255", "65535", "65536", "2147483647", "-2147483648", "4294967295", "0.5", "1.25", "-0", "1e9", "3000000000", "9007199254740991", "1e300", "NaN", "Infinity", "31"]
+priv const VALUES: [str; 16] = ["undefined", "null", "true", "false", "''", "'4'", "'foo'", "'1e3'", "5n", "[]", "[3]", "{}", "shared.odd", "Symbol.iterator", "new Point(1, 2)", "new Solid(0.5, 2, 3)"]
+priv const FIELDS: [str; 6] = ["x", "y", "z", "w", "sum", "length"]
+priv const LISTS: [str; 9] = ["r", "r", "shared.list", "shared.reals", "shared.holes", "shared.bytes", "shared.words", "shared.floats", "shared.clamped"]
+priv const STEADY_LISTS: [str; 5] = ["r", "shared.list", "shared.reals", "shared.bytes", "shared.words"]
+priv const STEADY_NUMBERS: [u64; 14] = [0, 1, 2, 3, 0, 1, 4, 5, 6, 7, 9, 11, 12, 13]
+priv const STEADY_STATEMENTS: [u64; 12] = [0, 1, 2, 3, 5, 6, 7, 9, 11, 12, 14, 15]
+priv const FUNCTIONS: u64 = 6
+
+struct Writer { rng: std.rand.Rng, lines: Vec<str>, indent: u64, loops: u64, function: u64, budget: i64, steady: bool }
+
+priv fn Writer.pick(mut w: Writer, choices: [str]) -> str { choices[w.rng.below(choices.len())].clone() }
+
+priv fn Writer.chance(mut w: Writer, percent: u64) -> bool { w.rng.below(100) < percent }
+
+priv fn Writer.line(mut w: Writer, text: str) { w.lines.push("${"  ".repeat(w.indent)}$text") }
+
+priv fn Writer.open(mut w: Writer, text: str) {
+  w.line(text)
+  w.indent += 1
+}
+
+priv fn Writer.close(mut w: Writer, text: str) {
+  w.indent -= 1
+  w.line(text)
+}
+
+priv fn Writer.index(mut w: Writer) -> str {
+  if w.loops > 0 && w.chance(60) { return "i${w.rng.below(w.loops)}" }
+  if w.chance(20) { return w.number(1) }
+  let name = w.pick(["a", "b", "n", "m"])
+  "($name & 7)"
+}
+
+priv fn Writer.place(mut w: Writer) -> str {
+  if w.chance(6) { return w.pick(["-1", "1.5", "'x'", "'2'", "-0", "NaN", "o"]) }
+  if w.chance(15) {
+    let number = w.number(1)
+    return "($number & 1023)"
+  }
+  if w.loops > 0 && w.chance(60) { return "i${w.rng.below(w.loops)}" }
+  let name = w.pick(["a", "b", "n", "m"])
+  "($name & 7)"
+}
+
+priv fn Writer.object(mut w: Writer) -> str {
+  if w.steady { return "p" }
+  w.pick(["o", "o", "o", "p", "shared.point", "shared.solid", "shared"])
+}
+
+priv fn Writer.number(mut w: Writer, depth: u64) -> str {
+  w.budget -= 1
+  if depth == 0 || w.budget < 0 {
+    if w.chance(25) { return w.pick(NUMBERS) }
+    if w.loops > 0 && w.chance(30) { return "i${w.rng.below(w.loops)}" }
+    return w.pick(["a", "b", "c", "n", "m", "n", "m"])
+  }
+  let left = w.number(depth - 1)
+  match if w.steady { STEADY_NUMBERS[w.rng.below(STEADY_NUMBERS.len())] } else { w.rng.below(19) } {
+    0 | 1 | 2 | 3 => {
+      let operator = w.pick(["+", "-", "*", "+", "-", "/", "%", "**"])
+      let right = w.number(depth - 1)
+      if operator == "**" { "Math.fround((+$left) ** $right)" } else { "($left $operator $right)" }
+    }
+    4 | 5 => {
+      let operator = w.pick(["&", "|", "^", "<<", ">>", ">>>"])
+      let right = w.number(depth - 1)
+      "($left $operator $right)"
+    }
+    6 => {
+      let operator = w.pick(["-", "~", "+"])
+      "($operator($left))"
+    }
+    7 | 8 => {
+      let list = if w.steady { w.pick(STEADY_LISTS) } else { w.pick(LISTS) }
+      let index = w.index()
+      "$list[$index]"
+    }
+    9 | 10 => {
+      let object = w.object()
+      let field = w.pick(FIELDS)
+      "$object.$field"
+    }
+    11 => {
+      let condition = w.condition(depth - 1)
+      let right = w.number(depth - 1)
+      "($condition ? $left : $right)"
+    }
+    12 => {
+      let name = w.pick(["floor", "ceil", "abs", "sqrt", "round", "trunc", "sign", "fround", "clz32"])
+      "Math.$name($left)"
+    }
+    13 => {
+      let name = w.pick(["min", "max", "imul"])
+      let right = w.number(depth - 1)
+      "Math.$name($left, $right)"
+    }
+    14 => {
+      let right = w.number(depth - 1)
+      let target = w.rng.below(FUNCTIONS)
+      if target < w.function { "f$target($left, $right, o)" } else { "($left, $right)" }
+    }
+    15 => {
+      let object = w.pick(["p", "shared.point", "shared.solid"])
+      "$object.scale($left)"
+    }
+    16 => "s.charCodeAt($left)"
+    17 => {
+      let operator = w.pick(["??", "||", "&&"])
+      let right = w.number(depth - 1)
+      "($left $operator $right)"
+    }
+    _ => {
+      let name = w.pick(["Number", "parseInt", "parseFloat"])
+      let text = w.text(depth - 1)
+      "$name($text)"
+    }
+  }
+}
+
+priv fn Writer.condition(mut w: Writer, depth: u64) -> str {
+  let left = w.number(depth)
+  if w.chance(12) {
+    let name = w.pick(["Point", "Solid", "Array", "Object"])
+    return "(o instanceof $name)"
+  }
+  if w.chance(10) {
+    let kind = w.pick(["number", "string", "object", "undefined", "bigint"])
+    return "(typeof $left === '$kind')"
+  }
+  if w.chance(8) {
+    let field = w.pick(FIELDS)
+    let object = w.object()
+    return "('$field' in $object)"
+  }
+  let operator = w.pick(["<", "<=", ">", ">=", "===", "!==", "==", "!="])
+  let right = w.number(depth)
+  if w.chance(15) { "!($left $operator $right)" } else { "($left $operator $right)" }
+}
+
+priv fn Writer.text(mut w: Writer, depth: u64) -> str {
+  if depth == 0 || w.chance(30) { return w.pick(["s", "s", "'bar'", "'\\u00e9\\u4e2d'", "shared.text", "''"]) }
+  let left = w.text(depth - 1)
+  match w.rng.below(7) {
+    0 | 1 => {
+      let right = w.number(depth - 1)
+      "($left + $right)"
+    }
+    2 => {
+      let start = w.number(0)
+      let end = w.number(0)
+      let name = w.pick(["slice", "substring", "substr"])
+      "$left.$name($start, $end)"
+    }
+    3 => {
+      let index = w.number(1)
+      "$left.charAt($index)"
+    }
+    4 => {
+      let number = w.number(depth - 1)
+      "String($number)"
+    }
+    5 => {
+      let pattern = w.pick(["/[a-f]+/g", "/(.)\\1/", "/\\d+/g", "/o|a/", "/^.*?b/"])
+      "$left.replace($pattern, 'q')"
+    }
+    _ => {
+      let name = w.pick(["toUpperCase", "trim", "toLowerCase"])
+      "$left.$name()"
+    }
+  }
+}
+
+priv fn Writer.value(mut w: Writer, depth: u64) -> str {
+  if w.steady { return w.number(depth) }
+  match w.rng.below(12) {
+    0 => w.pick(VALUES)
+    1 => {
+      let first = w.number(1)
+      let second = w.number(1)
+      let name = w.pick(["Point", "Solid"])
+      "new $name($first, $second, 3)"
+    }
+    2 => {
+      let field = w.pick(["x", "y", "z"])
+      let first = w.number(1)
+      let second = w.number(1)
+      "{ $field: $first, w: $second }"
+    }
+    3 => {
+      let first = w.number(1)
+      let second = w.text(1)
+      "[$first, $second, 2.5]"
+    }
+    4 | 5 => w.text(depth)
+    _ => w.number(depth)
+  }
+}
+
+priv fn Writer.block(mut w: Writer, depth: u64) {
+  let count = 1 + w.rng.below(3)
+  for _ in 0..count { w.statement(depth) }
+}
+
+priv fn Writer.statement(mut w: Writer, depth: u64) {
+  w.budget -= 1
+  if depth == 0 || w.budget < 0 {
+    let name = w.pick(["n", "m"])
+    let value = w.number(1)
+    w.line("$name = $value;")
+    return
+  }
+  match if w.steady { STEADY_STATEMENTS[w.rng.below(STEADY_STATEMENTS.len())] } else { w.rng.below(30) } {
+    0 | 1 | 2 | 3 | 4 => {
+      let name = w.pick(["n", "m", "n", "m", "a", "b", "c"])
+      let value = w.number(3)
+      w.line("$name = $value;")
+    }
+    5 | 6 => {
+      let name = w.pick(["n", "m"])
+      let operator = w.pick(["+=", "-=", "*=", "|=", "&=", "^=", ">>=", ">>>="])
+      let value = w.number(2)
+      w.line("$name $operator $value;")
+    }
+    7 | 8 => {
+      let list = if w.steady { w.pick(STEADY_LISTS) } else { w.pick(LISTS) }
+      let index = w.place()
+      let value = w.value(2)
+      w.line("$list[$index] = $value;")
+    }
+    9 | 10 => {
+      let object = w.object()
+      let field = w.pick(["x", "y", "z", "w", "sum"])
+      let value = w.value(2)
+      w.line("$object.$field = $value;")
+    }
+    11 | 12 | 13 => {
+      let condition = w.condition(2)
+      w.open("if ($condition) {")
+      w.block(depth - 1)
+      if w.chance(50) {
+        w.close("} else {")
+        w.indent += 1
+        w.block(depth - 1)
+      }
+      w.close("}")
+    }
+    14 | 15 | 16 => {
+      if w.loops == 3 { return w.line("n++;") }
+      let name = "i${w.loops}"
+      let start = w.pick(["0", "0", "0", "1"])
+      let end = w.pick(["4", "9", "r.length", "20", "s.length"])
+      w.open("for (let $name = $start; $name < $end && fuel-- > 0; $name++) {")
+      w.loops += 1
+      w.block(depth - 1)
+      if w.chance(15) {
+        let condition = w.condition(1)
+        let jump = w.pick(["break", "continue"])
+        w.line("if ($condition) $jump;")
+      }
+      w.loops -= 1
+      w.close("}")
+    }
+    17 => {
+      let value = w.text(2)
+      w.line("s = ($value).slice(0, 40);")
+    }
+    18 => {
+      let value = w.value(1)
+      let action = w.pick(["r.push", "r.unshift", "r.indexOf", "r.includes"])
+      w.line("if (r.length < 40) n = $action($value);")
+    }
+    19 => {
+      let action = w.pick(["m = r.pop();", "m = r.shift();", "r.reverse();", "r.length = n & 7;", "r = r.concat(shared.list).slice(0, 9);", "r = [...r, n].slice(-9);", "r.sort();", "r.splice(n & 3, 1, m);", "r = r.map((x) => x + 1);", "n = r.reduce((x, y) => x + y, 0);", "delete r[n & 7];"])
+      w.line(action)
+    }
+    20 => {
+      w.open("try {")
+      w.block(depth - 1)
+      if w.chance(50) {
+        let condition = w.condition(1)
+        let value = w.value(1)
+        w.line("if ($condition) throw $value;")
+      }
+      w.close("} catch (error) {")
+      w.indent += 1
+      w.line("m = error instanceof Error ? 1 : error;")
+      if w.chance(40) {
+        w.close("} finally {")
+        w.indent += 1
+        w.block(depth - 1)
+      }
+      w.close("}")
+    }
+    21 => {
+      let value = w.value(2)
+      w.line("o = $value;")
+    }
+    22 => {
+      let action = w.pick(["delete o.x;", "delete p.y;", "Object.freeze(o);", "Object.setPrototypeOf(p, Solid.prototype);", "Object.defineProperty(p, 'y', { get() { effects++; return n; }, configurable: true });", "Point.prototype.z = n;", "delete Point.prototype.z;", "p = p.add(shared.point);", "o = { ...p, z: n };", "({ x: n, y: m = 3 } = p);", "[n, m = 2] = r;", "p = Object.create(shared.point);"])
+      w.line(action)
+    }
+    23 => {
+      let subject = w.number(1)
+      w.open("switch ($subject) {")
+      let count = 1 + w.rng.below(4)
+      for _ in 0..count {
+        let label = w.pick(NUMBERS)
+        w.open("case $label: {")
+        w.statement(depth - 1)
+        if w.chance(60) { w.line("break;") }
+        w.close("}")
+      }
+      w.open("default: {")
+      w.statement(depth - 1)
+      w.close("}")
+      w.close("}")
+    }
+    24 => {
+      let source = w.pick(["r", "s", "shared.words", "new Set(r)", "Object.keys(o ?? 1)", "count(n & 7)"])
+      w.open("for (const value of $source) {")
+      w.line("if (fuel-- < 0) break;")
+      w.line("m = value;")
+      w.block(depth - 1)
+      w.close("}")
+    }
+    25 => {
+      w.open("for (const key in o) {")
+      w.line("if (fuel-- < 0) break;")
+      w.line("s = key + s.slice(0, 9);")
+      w.block(depth - 1)
+      w.close("}")
+    }
+    26 => {
+      let value = w.number(2)
+      let name = w.pick(["n", "m"])
+      w.open("{")
+      w.line("const held = $name;")
+      w.line("const inner = (x) => { $name = held; return x + $value; };")
+      w.block(depth - 1)
+      w.line("m = inner(n) + inner(1.5);")
+      w.close("}")
+    }
+    27 => {
+      let left = w.number(1)
+      let operator = w.pick(["+", "-", "*", "&", "|", "^", "<<", ">>"])
+      w.line("big = BigInt.asIntN(64, big $operator BigInt(($left) & 63));")
+      w.line("n = Number(big);")
+    }
+    28 => {
+      let condition = w.condition(1)
+      let value = w.value(1)
+      w.line("if ($condition) return $value;")
+    }
+    _ => w.line("n = arguments.length + (arguments[1] === b);")
+  }
+}
+
+priv fn Writer.constant(mut w: Writer) -> str { if w.steady || w.chance(65) { w.pick(NUMBERS) } else { w.pick(VALUES) } }
+
+pub fn write_program(seed: u64) -> str {
+  let w = Writer { rng: std.rand.seeded(seed), lines: [], indent: 0, loops: 0, function: 0, budget: 0, steady: false }
+  if w.chance(50) { w.line("'use strict';") }
+  for line in PRELUDE.split("\n") { w.line(line) }
+  for i in 0..FUNCTIONS {
+    w.function = i
+    w.budget = 110
+    w.steady = i % 2 == 0
+    w.open("function f$i(a, b, c) {")
+    w.line("if (fuel-- < 0) return a;")
+    w.line("let n = 0, m = 0.5, s = 'foo', o = c, r = [1, 2, 3], p = new Point(a, b), big = 1n;")
+    if w.chance(40) { w.block(2) }
+    w.open("for (let i0 = 0; i0 < 12; i0++) {")
+    w.loops = 1
+    let count = 2 + w.rng.below(4)
+    for _ in 0..count { w.statement(3) }
+    w.loops = 0
+    w.close("}")
+    w.line("return [n, m, s, r, o, p, big];")
+    w.close("}")
+  }
+  w.steady = false
+  for i in 0..FUNCTIONS {
+    for round in 0u64..4 {
+      w.steady = i % 2 == 0 && round < 3
+      let first = w.constant()
+      let second = w.constant()
+      let third = w.constant()
+      w.open("for (let k = 0; k < 12; k++) {")
+      w.line("fuel = 400;")
+      w.line("const result = attempt(() => f$i($first, $second, $third));")
+      w.line("if (k % 5 === 1) console.log($i, k, effects, show(result));")
+      w.close("}")
+    }
+  }
+  w.line("console.log(show(shared));")
+  w.lines.push("")
+  std.text.join(w.lines, "\n")
+}

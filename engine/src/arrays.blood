@@ -57,6 +57,27 @@ priv fn is_packed(vm: Vm, value: Value) -> bool {
   true
 }
 
+priv fn sparse_indices(vm: Vm, value: Value, start: u64, end: u64) -> Option<Vec<u64>> {
+  if kind_of(vm, value) != .Array { return .None }
+  let id = value.id().to_u64()
+  if !vm.heap.objects[id].indexed || inherits_elements(vm, value) { return .None }
+  let source: view Shape = vm.heap.shapes[vm.heap.objects[id].shape.to_u64()]
+  if end < start || source.properties.len() + vm.heap.element_count(id) >= (end - start) / 8 { return .None }
+  for property in source.properties { if property.key.is_index() && property.flags & ACCESSOR != 0 { return .None } }
+  let indices: Vec<u64> = []
+  for key in vm.heap.own_keys(value.id()) {
+    if key.is_index() && key.id().to_u64() >= start && key.id().to_u64() < end { indices.push(key.id().to_u64()) }
+  }
+  .Some(indices)
+}
+
+priv fn copy_sparse(mut vm: Vm, from: Value, to: Value, indices: [u64], start: u64, at: u64) fails { Throw } {
+  for i in indices {
+    let element = get(mut vm, from, index_key(mut vm, i))?
+    define_value(mut vm, to, index_key(mut vm, i - start + at), element)?
+  }
+}
+
 priv fn array_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let elements: Vec<Value> = []
   let first = argument(vm, call, 0)
@@ -251,11 +272,15 @@ priv fn array_slice(mut vm: Vm, object: Value, call: Call) -> Value fails { Thro
       return result
     }
   }
-  for i in 0..count {
-    let key = index_key(mut vm, start + i)
-    if has(mut vm, object, key)? {
-      let value = get(mut vm, object, key)?
-      define_value(mut vm, result, index_key(mut vm, i), value)?
+  if kind_of(vm, result) == .Array && object != result && sparse_indices(vm, object, start, start + count) is .Some(indices) {
+    copy_sparse(mut vm, object, result, indices, start, 0)?
+  } else {
+    for i in 0..count {
+      let key = index_key(mut vm, start + i)
+      if has(mut vm, object, key)? {
+        let value = get(mut vm, object, key)?
+        define_value(mut vm, result, index_key(mut vm, i), value)?
+      }
     }
   }
   set_length(mut vm, result, count)?
@@ -331,6 +356,8 @@ priv fn array_concat(mut vm: Vm, object: Value, call: Call) -> Value fails { Thr
     if is_dense(vm, value) && is_dense(vm, result) && vm.heap.element_count(result.id().to_u64()) == at && is_packed(vm, value) {
       let elements = std.slice.to_vec(vm.heap.elements_of(value.id().to_u64()))
       vm.heap.append_elements(result.id().to_u64(), elements)
+    } else if kind_of(vm, result) == .Array && value != result && sparse_indices(vm, value, 0, length) is .Some(indices) {
+      copy_sparse(mut vm, value, result, indices, 0, at)?
     } else {
       for n in 0..length {
         let key = index_key(mut vm, n)
@@ -408,6 +435,14 @@ priv fn array_search(mut vm: Vm, object: Value, call: Call) -> Value fails { Thr
     } else {
       length - 1
     }
+    if sparse_indices(vm, object, 0, start + 1) is .Some(indices) {
+      for back in 0..indices.len() {
+        let i = indices[indices.len() - 1 - back]
+        let value = get(mut vm, object, index_key(mut vm, i))?
+        if strict_equals(mut vm, value, needle) { return Value.count(i) }
+      }
+      return missing
+    }
     let i = start + 1
     while i > 0 {
       i -= 1
@@ -419,7 +454,15 @@ priv fn array_search(mut vm: Vm, object: Value, call: Call) -> Value fails { Thr
     }
     return missing
   }
-  for i in relative(mut vm, argument(vm, call, 1), length, 0)?..length {
+  let start = relative(mut vm, argument(vm, call, 1), length, 0)?
+  if (call.magic != 11 || needle != UNDEFINED) && sparse_indices(vm, object, start, length) is .Some(indices) {
+    for i in indices {
+      let value = get(mut vm, object, index_key(mut vm, i))?
+      if if call.magic == 11 { same_value_zero(mut vm, value, needle) } else { strict_equals(mut vm, value, needle) } { return if call.magic == 11 { TRUE } else { Value.count(i) } }
+    }
+    return missing
+  }
+  for i in start..length {
     let key = index_key(mut vm, i)
     if call.magic == 11 {
       let value = get(mut vm, object, key)?

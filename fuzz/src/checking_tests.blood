@@ -1,0 +1,17 @@
+namespace ichor.fuzz
+
+test "programs agree in every mode" {
+  provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native } {
+    for seed in 1..4 { assert compare(write_program(seed)) is .None }
+  } }
+}
+
+test "balanced lines" {
+  let cases: [([str], bool); 4] = [
+    (["foo;"], true),
+    (["if (foo) {", "} else {", "}"], true),
+    (["if (foo) {"], false),
+    (["}", "if (foo) {"], false),
+  ]
+  for (lines, expected) in cases { assert is_balanced(lines) == expected }
+}

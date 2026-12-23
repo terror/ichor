@@ -99,3 +99,6 @@ jobs:
 
     - name: Conformance
       run: just conformance-compiled
+
+    - name: Fuzz
+      run: just fuzz 1 500

@@ -1,0 +1,79 @@
+namespace ichor.fuzz
+
+priv const CHUNK: u64 = 25
+priv const PATIENCE: u64 = 300_000_000_000
+priv const WIDTH: u64 = 8
+
+priv const USAGE: str = "usage: ichor-fuzz run START COUNT\n       ichor-fuzz check START COUNT\n       ichor-fuzz print SEED\n       ichor-fuzz shrink SEED"
+
+priv fn differing_line(mismatch: Mismatch) -> str {
+  let expected = std.slice.to_vec(mismatch.expected.split("\n"))
+  let actual = std.slice.to_vec(mismatch.actual.split("\n"))
+  for i in 0..expected.len() {
+    let other = if i < actual.len() { actual[i].clone() } else { "nothing" }
+    if expected[i] != other { return "  expected: ${expected[i]}\n  actual:   $other" }
+  }
+  "  expected: nothing\n  actual:   ${actual[expected.len()]}"
+}
+
+priv fn check(start: u64, count: u64) -> u8 needs { ichor.Machine, std.sys.Stdio } fails { std.sys.IoError } {
+  let failures: u64 = 0
+  for seed in start..start + count {
+    if compare(write_program(seed)) is .Some(mismatch) {
+      failures += 1
+      std.sys.Stdio.write_out("seed $seed: ${mismatch.mode} differs\n${differing_line(mismatch)}\n")?
+    }
+  }
+  if failures == 0 { 0 } else { 1 }
+}
+
+priv fn command(program: str, name: str, start: u64, count: u64) -> std.sys.Command {
+  let command = std.sys.command(program)
+  std.sys.arg(mut command, name)
+  std.sys.arg(mut command, "$start")
+  std.sys.arg(mut command, "$count")
+  std.sys.timeout(mut command, PATIENCE)
+  command
+}
+
+priv fn describe(output: std.sys.Output) -> str {
+  if output.timed_out { return "timed out\n" }
+  match output.status {
+    .Code { code } => if code < 2 { output.stdout.clone() } else { "exited with $code: ${output.stderr}\n" }
+    .Signal { number } => "stopped by signal $number: ${output.stderr}\n"
+    .Unknown => "stopped\n"
+  }
+}
+
+priv fn run(start: u64, count: u64) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+  let program = std.sys.Process.self_path()?
+  let commands: Vec<std.sys.Command> = []
+  for chunk in 0..(count + CHUNK - 1) / CHUNK { commands.push(command(program, "check", start + chunk * CHUNK, std.num.min(CHUNK, count - chunk * CHUNK))) }
+  let failures: u64 = 0
+  let outputs = std.sys.run_batch(commands, WIDTH)?
+  for chunk in 0..outputs.len() {
+    if outputs[chunk].status is .Code { code: 0 } { continue }
+    failures += 1
+    let first = start + chunk * CHUNK
+    std.sys.Stdio.write_out("seeds $first to ${first + CHUNK - 1}:\n${describe(outputs[chunk])}")?
+  }
+  std.sys.Stdio.write_out("checked $count programs, $failures of ${outputs.len()} groups failed\n")?
+  if failures == 0 { 0 } else { 1 }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+  let arguments = std.os.args()
+  if arguments.len() < 2 {
+    std.sys.Stdio.eprintln(USAGE)
+    return 2
+  }
+  let start = std.num.parse_u64(arguments[1]) ?? 0
+  let count = if arguments.len() > 2 { std.num.parse_u64(arguments[2]) ?? 1 } else { 1 }
+  if arguments[0] == "run" { return run(start, count)? }
+  if arguments[0] == "print" { std.sys.Stdio.write_out(write_program(start))? }
+  provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native } {
+    if arguments[0] == "check" { return check(start, count)? }
+    if arguments[0] == "shrink" { std.sys.Stdio.write_out(shrink(write_program(start)))? }
+  } }
+  0
+}

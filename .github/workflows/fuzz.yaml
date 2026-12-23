@@ -1,0 +1,32 @@
+name: Fuzz
+
+on:
+  schedule:
+  - cron: '0 7 * * *'
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  BLOOD_VERSION: 0.0.19
+
+jobs:
+  fuzz:
+    runs-on: macos-latest
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: extractions/setup-just@v3
+
+    - name: Install Blood
+      run: |
+        curl -fsSLO "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
+        sh install.sh --version "$BLOOD_VERSION"
+        rm install.sh
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+    - name: Fuzz
+      run: just fuzz "$((GITHUB_RUN_ID * 100000))" 20000

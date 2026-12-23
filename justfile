@@ -65,6 +65,11 @@ estree: build fetch-packages
     vendor/packages/node_modules/three/build/three.module.js \
     vendor/packages/node_modules/vue/dist/vue.global.js
 
+[group: 'test']
+fuzz start='1' count='1000':
+  blood build ichor.fuzz.main -o vendor/ichor-fuzz
+  ./vendor/ichor-fuzz run {{ start }} {{ count }}
+
 [group: 'dev']
 fetch-packages:
   mkdir -p vendor/packages

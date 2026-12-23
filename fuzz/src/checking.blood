@@ -1,0 +1,79 @@
+namespace ichor.fuzz
+
+@derive(Copy, Eq, std.Show)
+pub enum Mode { Interpreted, Compiled, Eager, Stressed, Restless }
+
+pub const MODES: [Mode; 4] = [.Compiled, .Eager, .Stressed, .Restless]
+
+priv const SLICES: u64 = 400
+
+pub struct Mismatch { pub mode: Mode, pub expected: str, pub actual: str }
+
+pub fn run_program(source: str, mode: Mode) -> Option<str> needs { ichor.Machine } {
+  let vm = ichor.Vm.new()
+  vm.locales = ichor.locales.parts()
+  vm.compiles = mode == .Compiled || mode == .Eager || mode == .Restless
+  vm.eager = mode == .Eager || mode == .Restless
+  if mode == .Stressed || mode == .Restless { vm.stress_collector() }
+  let failure = vm.start("fuzz.js", std.bytes.of_str(source), false)
+  let finished = failure is .Some(_)
+  let slices: u64 = 0
+  while !finished && slices < (if mode == .Interpreted { SLICES } else { SLICES * 10 }) {
+    slices += 1
+    match vm.advance_compiled(10_000) {
+      .Running => {}
+      .Waiting { delay } => { vm.now += delay }
+      _ => { finished = true }
+    }
+  }
+  let output = if failure is .Some(failure) { "${failure.message}\n" } else { "" }
+  for line in vm.take_output() {
+    for part in line.parts { output.push(part.text) }
+    output.push("\n")
+  }
+  vm.release_code()
+  vm.close()
+  if finished { .Some(output) } else { .None }
+}
+
+pub fn compare(source: str) -> Option<Mismatch> needs { ichor.Machine } {
+  if run_program(source, .Interpreted) is .Some(expected) {
+    for mode in MODES {
+      let actual = run_program(source, mode) ?? "did not finish"
+      if actual != expected { return .Some(Mismatch { mode, expected, actual }) }
+    }
+  }
+  .None
+}
+
+priv fn is_balanced(lines: [str]) -> bool {
+  let depth: i64 = 0
+  for line in lines {
+    let text = line.trim()
+    if text.starts_with("}") { depth -= 1 }
+    if depth < 0 { return false }
+    if text.ends_with("{") { depth += 1 }
+  }
+  depth == 0
+}
+
+pub fn shrink(source: str) -> str needs { ichor.Machine } {
+  let lines = Vec<str>.new()
+  for line in source.split("\n") { lines.push(line.clone()) }
+  let size = lines.len() / 2
+  while size > 0 {
+    let start: u64 = 0
+    let removed = false
+    while start < lines.len() {
+      let end = std.num.min(start + size, lines.len())
+      let shorter = Vec<str>.new()
+      for i in 0..lines.len() { if i < start || i >= end { shorter.push(lines[i].clone()) } }
+      if is_balanced(lines[start..end]) && compare(std.text.join(shorter, "\n")) is .Some(_) {
+        lines = shorter
+        removed = true
+      } else { start += 1 }
+    }
+    if !removed || size > 1 { size = size / 2 }
+  }
+  std.text.join(lines, "\n")
+}
