@@ -40,6 +40,7 @@ pub enum ObjectKind {
   Namespace
   ModuleSource
   ShadowRealm
+  SharedBuffer
   Scope
   RawJson
   DisposableStack

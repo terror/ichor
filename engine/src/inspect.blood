@@ -225,8 +225,8 @@ priv fn inspect_object(mut vm: Vm, value: Value, depth: u32, indent: u64) -> Sho
     }
     items.push(item)
   }
-  if kind == .ArrayBuffer || kind == .DataView {
-    let size = if kind == .DataView { view_bytes(vm, view_of(vm, value)) ?? 0 } else { vm.buffers[buffer_of(vm, value)].bytes.len() }
+  if kind == .ArrayBuffer || kind == .SharedBuffer || kind == .DataView {
+    let size = if kind == .DataView { view_bytes(vm, view_of(vm, value)) ?? 0 } else { buffer_size(vm, buffer_of(vm, value)) }
     let item = Shown { parts: [] }
     item.add(.Plain, "byteLength: ")
     item.add(.Number, "$size")

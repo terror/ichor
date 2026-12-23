@@ -211,7 +211,10 @@ pub fn Vm.advance(mut vm: Vm, budget: u64) -> Status {
     if !vm.frames.is_empty() {
       let pending = vm.pending
       vm.pending = false
-      if resume(mut vm, pending) { return .Running }
+      if resume(mut vm, pending) {
+        let delay = std.mem.replace(mut vm.asleep, 0.0)
+        return if delay > 0.0 { .Waiting { delay } } else { .Running }
+      }
       vm.top = 0
       continue
     }
@@ -233,9 +236,10 @@ pub fn Vm.advance(mut vm: Vm, budget: u64) -> Status {
       continue
     }
     if !vm.requests.is_empty() { return .Loading }
+    if !vm.waits.is_empty() && settle_waits(mut vm) { continue }
     if next_timer(vm) is .Some(index) {
       let at = vm.timers[index].at
-      if at > vm.now { return .Waiting { delay: at - vm.now } }
+      if at > vm.now { return .Waiting { delay: std.num.min(at - vm.now, wait_delay(vm)) } }
       let threw = try {
         let _ = start_timer(mut vm, index)?
         false
@@ -245,6 +249,7 @@ pub fn Vm.advance(mut vm: Vm, budget: u64) -> Status {
       if threw { raise(mut vm) }
       continue
     }
+    if wait_delay(vm) < std.f64.INFINITY || !vm.waits.is_empty() && !Vec.is_empty_linear(vm.clusters) { return .Waiting { delay: std.num.min(wait_delay(vm), 1000.0) } }
     return if vm.wanted.is_empty() { .Finished } else { .Loading }
   }
   .Finished

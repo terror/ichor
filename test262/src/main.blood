@@ -69,7 +69,25 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
     Suite { harness: Map.new(), fixtures: Map.new() }
   }
   let verdicts = provide { std.tasks.PoolTasks } {
-    std.tasks.par_map_dynamic(paths, 16) { path => if run { check_execution(path, read(path), suite) } else { check_syntax(read(path)) } }
+    std.tasks.par_map_dynamic(paths, 16) { path =>
+      let source = read(path)
+      if !run { check_syntax(source) } else if uses_agents(source) { Verdict.Skip } else { check_execution(path, source, suite) }
+    }
   }
+  let agents: Vec<u64> = []
+  for i in 0..paths.len() {
+    if run && uses_agents(read(paths[i])) { agents.push(i) }
+  }
+  let lanes: [u64; 4] = [0, 1, 2, 3]
+  let results = provide { std.tasks.PoolTasks } {
+    std.tasks.par_map(lanes, |lane| {
+      let results: Vec<Verdict> = []
+      for i in 0..agents.len() {
+        if i % lanes.len() == lane { results.push(check_execution(paths[agents[i]], read(paths[agents[i]]), suite)) }
+      }
+      results
+    })
+  }
+  for i in 0..agents.len() { verdicts[agents[i]] = results[i % lanes.len()][i / lanes.len()].clone() }
   report(paths, verdicts, arguments[1], known)?
 }

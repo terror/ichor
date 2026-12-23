@@ -1,0 +1,531 @@
+namespace ichor
+
+pub struct SharedBlock {
+  priv words: Vec<Atomic<u64>>
+  priv length: Atomic<u64>
+  priv limit: u64
+  priv growable: bool
+  priv waiters: Mutex<Vec<Waiter>>
+}
+
+priv struct Waiter {
+  id: u64
+  at: u64
+  signal: Shared<std.sync.Semaphore>
+}
+
+priv struct Memory {
+  block: Shared<SharedBlock>
+  buffer: u32
+}
+
+@derive(Copy)
+priv struct AsyncWait {
+  id: u64
+  buffer: Value
+  promise: Value
+  deadline: f64
+}
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum AtomicOp { Add, And, CompareExchange, Exchange, Or, Sub, Xor }
+
+priv const ATOMIC_OPS: [AtomicOp; 7] = [.Add, .And, .CompareExchange, .Exchange, .Or, .Sub, .Xor]
+
+priv fn guard<T: ?Discard + std.Portable, R: ?Discard>(mutex: Mutex<T>, body: |mut T| -> R from { body }) -> R {
+  loop {
+    if mutex.try_with(body) is .Some(result) { break result }
+  }
+}
+
+priv fn new_block(size: u64, limit: Option<u64>) -> Shared<SharedBlock> {
+  let limit_or_size = limit ?? size
+  Shared.new(SharedBlock {
+    words: Vec.zeroed_atomic_u64(limit_or_size / 8 + 1),
+    length: Atomic.new(size),
+    limit: limit_or_size,
+    growable: limit is .Some(_),
+    waiters: Mutex.new(Vec.new_linear<Waiter>()),
+  })
+}
+
+priv fn close_waiter(move waiter: Waiter) {
+  let Waiter { signal, .. } = move waiter
+  Shared.release(move signal)
+}
+
+priv fn release_block(move block: Shared<SharedBlock>) {
+  Shared.release_with(move block) { move block =>
+    let SharedBlock { waiters, .. } = move block
+    Vec.drain_with(Mutex.into_inner(move waiters)) { move waiter => close_waiter(move waiter) }
+  }
+}
+
+priv fn low_mask(bits: u64) -> u64 { if bits >= 64 { 0xffff_ffff_ffff_ffff } else { (1 << bits) - 1 } }
+
+priv fn reverse_bytes(bits: u64, size: u64) -> u64 {
+  let result: u64 = 0
+  for i in 0..size { result = result << 8 | bits >> (i * 8) & 0xff }
+  result
+}
+
+priv fn SharedBlock.load(block: SharedBlock, at: u64, size: u64) -> u64 {
+  let words: [Atomic<u64>] = block.words.view_of()
+  let word = at / 8
+  let shift = at % 8 * 8
+  let low = words[word].load(.SeqCst) >> shift
+  let bits = if shift + size * 8 > 64 { low | words[word + 1].load(.SeqCst) << (64 - shift) } else { low }
+  bits & low_mask(size * 8)
+}
+
+priv fn SharedBlock.merge(block: SharedBlock, word: u64, mask: u64, bits: u64) {
+  let words: [Atomic<u64>] = block.words.view_of()
+  if mask == 0xffff_ffff_ffff_ffff {
+    words[word].store(bits, .SeqCst)
+    return
+  }
+  let current = words[word].load(.SeqCst)
+  while true {
+    let (found, done) = words[word].compare_exchange(current, current & ~mask | bits & mask, .SeqCst, .SeqCst)
+    if done { return }
+    current = found
+  }
+}
+
+priv fn SharedBlock.store(block: SharedBlock, at: u64, size: u64, bits: u64) {
+  let word = at / 8
+  let shift = at % 8 * 8
+  let mask = low_mask(size * 8)
+  block.merge(word, mask << shift, bits << shift)
+  if shift + size * 8 > 64 { block.merge(word + 1, mask >> (64 - shift), bits >> (64 - shift)) }
+}
+
+priv fn combine_bits(op: AtomicOp, old: u64, operand: u64, expected: u64) -> u64 {
+  match op {
+    .Add => old.wrapping_add(operand)
+    .And => old & operand
+    .CompareExchange => if old == expected { operand } else { old }
+    .Exchange => operand
+    .Or => old | operand
+    .Sub => old.wrapping_sub(operand)
+    .Xor => old ^ operand
+  }
+}
+
+priv fn SharedBlock.update(block: SharedBlock, at: u64, size: u64, op: AtomicOp, operand: u64, expected: u64) -> u64 {
+  let words: [Atomic<u64>] = block.words.view_of()
+  let word = at / 8
+  let shift = at % 8 * 8
+  let mask = low_mask(size * 8)
+  let current = words[word].load(.SeqCst)
+  while true {
+    let old = current >> shift & mask
+    let bits = combine_bits(op, old, operand, expected) & mask
+    let (found, done) = words[word].compare_exchange(current, current & ~(mask << shift) | bits << shift, .SeqCst, .SeqCst)
+    if done { return old }
+    current = found
+  }
+  0
+}
+
+priv fn SharedBlock.grow(block: SharedBlock, size: u64) -> bool {
+  let current = block.length.load(.SeqCst)
+  while true {
+    if size < current || size > block.limit { return false }
+    let (found, done) = block.length.compare_exchange(current, size, .SeqCst, .SeqCst)
+    if done { return true }
+    current = found
+  }
+  false
+}
+
+priv fn take_waiter(mut waiters: Vec<Waiter>, index: u64) -> bool {
+  let count = Vec.len_linear(waiters)
+  let kept = Vec.new_linear<Waiter>()
+  let position: u64 = 0
+  Vec.drain_with(std.mem.replace(mut waiters, Vec.new_linear<Waiter>())) { move waiter =>
+    if position == index { close_waiter(move waiter) } else { Vec.push_linear(mut kept, move waiter) }
+    position += 1
+  }
+  std.mem.swap(mut waiters, mut kept)
+  Vec.drain_with(move kept) { move waiter => close_waiter(move waiter) }
+  index < count
+}
+
+priv fn find_waiter(waiters: Vec<Waiter>, id: u64) -> Option<u64> {
+  for i in 0..Vec.len_linear(waiters) {
+    if Vec.view_linear(waiters)[i].id == id { return .Some(i) }
+  }
+  .None
+}
+
+priv fn SharedBlock.enlist(block: SharedBlock, at: u64, size: u64, expected: u64, signal: Shared<std.sync.Semaphore>) -> u64 {
+  guard(block.waiters) { mut waiters =>
+    if block.load(at, size) != expected { 0 } else {
+      let id = std.sync.next_unique_id() + 1
+      Vec.push_linear(mut waiters, Waiter { id, at, signal: signal.share() })
+      id
+    }
+  }
+}
+
+priv fn SharedBlock.is_waiting(block: SharedBlock, id: u64) -> bool { guard(block.waiters) { mut waiters => find_waiter(waiters, id) is .Some(_) } }
+
+priv fn SharedBlock.withdraw(block: SharedBlock, id: u64) -> bool {
+  guard(block.waiters) { mut waiters => if find_waiter(waiters, id) is .Some(index) { take_waiter(mut waiters, index) } else { false } }
+}
+
+priv fn SharedBlock.wake(block: SharedBlock, at: u64, limit: f64) -> u64 {
+  guard(block.waiters) { mut waiters =>
+    let woken: u64 = 0
+    let i: u64 = 0
+    while i < Vec.len_linear(waiters) && woken.to_f64() < limit {
+      if Vec.view_linear(waiters)[i].at != at {
+        i += 1
+        continue
+      }
+      Shared.with(Vec.view_linear(waiters)[i].signal) { signal => signal.release(1) }
+      let _ = take_waiter(mut waiters, i)
+      woken += 1
+    }
+    woken
+  }
+}
+
+priv fn adopt_block(mut vm: Vm, prototype: Value, move block: Shared<SharedBlock>) -> Value {
+  let count = Vec.len_linear(vm.memories)
+  let buffer = new_buffer(mut vm, prototype, [])
+  let index = buffer_of(vm, buffer)
+  vm.heap.objects[buffer.id().to_u64()].kind = .SharedBuffer
+  vm.buffers[index].memory = count.to_u32() + 1
+  vm.buffers[index].resizable = Shared.with(block) { block => block.growable }
+  vm.buffers[index].limit = Shared.with(block) { block => block.limit }
+  Vec.push_linear(mut vm.memories, Memory { block: move block, buffer: index.to_u32() })
+  buffer
+}
+
+priv fn drop_memory(mut vm: Vm, buffer: u64) {
+  let index = vm.buffers[buffer].memory.to_u64() - 1
+  let last = Vec.pop_linear(mut vm.memories) ?? return
+  let removed = if index < Vec.len_linear(vm.memories) {
+    vm.buffers[last.buffer.to_u64()].memory = index.to_u32() + 1
+    std.mem.replace(mut vm.memories[index], move last)
+  } else {
+    move last
+  }
+  let Memory { block, .. } = move removed
+  release_block(move block)
+}
+
+priv fn buffer_size(vm: Vm, buffer: u64) -> u64 {
+  let memory = vm.buffers[buffer].memory.to_u64()
+  if memory == 0 { return vm.buffers[buffer].bytes.len() }
+  Shared.with(vm.memories[memory - 1].block) { block => block.length.load(.SeqCst) }
+}
+
+priv fn load_bits(vm: Vm, buffer: u64, at: u64, size: u64) -> u64 {
+  let memory = vm.buffers[buffer].memory.to_u64()
+  if memory == 0 { return raw_bits(vm.buffers[buffer].bytes, at, size, true) }
+  Shared.with(vm.memories[memory - 1].block) { block => block.load(at, size) }
+}
+
+priv fn store_bits(mut vm: Vm, buffer: u64, at: u64, size: u64, bits: u64) {
+  let memory = vm.buffers[buffer].memory.to_u64()
+  if memory != 0 {
+    Shared.with(vm.memories[memory - 1].block) { block => block.store(at, size, bits) }
+    return
+  }
+  for i in 0..size { vm.buffers[buffer].bytes[at + i] = (bits >> (i * 8) & 0xff).to_u8() }
+}
+
+priv fn update_bits(mut vm: Vm, buffer: u64, at: u64, size: u64, op: AtomicOp, operand: u64, expected: u64) -> u64 {
+  let memory = vm.buffers[buffer].memory.to_u64()
+  if memory != 0 { return Shared.with(vm.memories[memory - 1].block) { block => block.update(at, size, op, operand, expected) } }
+  let old = load_bits(vm, buffer, at, size)
+  store_bits(mut vm, buffer, at, size, combine_bits(op, old, operand, expected))
+  old
+}
+
+priv fn shared_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  if call.target == UNDEFINED { fail type_error(mut vm, "Constructor SharedArrayBuffer requires 'new'") }
+  let size = to_index(mut vm, argument(vm, call, 0))?
+  let limit = buffer_limit(mut vm, argument(vm, call, 1))?
+  if limit is .Some(limit) && size > limit { fail range_error(mut vm, "Invalid shared array buffer max length") }
+  let fallback = vm.realm.shared_buffer
+  let prototype = prototype_from(mut vm, call.target, fallback)?
+  let total = limit ?? size
+  if total > MAX_BUFFER || vm.heap.live + vm.heap.allocated + total > vm.limit { fail range_error(mut vm, "Array buffer allocation failed") }
+  vm.heap.allocated += total
+  adopt_block(mut vm, prototype, new_block(size, limit))
+}
+
+priv fn check_shared(mut vm: Vm, value: Value, name: str) -> u64 fails { Throw } {
+  if kind_of(vm, value) != .SharedBuffer { fail incompatible(mut vm, "SharedArrayBuffer.prototype.$name", value) }
+  buffer_of(vm, value)
+}
+
+priv fn shared_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let names: [str; 5] = ["byteLength", "growable", "maxByteLength", "grow", "slice"]
+  let buffer = check_shared(mut vm, call.receiver, names[call.magic.to_u64()])?
+  match call.magic {
+    0 => Value.count(buffer_size(vm, buffer))
+    1 => Value.boolean(vm.buffers[buffer].resizable)
+    2 => Value.count(vm.buffers[buffer].limit)
+    3 => {
+      if !vm.buffers[buffer].resizable { fail type_error(mut vm, "SharedArrayBuffer.prototype.grow called on a fixed-length SharedArrayBuffer") }
+      let size = to_index(mut vm, argument(vm, call, 0))?
+      let index = vm.buffers[buffer].memory.to_u64() - 1
+      if !(Shared.with(vm.memories[index].block) { block => block.grow(size) }) { fail range_error(mut vm, "SharedArrayBuffer.prototype.grow: Invalid length parameter") }
+      UNDEFINED
+    }
+    _ => shared_slice(mut vm, call, buffer)?
+  }
+}
+
+priv fn shared_slice(mut vm: Vm, call: Call, buffer: u64) -> Value fails { Throw } {
+  let length = buffer_size(vm, buffer)
+  let start = relative(mut vm, argument(vm, call, 0), length, 0)?
+  let end = relative(mut vm, argument(vm, call, 1), length, length)?
+  let count = if end > start { end - start } else { 0 }
+  let fallback = constructor_of(vm, vm.realm.shared_buffer)
+  let constructor = species(mut vm, call.receiver, fallback)?
+  let result = construct_with(mut vm, constructor, constructor, [Value.count(count)])?
+  let target = check_shared(mut vm, result, "slice")?
+  if vm.buffers[target].memory == vm.buffers[buffer].memory { fail type_error(mut vm, "SharedArrayBuffer subclass returned this from species constructor") }
+  if buffer_size(vm, target) < count { fail type_error(mut vm, "Species constructor returned a too small SharedArrayBuffer") }
+  for i in 0..count { store_bits(mut vm, target, i, 1, load_bits(vm, buffer, start + i, 1)) }
+  result
+}
+
+priv fn atomic_view(mut vm: Vm, value: Value, waitable: bool) -> u64 fails { Throw } {
+  let length = check_typed(mut vm, value)?
+  let element = view_of(vm, value).element
+  let allowed = if waitable { element == .Int32 || element == .BigInt64 } else {
+    element != .Uint8Clamped && element != .Float16 && element != .Float32 && element != .Float64
+  }
+  if !allowed { fail type_error(mut vm, "This typed array cannot be used with this Atomics operation") }
+  length
+}
+
+priv fn atomic_index(mut vm: Vm, value: Value, length: u64) -> u64 fails { Throw } {
+  let index = to_index(mut vm, value)?
+  if index >= length { fail range_error(mut vm, "Invalid atomic access index") }
+  index
+}
+
+priv fn atomic_operand(mut vm: Vm, element: ElementType, value: Value) -> Value fails { Throw } {
+  if holds_big(element) { return to_bigint(mut vm, value)? }
+  let number = to_integer_or_infinity(mut vm, value)?
+  Value.number(if number == 0.0 { 0.0 } else { number })
+}
+
+priv fn atomic_place(mut vm: Vm, target: Value, index: u64) -> u64 fails { Throw } {
+  let length = check_typed(mut vm, target)?
+  if index >= length { fail range_error(mut vm, "Invalid atomic access index") }
+  let view = view_of(vm, target)
+  view.offset + index * element_size(view.element)
+}
+
+priv fn atomics_function(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let target = argument(vm, call, 0)
+  match call.magic {
+    9 => {
+      let size = to_integer_or_infinity(mut vm, target)?
+      return Value.boolean(size == 1.0 || size == 2.0 || size == 4.0 || size == 8.0)
+    }
+    10 => {
+      if target != UNDEFINED && !(target.is_number() && std.f64.trunc(target.to_double()) == target.to_double()) { fail type_error(mut vm, "Atomics.pause requires an integer") }
+      return UNDEFINED
+    }
+    11 => return atomics_notify(mut vm, call)?
+    12 => return atomics_wait_async(mut vm, call)?
+    _ => {}
+  }
+  let length = atomic_view(mut vm, target, false)?
+  if call.magic != 8 { check_mutable(mut vm, target)? }
+  let index = atomic_index(mut vm, argument(vm, call, 1), length)?
+  let view = view_of(vm, target)
+  let element = view.element
+  let buffer = view.buffer.to_u64()
+  let operand = if call.magic == 8 { UNDEFINED } else { atomic_operand(mut vm, element, argument(vm, call, 2))? }
+  let replacement = if call.magic == 2 { atomic_operand(mut vm, element, argument(vm, call, 3))? } else { operand }
+  let at = atomic_place(mut vm, target, index)?
+  if call.magic == 8 { return element_from(mut vm, load_bits(vm, buffer, at, element_size(element)), element) }
+  let mask = low_mask(element_size(element) * 8)
+  let bits = element_bits(vm, replacement, element) & mask
+  if call.magic == 7 {
+    store_bits(mut vm, buffer, at, element_size(element), bits)
+    return operand
+  }
+  let expected = element_bits(vm, operand, element) & mask
+  let old = update_bits(mut vm, buffer, at, element_size(element), ATOMIC_OPS[call.magic.to_u64()], bits, expected)
+  element_from(mut vm, old, element)
+}
+
+priv fn atomics_notify(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let target = argument(vm, call, 0)
+  let length = atomic_view(mut vm, target, true)?
+  let index = atomic_index(mut vm, argument(vm, call, 1), length)?
+  let count = argument(vm, call, 2)
+  let limit = if count == UNDEFINED { std.f64.INFINITY } else { to_integer_or_infinity(mut vm, count)? }
+  let view = view_of(vm, target)
+  let memory = vm.buffers[view.buffer.to_u64()].memory.to_u64()
+  if memory == 0 { return Value.integer(0) }
+  let at = view.offset + index * element_size(view.element)
+  Value.count(Shared.with(vm.memories[memory - 1].block) { block => block.wake(at, limit) })
+}
+
+priv fn own_signal(mut vm: Vm) {
+  if Vec.is_empty_linear(vm.signals) { Vec.push_linear(mut vm.signals, Shared.new(std.sync.Semaphore.new(0))) }
+}
+
+pub fn Vm.park(mut vm: Vm, delay: f64) {
+  own_signal(mut vm)
+  let _ = Shared.with(vm.signals[0]) { signal => signal.acquire_timeout(1, std.time.Duration { ns: (std.num.min(delay, 100.0) * 1000000.0).to_i64() }) }
+}
+
+pub fn real_time() -> f64 { std.sync.wait_clock_ns().to_f64() / 1000000.0 }
+
+priv fn current_time(vm: Vm) -> f64 { if vm.depth == 0 { vm.now } else { real_time() } }
+
+priv fn rest(mut vm: Vm, delay: f64) -> Step {
+  if vm.slice && vm.depth == 0 {
+    vm.asleep = std.num.min(delay, 1000.0)
+    vm.fuel = 0
+  }
+  .Again
+}
+
+priv fn enlist_wait(mut vm: Vm, target: Value, index: Value, value: Value, timeout: Value, blocks: bool) -> (u64, f64) fails { Throw } {
+  let length = atomic_view(mut vm, target, true)?
+  let view = view_of(vm, target)
+  let memory = vm.buffers[view.buffer.to_u64()].memory.to_u64()
+  if memory == 0 { fail type_error(mut vm, "Atomics.wait requires a shared typed array") }
+  let index = atomic_index(mut vm, index, length)?
+  let value = element_value(mut vm, view.element, value)?
+  let timeout = to_number(mut vm, timeout)?
+  let timeout = if timeout.is_nan() { std.f64.INFINITY } else if timeout > 0.0 { timeout } else { 0.0 }
+  let stuck = vm.depth > 0 && std.os.target() is .Wasm
+  if blocks && (!vm.can_block || stuck) { fail type_error(mut vm, "Atomics.wait cannot be called in this context") }
+  let size = element_size(view.element)
+  let expected = element_bits(vm, value, view.element) & low_mask(size * 8)
+  own_signal(mut vm)
+  let at = view.offset + index * size
+  let id = Shared.with(vm.memories[memory - 1].block) { block => block.enlist(at, size, expected, vm.signals[0]) }
+  (id, timeout)
+}
+
+priv fn atomics_wait(mut vm: Vm, base: u64) -> Step fails { Throw } {
+  let target = vm.stack[base + FIRST]
+  if vm.stack[base + STAGE] == Value.integer(0) {
+    let timeout = vm.frames[vm.frames.len() - 1].extra.get_cloned(3) ?? UNDEFINED
+    let (id, timeout) = enlist_wait(mut vm, target, vm.stack[base + SECOND], vm.stack[base + THIRD], timeout, true)?
+    if id == 0 { return finish(mut vm, vm.heap.string("not-equal")) }
+    vm.stack[base + INDEX] = Value.count(id)
+    vm.stack[base + LEFT] = Value.number(current_time(vm) + timeout)
+    vm.stack[base + STAGE] = Value.integer(1)
+  }
+  let id = counter(vm, base + INDEX)
+  let memory = vm.buffers[view_of(vm, target).buffer.to_u64()].memory.to_u64() - 1
+  if !(Shared.with(vm.memories[memory].block) { block => block.is_waiting(id) }) { return finish(mut vm, vm.heap.string("ok")) }
+  let left = vm.stack[base + LEFT].to_double() - current_time(vm)
+  if left > 0.0 { return rest(mut vm, left) }
+  let expired = Shared.with(vm.memories[memory].block) { block => block.withdraw(id) }
+  finish(mut vm, vm.heap.string(if expired { "timed-out" } else { "ok" }))
+}
+
+priv fn atomics_wait_async(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let target = argument(vm, call, 0)
+  let (id, timeout) = enlist_wait(mut vm, target, argument(vm, call, 1), argument(vm, call, 2), argument(vm, call, 3), false)?
+  let buffer = vm.heap.objects[target.id().to_u64()].inner
+  let expired = id != 0 && timeout == 0.0
+  if expired {
+    let memory = vm.buffers[buffer_of(vm, buffer)].memory.to_u64() - 1
+    let _ = Shared.with(vm.memories[memory].block) { block => block.withdraw(id) }
+  }
+  let result = plain_object(mut vm)
+  let waits = id != 0 && !expired
+  let value = if waits {
+    let promise = new_promise(mut vm)
+    vm.waits.push(AsyncWait { id, buffer, promise, deadline: vm.now + timeout })
+    promise
+  } else {
+    vm.heap.string(if expired { "timed-out" } else { "not-equal" })
+  }
+  add_field(mut vm, result, "async", Value.boolean(waits))
+  add_field(mut vm, result, "value", value)
+  result
+}
+
+priv fn settle_waits(mut vm: Vm) -> bool {
+  let waits = std.mem.take(mut vm.waits)
+  let settled = false
+  for wait in waits {
+    let memory = vm.buffers[buffer_of(vm, wait.buffer)].memory.to_u64() - 1
+    let waiting = Shared.with(vm.memories[memory].block) { block => block.is_waiting(wait.id) }
+    if waiting && wait.deadline > vm.now {
+      vm.waits.push(wait)
+      continue
+    }
+    let expired = waiting && (Shared.with(vm.memories[memory].block) { block => block.withdraw(wait.id) })
+    let text = vm.heap.string(if expired { "timed-out" } else { "ok" })
+    trigger(mut vm, wait.promise, .Fulfilled, text)
+    settled = true
+  }
+  settled
+}
+
+priv fn wait_delay(vm: Vm) -> f64 {
+  let delay = std.f64.INFINITY
+  for wait in vm.waits { delay = std.num.min(delay, wait.deadline - vm.now) }
+  delay
+}
+
+pub fn Vm.close(move vm: Vm) {
+  for wait in vm.waits {
+    let memory = vm.buffers[buffer_of(vm, wait.buffer)].memory.to_u64() - 1
+    let _ = Shared.with(vm.memories[memory].block) { block => block.withdraw(wait.id) }
+  }
+  let Vm { memories, signals, clusters, .. } = move vm
+  Vec.drain_with(move memories) { move memory =>
+    let Memory { block, .. } = move memory
+    release_block(move block)
+  }
+  Vec.drain_with(move signals) { move signal => Shared.release(move signal) }
+  Vec.drain_with(move clusters) { move cluster => close_cluster(move cluster) }
+}
+
+priv fn build_shared(mut vm: Vm) {
+  let object = vm.realm.object
+  vm.realm.shared_buffer = new_object(mut vm, object)
+  let prototype = vm.realm.shared_buffer
+  let function = constructor(mut vm, "SharedArrayBuffer", 1, .SharedConstructor, 0, prototype)
+  species_getter(mut vm, function)
+  let names: [str; 3] = ["byteLength", "growable", "maxByteLength"]
+  for i in 0..names.len() { getter(mut vm, prototype, names[i], .SharedMethod, i.to_u8()) }
+  method(mut vm, prototype, "grow", 1, .SharedMethod, 3)
+  method(mut vm, prototype, "slice", 2, .SharedMethod, 4)
+  tag(mut vm, prototype, "SharedArrayBuffer")
+  let atomics = new_object(mut vm, object)
+  let functions: [(str, u32); 13] = [
+    ("add", 3),
+    ("and", 3),
+    ("compareExchange", 4),
+    ("exchange", 3),
+    ("or", 3),
+    ("sub", 3),
+    ("xor", 3),
+    ("store", 3),
+    ("load", 2),
+    ("isLockFree", 1),
+    ("pause", 0),
+    ("notify", 3),
+    ("waitAsync", 4),
+  ]
+  methods(mut vm, atomics, functions, .Atomics)
+  method(mut vm, atomics, "wait", 4, .AtomicsWait, 0)
+  tag(mut vm, atomics, "Atomics")
+  let global = vm.realm.global
+  hidden(mut vm, global, "Atomics", atomics)
+}

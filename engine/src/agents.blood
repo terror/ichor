@@ -1,0 +1,109 @@
+namespace ichor
+
+pub struct Cluster {
+  priv scripts: Vec<str>
+  priv reports: std.VecDeque<str>
+  priv agents: u64 = 0
+  priv round: u64 = 0
+  priv received: u64 = 0
+  priv broadcast: Vec<Shared<SharedBlock>>
+  priv stopped: bool = false
+}
+
+priv fn guard_cluster<R: ?Discard>(cluster: Shared<Mutex<Cluster>>, body: |mut Cluster| -> R from { body }) -> R { Shared.with(cluster) { mutex => guard(mutex, body) } }
+
+pub fn new_cluster() -> Shared<Mutex<Cluster>> { Shared.new_mutex(Cluster { scripts: [], reports: std.VecDeque.new(), broadcast: Vec.new_linear() }) }
+
+pub fn close_cluster(move cluster: Shared<Mutex<Cluster>>) {
+  Shared.release_mutex_with(move cluster) { move cluster =>
+    let Cluster { broadcast, .. } = move cluster
+    Vec.drain_with(move broadcast) { move block => release_block(move block) }
+  }
+}
+
+pub fn count_agents(cluster: Shared<Mutex<Cluster>>) -> u64 { guard_cluster(cluster) { mut cluster => cluster.agents } }
+
+pub fn take_script(cluster: Shared<Mutex<Cluster>>) -> Option<str> { guard_cluster(cluster) { mut cluster => cluster.scripts.try_remove(0) } }
+
+pub fn stop_agents(cluster: Shared<Mutex<Cluster>>) { guard_cluster(cluster) { mut cluster => cluster.stopped = true } }
+
+pub fn agents_stopped(cluster: Shared<Mutex<Cluster>>) -> bool { guard_cluster(cluster) { mut cluster => cluster.stopped } }
+
+pub fn Vm.join(mut vm: Vm, cluster: Shared<Mutex<Cluster>>) { Vec.push_linear(mut vm.clusters, cluster.share()) }
+
+pub fn nap(delay: f64) {
+  let signal = std.sync.Semaphore.new(0)
+  let _ = signal.acquire_timeout(1, std.time.Duration { ns: (delay * 1000000.0).to_i64() })
+}
+
+priv fn check_cluster(mut vm: Vm) fails { Throw } { if Vec.is_empty_linear(vm.clusters) { fail type_error(mut vm, "This host does not support agents") } }
+
+priv fn agent_function(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let first = argument(vm, call, 0)
+  match call.magic {
+    0 => {
+      check_cluster(mut vm)?
+      let text = std.text.from_utf8_lossy(to_utf8(mut vm, first)?)
+      guard_cluster(vm.clusters[0]) { mut cluster =>
+        cluster.scripts.push(text.clone())
+        cluster.agents += 1
+      }
+      UNDEFINED
+    }
+    1 => {
+      check_cluster(mut vm)?
+      let report = guard_cluster(vm.clusters[0]) { mut cluster => cluster.reports.pop_front() }
+      if report is .Some(text) { vm.heap.string(text) } else { NULL }
+    }
+    2 => Value.number(real_time())
+    3 => {
+      check_cluster(mut vm)?
+      let text = std.text.from_utf8_lossy(to_utf8(mut vm, first)?)
+      guard_cluster(vm.clusters[0]) { mut cluster => cluster.reports.push_back(text.clone()) }
+      UNDEFINED
+    }
+    _ => UNDEFINED
+  }
+}
+
+priv fn agent_pause(mut vm: Vm, base: u64, magic: u8) -> Step fails { Throw } {
+  let first = vm.stack[base + FIRST]
+  if magic == 0 {
+    if vm.stack[base + STAGE] == Value.integer(0) {
+      let delay = to_number(mut vm, first)?
+      vm.stack[base + LEFT] = Value.number(current_time(vm) + delay)
+      vm.stack[base + STAGE] = Value.integer(1)
+    }
+    let left = vm.stack[base + LEFT].to_double() - current_time(vm)
+    return if left > 0.0 { rest(mut vm, left) } else { finish(mut vm, UNDEFINED) }
+  }
+  check_cluster(mut vm)?
+  if magic == 1 {
+    if vm.stack[base + STAGE] == Value.integer(0) {
+      if kind_of(vm, first) != .SharedBuffer { fail type_error(mut vm, "Expected a SharedArrayBuffer") }
+      let index = vm.buffers[buffer_of(vm, first)].memory.to_u64() - 1
+      let previous = guard_cluster(vm.clusters[0]) { mut cluster =>
+        cluster.round += 1
+        cluster.received = 0
+        let next = Vec.new_linear<Shared<SharedBlock>>()
+        Vec.push_linear(mut next, vm.memories[index].block.share())
+        std.mem.replace(mut cluster.broadcast, move next)
+      }
+      Vec.drain_with(move previous) { move block => release_block(move block) }
+      vm.stack[base + STAGE] = Value.integer(1)
+    }
+    let ready = guard_cluster(vm.clusters[0]) { mut cluster => cluster.received >= cluster.agents }
+    return if ready { finish(mut vm, UNDEFINED) } else { rest(mut vm, 1.0) }
+  }
+  if vm.stack[base + STAGE] == Value.integer(1) { return finish(mut vm, UNDEFINED) }
+  if (guard_cluster(vm.clusters[0]) { mut cluster => cluster.round }) == vm.round { return rest(mut vm, 1.0) }
+  vm.round += 1
+  let block = guard_cluster(vm.clusters[0]) { mut cluster =>
+    cluster.received += 1
+    cluster.broadcast[0].share()
+  }
+  let prototype = vm.realm.shared_buffer
+  let buffer = adopt_block(mut vm, prototype, move block)
+  vm.stack[base + STAGE] = Value.integer(1)
+  stage(mut vm, first, UNDEFINED, [buffer])
+}

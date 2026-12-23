@@ -6,6 +6,7 @@ priv struct Buffer {
   resizable: bool = false
   detached: bool = false
   immutable: bool = false
+  memory: u32 = 0
 }
 
 @repr(u8)
@@ -34,7 +35,7 @@ priv const TYPED_ARRAY_NAMES: [str; 12] = ["Int8Array", "Uint8Array", "Uint8Clam
 
 priv const MAX_BUFFER: u64 = 1_000_000_000
 
-priv fn ElementType.size(element: ElementType) -> u64 {
+priv fn element_size(element: ElementType) -> u64 {
   match element {
     .Int8 | .Uint8 | .Uint8Clamped => 1
     .Int16 | .Uint16 | .Float16 => 2
@@ -92,16 +93,16 @@ priv fn view_of(vm: Vm, value: Value) -> View { vm.views[vm.heap.objects[value.i
 
 priv fn view_bytes(vm: Vm, view: View) -> Option<u64> {
   let buffer = view.buffer.to_u64()
-  let size = vm.buffers[buffer].bytes.len()
+  let size = buffer_size(vm, buffer)
   if vm.buffers[buffer].detached || view.offset > size { return .None }
-  if view.tracking { return .Some((size - view.offset) / view.element.size() * view.element.size()) }
-  let bytes = view.length * view.element.size()
+  if view.tracking { return .Some((size - view.offset) / element_size(view.element) * element_size(view.element)) }
+  let bytes = view.length * element_size(view.element)
   if view.offset + bytes > size { .None } else { .Some(bytes) }
 }
 
 priv fn view_length(vm: Vm, value: Value) -> Option<u64> {
   let view = view_of(vm, value)
-  if view_bytes(vm, view) is .Some(bytes) { .Some(bytes / view.element.size()) } else { .None }
+  if view_bytes(vm, view) is .Some(bytes) { .Some(bytes / element_size(view.element)) } else { .None }
 }
 
 priv fn is_immutable(vm: Vm, value: Value) -> bool {
@@ -142,7 +143,11 @@ priv fn typed_value(mut vm: Vm, target: Value, value: Value) -> Value fails { Th
 }
 
 priv fn read_element(mut vm: Vm, buffer: u64, at: u64, element: ElementType, little: bool) -> Value {
-  let bits = raw_bits(vm.buffers[buffer].bytes, at, element.size(), little)
+  let bits = load_bits(vm, buffer, at, element_size(element))
+  element_from(mut vm, if little { bits } else { reverse_bytes(bits, element_size(element)) }, element)
+}
+
+priv fn element_from(mut vm: Vm, bits: u64, element: ElementType) -> Value {
   match element {
     .Int8 => Value.integer(bits.to_u8().to_i8().to_i32())
     .Uint8 | .Uint8Clamped | .Uint16 | .Uint32 => Value.count(bits)
@@ -170,20 +175,20 @@ priv fn element_bits(vm: Vm, value: Value, element: ElementType) -> u64 {
 
 priv fn write_element(mut vm: Vm, buffer: u64, at: u64, value: Value, element: ElementType, little: bool) {
   let bits = element_bits(vm, value, element)
-  let size = element.size()
-  for i in 0..size { vm.buffers[buffer].bytes[at + if little { i } else { size - 1 - i }] = (bits >> (i * 8) & 0xff).to_u8() }
+  let size = element_size(element)
+  store_bits(mut vm, buffer, at, size, if little { bits } else { reverse_bytes(bits, size) })
 }
 
 priv fn typed_get(mut vm: Vm, value: Value, index: u64) -> Value {
   if index >= typed_length(vm, value) { return UNDEFINED }
   let view = view_of(vm, value)
-  read_element(mut vm, view.buffer.to_u64(), view.offset + index * view.element.size(), view.element, true)
+  read_element(mut vm, view.buffer.to_u64(), view.offset + index * element_size(view.element), view.element, true)
 }
 
 priv fn typed_put(mut vm: Vm, value: Value, index: u64, number: Value) {
   if index >= typed_length(vm, value) { return }
   let view = view_of(vm, value)
-  write_element(mut vm, view.buffer.to_u64(), view.offset + index * view.element.size(), number, view.element, true)
+  write_element(mut vm, view.buffer.to_u64(), view.offset + index * element_size(view.element), number, view.element, true)
 }
 
 priv fn numeric_key(mut vm: Vm, key: Key) -> Numeric {
@@ -359,7 +364,7 @@ priv fn view_window(mut vm: Vm, buffer: Value, offset: u64, length: Value, size:
   let index = buffer_of(vm, buffer)
   let count = if length == UNDEFINED { 0 } else { to_index(mut vm, length)? }
   check_attached(mut vm, index)?
-  let total = vm.buffers[index].bytes.len()
+  let total = buffer_size(vm, index)
   if length == UNDEFINED {
     if vm.buffers[index].resizable {
       if offset > total { fail range_error(mut vm, "Start offset $offset is outside the bounds of the buffer") }
@@ -375,7 +380,7 @@ priv fn view_window(mut vm: Vm, buffer: Value, offset: u64, length: Value, size:
 
 priv fn allocate_typed(mut vm: Vm, prototype: Value, element: ElementType, length: u64) -> Value fails { Throw } {
   if length > MAX_BUFFER { fail range_error(mut vm, "Invalid typed array length: $length") }
-  let bytes = zeroed(mut vm, length * element.size())?
+  let bytes = zeroed(mut vm, length * element_size(element))?
   let parent = vm.realm.array_buffer
   let buffer = new_buffer(mut vm, parent, move bytes)
   new_view(mut vm, .TypedArray, prototype, buffer, element, 0, .Some(length))
@@ -393,10 +398,10 @@ priv fn typed_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   }
   let prototype = prototype_from(mut vm, call.target, vm.realm.typed_arrays[call.magic.to_u64()])?
   let kind = kind_of(vm, first)
-  if kind == .ArrayBuffer {
+  if kind == .ArrayBuffer || kind == .SharedBuffer {
     let offset = to_index(mut vm, argument(vm, call, 1))?
-    if offset % element.size() != 0 { fail range_error(mut vm, "Start offset of $name should be a multiple of ${element.size()}") }
-    let length = view_window(mut vm, first, offset, argument(vm, call, 2), element.size())?
+    if offset % element_size(element) != 0 { fail range_error(mut vm, "Start offset of $name should be a multiple of ${element_size(element)}") }
+    let length = view_window(mut vm, first, offset, argument(vm, call, 2), element_size(element))?
     return new_view(mut vm, .TypedArray, prototype, first, element, offset, length)
   }
   if kind == .TypedArray {
@@ -426,7 +431,7 @@ priv fn typed_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
 priv fn copy_typed(mut vm: Vm, source: Value, from: u64, target: Value, to: u64, count: u64, forward: bool) {
   let left = view_of(vm, source)
   let right = view_of(vm, target)
-  let size = left.element.size()
+  let size = element_size(left.element)
   let input = left.buffer.to_u64()
   let output = right.buffer.to_u64()
   let start = left.offset + from * size
@@ -435,7 +440,7 @@ priv fn copy_typed(mut vm: Vm, source: Value, from: u64, target: Value, to: u64,
     let backward = !forward && input == output && start < place
     for n in 0..count * size {
       let i = if backward { count * size - 1 - n } else { n }
-      vm.buffers[output].bytes[place + i] = vm.buffers[input].bytes[start + i]
+      store_bits(mut vm, output, place + i, 1, load_bits(vm, input, start + i, 1))
     }
     return
   }
@@ -490,7 +495,7 @@ priv fn view_getter(mut vm: Vm, call: Call) -> Value fails { Throw } {
   Value.count(match call.magic % 5 {
     1 => size
     2 => if bytes is .None { 0 } else { view.offset }
-    _ => size / view.element.size()
+    _ => size / element_size(view.element)
   })
 }
 
@@ -667,7 +672,7 @@ priv fn typed_subarray(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let start = relative(mut vm, argument(vm, call, 0), length, 0)?
   let last = argument(vm, call, 1)
   let buffer = vm.heap.objects[this.id().to_u64()].inner
-  let offset = Value.count(view.offset + start * view.element.size())
+  let offset = Value.count(view.offset + start * element_size(view.element))
   if view.tracking && last == UNDEFINED { return typed_species(mut vm, this, [buffer, offset], .None)? }
   let end = relative(mut vm, last, length, length)?
   typed_species(mut vm, this, [buffer, offset, Value.count(if end > start { end - start } else { 0 })], .None)?
@@ -739,10 +744,10 @@ priv fn typed_from(mut vm: Vm, base: u64) -> Step fails { Throw } {
 priv fn data_view_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   if call.target == UNDEFINED { fail type_error(mut vm, "Constructor DataView requires 'new'") }
   let buffer = argument(vm, call, 0)
-  if kind_of(vm, buffer) != .ArrayBuffer { fail type_error(mut vm, "First argument to DataView constructor must be an ArrayBuffer") }
+  if kind_of(vm, buffer) != .ArrayBuffer && kind_of(vm, buffer) != .SharedBuffer { fail type_error(mut vm, "First argument to DataView constructor must be an ArrayBuffer") }
   let offset = to_index(mut vm, argument(vm, call, 1))?
   check_attached(mut vm, buffer_of(vm, buffer))?
-  if offset > vm.buffers[buffer_of(vm, buffer)].bytes.len() { fail range_error(mut vm, "Start offset $offset is outside the bounds of the buffer") }
+  if offset > buffer_size(vm, buffer_of(vm, buffer)) { fail range_error(mut vm, "Start offset $offset is outside the bounds of the buffer") }
   let length = view_window(mut vm, buffer, offset, argument(vm, call, 2), 1)?
   let fallback = vm.realm.data_view
   let prototype = prototype_from(mut vm, call.target, fallback)?
@@ -762,7 +767,7 @@ priv fn data_view_access(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let view = view_of(vm, this)
   let bytes = view_bytes(vm, view)
   if bytes is .None { fail type_error(mut vm, "Cannot perform this operation on a detached or out-of-bounds ArrayBuffer") }
-  if position + element.size() > (bytes ?? 0) { fail range_error(mut vm, "Offset is outside the bounds of the DataView") }
+  if position + element_size(element) > (bytes ?? 0) { fail range_error(mut vm, "Offset is outside the bounds of the DataView") }
   let at = view.offset + position
   if !writes { return read_element(mut vm, view.buffer.to_u64(), at, element, little) }
   write_element(mut vm, view.buffer.to_u64(), at, number, element, little)
@@ -770,6 +775,7 @@ priv fn data_view_access(mut vm: Vm, call: Call) -> Value fails { Throw } {
 }
 
 priv fn build_buffers(mut vm: Vm) {
+  build_shared(mut vm)
   let object = vm.realm.object
   vm.realm.array_buffer = new_object(mut vm, object)
   let prototype = vm.realm.array_buffer
@@ -807,7 +813,7 @@ priv fn build_buffers(mut vm: Vm) {
     let child = new_object(mut vm, prototype)
     let function = constructor(mut vm, TYPED_ARRAY_NAMES[i], 3, .TypedArrayConstructor, i.to_u8(), child)
     vm.heap.objects[function.id().to_u64()].prototype = parent
-    let size = Value.count(ELEMENT_TYPES[i].size())
+    let size = Value.count(element_size(ELEMENT_TYPES[i]))
     fixed(mut vm, function, "BYTES_PER_ELEMENT", size)
     fixed(mut vm, child, "BYTES_PER_ELEMENT", size)
     vm.realm.typed_arrays.push(child)
@@ -872,5 +878,6 @@ priv fn gather_typed(mut vm: Vm, base: u64) -> Step fails { Throw } {
 priv fn is_lockable(vm: Vm, value: Value) -> bool {
   if kind_of(vm, value) != .TypedArray { return true }
   let view = view_of(vm, value)
-  !view.tracking && !vm.buffers[view.buffer.to_u64()].resizable
+  let buffer = view.buffer.to_u64()
+  !view.tracking && (!vm.buffers[buffer].resizable || vm.buffers[buffer].memory != 0)
 }

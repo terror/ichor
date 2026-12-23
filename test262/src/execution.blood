@@ -1,13 +1,10 @@
 namespace ichor.test262
 
 priv const MAX_SLICES: u64 = 2000
+priv const PATIENCE: f64 = 30000.0
 priv const COMPLETE: str = "Test262:AsyncTestComplete"
 
-priv const MISSING: [str; 21] = [
-  "Atomics",
-  "Atomics.pause",
-  "Atomics.waitAsync",
-  "SharedArrayBuffer",
+priv const MISSING: [str; 15] = [
   "Temporal",
   "Intl.DateTimeFormat-datetimestyle",
   "Intl.DateTimeFormat-dayPeriod",
@@ -23,8 +20,6 @@ priv const MISSING: [str; 21] = [
   "Intl.Segmenter",
   "Intl-enumeration",
   "canonical-tz",
-  "CanBlockIsFalse",
-  "CanBlockIsTrue",
 ]
 
 pub fn Metadata.is_later(metadata: Metadata) -> bool {
@@ -34,7 +29,7 @@ pub fn Metadata.is_later(metadata: Metadata) -> bool {
       if feature == name { return true }
     }
   }
-  metadata.has("CanBlockIsFalse") || metadata.has("CanBlockIsTrue")
+  false
 }
 
 priv struct Outcome {
@@ -61,20 +56,37 @@ priv fn load_modules(mut vm: ichor.Vm, suite: Suite) {
   }
 }
 
-priv fn run_script(mut vm: ichor.Vm, path: str, source: str, module: bool, suite: Suite) -> Outcome {
-  vm.uncaught = .None
-  let bytes = std.bytes.of_str(source)
-  if vm.start(path, bytes, module) is .Some(failure) { return Outcome { error: .Some("SyntaxError"), message: failure.message, complete: false, finished: true } }
-  let finished = for _ in 0..MAX_SLICES {
+priv fn advance_simulated(mut vm: ichor.Vm, suite: Suite) -> bool {
+  for _ in 0..MAX_SLICES {
     match vm.advance(20000) {
       .Running => { vm.now += 1.0 }
       .Waiting { delay } => { vm.now += delay }
       .Loading => load_modules(mut vm, suite)
-      .Finished => break true
+      .Finished => return true
     }
-  } else {
-    false
   }
+  false
+}
+
+priv fn advance_real(mut vm: ichor.Vm, suite: Suite, cluster: Shared<Mutex<ichor.Cluster>>) -> bool {
+  let deadline = ichor.real_time() + PATIENCE
+  while ichor.real_time() < deadline && !ichor.agents_stopped(cluster) {
+    vm.now = ichor.real_time()
+    match vm.advance(20000) {
+      .Running => {}
+      .Waiting { delay } => vm.park(delay)
+      .Loading => load_modules(mut vm, suite)
+      .Finished => return true
+    }
+  }
+  false
+}
+
+priv fn run_script(mut vm: ichor.Vm, path: str, source: str, module: bool, suite: Suite, cluster: Shared<Mutex<ichor.Cluster>>, real: bool) -> Outcome {
+  vm.uncaught = .None
+  let bytes = std.bytes.of_str(source)
+  if vm.start(path, bytes, module) is .Some(failure) { return Outcome { error: .Some("SyntaxError"), message: failure.message, complete: false, finished: true } }
+  let finished = if real { advance_real(mut vm, suite, cluster) } else { advance_simulated(mut vm, suite) }
   let message = ""
   let complete = false
   for line in vm.take_output() {
@@ -86,23 +98,65 @@ priv fn run_script(mut vm: ichor.Vm, path: str, source: str, module: bool, suite
   Outcome { error, message, complete, finished }
 }
 
-priv fn run_variant(path: str, source: str, metadata: Metadata, suite: Suite, label: str) -> Verdict {
+pub fn uses_agents(source: str) -> bool { source.contains("$262.agent") || source.contains("atomicsHelper.js") }
+
+priv fn run_agent(suite: Suite, cluster: Shared<Mutex<ichor.Cluster>>) {
+  let source = ichor.take_script(cluster) ?? ""
   let vm = ichor.Vm.new()
+  vm.join(cluster)
+  vm.expose_internals("$262")
+  let _ = run_script(mut vm, "", source, false, suite, cluster, true)
+  vm.close()
+}
+
+priv fn host_agents(suite: Suite, cluster: Shared<Mutex<ichor.Cluster>>) needs { std.tasks.Tasks } {
+  scope {
+    let agents = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+    while !ichor.agents_stopped(cluster) {
+      if agents.len_linear() < ichor.count_agents(cluster) { agents.push_linear(fork { run_agent(suite, cluster) }) } else { ichor.nap(1.0) }
+    }
+    agents.drain_with { move agent => agent.join_ok() }
+  }
+}
+
+priv fn run_variant(path: str, source: str, metadata: Metadata, suite: Suite, label: str) -> Verdict needs { std.tasks.Tasks } {
+  let cluster = ichor.new_cluster()
+  let verdict = if uses_agents(source) {
+    let (verdict, _) = all { run_main(path, source, metadata, suite, label, cluster), host_agents(suite, cluster) }
+    verdict
+  } else {
+    run_main(path, source, metadata, suite, label, cluster)
+  }
+  ichor.close_cluster(move cluster)
+  verdict
+}
+
+priv fn run_main(path: str, source: str, metadata: Metadata, suite: Suite, label: str, cluster: Shared<Mutex<ichor.Cluster>>) -> Verdict {
+  let vm = ichor.Vm.new()
+  vm.join(cluster)
+  let verdict = judge(mut vm, path, source, metadata, suite, label, cluster)
+  vm.close()
+  ichor.stop_agents(cluster)
+  verdict
+}
+
+priv fn judge(mut vm: ichor.Vm, path: str, source: str, metadata: Metadata, suite: Suite, label: str, cluster: Shared<Mutex<ichor.Cluster>>) -> Verdict {
+  vm.can_block = !metadata.has("CanBlockIsFalse")
   vm.ignore_rejections = true
   vm.expose_internals("$$262")
   if !metadata.has("raw") {
     let includes: Vec<str> = ["assert.js", "sta.js"]
     if metadata.has("async") { includes.push("doneprintHandle.js") }
     for include in metadata.includes { includes.push(include.clone()) }
-    let prefix = run_script(mut vm, "", "var print = console.log.bind(console)", false, suite)
+    let prefix = run_script(mut vm, "", "var print = console.log.bind(console)", false, suite, cluster, false)
     if prefix.error is .Some(_) { return .Fail("$label: ${prefix.message}") }
     for include in includes {
       let text = suite.harness.get(include) ?? ""
-      let outcome = run_script(mut vm, "", text, false, suite)
+      let outcome = run_script(mut vm, "", text, false, suite, cluster, false)
       if outcome.error is .Some(_) { return .Fail("$label: $include: ${outcome.message}") }
     }
   }
-  let outcome = run_script(mut vm, path, source, metadata.has("module"), suite)
+  let outcome = run_script(mut vm, path, source, metadata.has("module"), suite, cluster, uses_agents(source))
   let message = outcome.message
   if !outcome.finished { return .Fail("$label: ran for too long") }
   if metadata.phase != .None {
@@ -117,7 +171,7 @@ priv fn run_variant(path: str, source: str, metadata: Metadata, suite: Suite, la
   .Pass
 }
 
-pub fn check_execution(path: str, source: str, suite: Suite) -> Verdict {
+pub fn check_execution(path: str, source: str, suite: Suite) -> Verdict needs { std.tasks.Tasks } {
   let metadata = parse_metadata(source)
   if metadata.is_later() { return .Skip }
   if metadata.has("module") { return run_variant(path, source, metadata, suite, "module") }
@@ -133,11 +187,14 @@ test "execution verdicts" {
   let fixtures = Map<str, Vec<u8>>.new()
   fixtures.insert("foo/baz.js", std.bytes.of_str("export default 'bar'"))
   let suite = Suite { harness: Map.new(), fixtures }
-  assert check_execution("foo/bar.js", "foo", suite) is .Fail(_)
-  assert check_execution("foo/bar.js", "var foo", suite) is .Pass
-  assert check_execution("foo/bar.js", "/*---\nnegative:\n  phase: runtime\n  type: ReferenceError\n---*/ foo", suite) is .Pass
-  assert check_execution("foo/bar.js", "/*---\nflags: [async]\n---*/ print('Test262:AsyncTestComplete')", suite) is .Pass
-  assert check_execution("foo/bar.js", "/*---\nflags: [async]\n---*/", suite) is .Fail(_)
-  assert check_execution("foo/bar.js", "/*---\nflags: [module]\n---*/ import foo from './baz.js'; if (foo !== 'bar') throw foo", suite) is .Pass
-  assert check_execution("foo/bar.js", "/*---\nfeatures: [Temporal]\n---*/ foo", suite) is .Skip
+  provide { std.tasks.PoolTasks } {
+    assert check_execution("foo/bar.js", "foo", suite) is .Fail(_)
+    assert check_execution("foo/bar.js", "var foo", suite) is .Pass
+    assert check_execution("foo/bar.js", "/*---\nnegative:\n  phase: runtime\n  type: ReferenceError\n---*/ foo", suite) is .Pass
+    assert check_execution("foo/bar.js", "/*---\nflags: [async]\n---*/ print('Test262:AsyncTestComplete')", suite) is .Pass
+    assert check_execution("foo/bar.js", "/*---\nflags: [async]\n---*/", suite) is .Fail(_)
+    assert check_execution("foo/bar.js", "/*---\nflags: [module]\n---*/ import foo from './baz.js'; if (foo !== 'bar') throw foo", suite) is .Pass
+    assert check_execution("foo/bar.js", "/*---\nfeatures: [Temporal]\n---*/ foo", suite) is .Skip
+    assert check_execution("foo/bar.js", "$$262.agent.start('$$262.agent.report(\"foo\")'); let foo; while ((foo = $$262.agent.getReport()) === null) $$262.agent.sleep(1); if (foo !== 'foo') throw foo", suite) is .Pass
+  }
 }

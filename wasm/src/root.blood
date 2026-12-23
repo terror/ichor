@@ -11,7 +11,15 @@ priv fn deliver(result: Vec<u8>, mut out: [u8]) -> u32 {
 pub fn ichor_inspect(source: [u8], module: u32, mut out: [u8]) -> u32 { deliver(inspect(source, if module == 0 { .Script } else { .Module }), mut out) }
 
 @export("ichor_start")
-pub fn ichor_start(source: [u8], module: u32, now: f64, zone: f64, seed: u32) -> u64 { std.hot.box_new(Session.new(source, module != 0, now, zone, seed.to_u64())) }
+pub fn ichor_start(source: [u8], module: u32, now: f64, zone: f64, seed: u32) -> u64 {
+  match std.hot.try_box_new(Session.new(source, module != 0, now, zone, seed.to_u64())) {
+    .Ok(handle) => handle
+    .Err(session) => {
+      session.close()
+      0
+    }
+  }
+}
 
 @export("ichor_advance")
 pub fn ichor_advance(session: u64, budget: u32, now: f64) -> f64 { std.hot.with_box_mut<Session, f64>(session) { session => session.advance(budget.to_u64(), now) } }

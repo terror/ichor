@@ -20,6 +20,11 @@ pub fn Session.new(source: [u8], module: bool, now: f64, zone: f64, seed: u64) -
   Session { vm, offsets: ichor.syntax.utf16_offsets(source), pending }
 }
 
+pub fn Session.close(move session: Session) {
+  let Session { vm, .. } = move session
+  vm.close()
+}
+
 pub fn Session.advance(mut session: Session, budget: u64, now: f64) -> f64 {
   session.vm.now = now
   let status = session.vm.advance(budget)
@@ -72,7 +77,9 @@ priv fn played(source: str) -> str {
     if status == -2.0 { break }
     if status > 0.0 { now += status }
   }
-  std.text.from_utf8_lossy(session.output())
+  let output = session.output()
+  session.close()
+  std.text.from_utf8_lossy(output)
 }
 
 test "sessions" {

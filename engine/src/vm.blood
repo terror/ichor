@@ -152,7 +152,7 @@ pub struct Line {
   pub depth: u32 = 0
 }
 
-pub struct Vm {
+pub linear struct Vm {
   pub heap: Heap
   pub program: Program
   priv stack: Vec<Value>
@@ -164,6 +164,13 @@ pub struct Vm {
   priv free_tables: Vec<u32>
   priv buffers: Vec<Buffer>
   priv free_buffers: Vec<u32>
+  priv memories: Vec<Memory>
+  priv signals: Vec<Shared<std.sync.Semaphore>>
+  priv clusters: Vec<Shared<Mutex<Cluster>>>
+  priv waits: Vec<AsyncWait> = []
+  priv round: u64 = 0
+  priv asleep: f64 = 0.0
+  pub can_block: bool = true
   priv views: Vec<View>
   priv free_views: Vec<u32>
   priv coroutines: Vec<Coroutine>

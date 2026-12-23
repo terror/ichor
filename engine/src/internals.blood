@@ -16,6 +16,10 @@ priv fn expose_object(mut vm: Vm, name: str) -> Value {
   let source = vm.realm.abstract_source
   hidden(mut vm, object, "AbstractModuleSource", source)
   methods(mut vm, object, [("evalScript", 1), ("gc", 0), ("detachArrayBuffer", 1), ("createRealm", 0)], .Internals)
+  let agent = plain_object(mut vm)
+  methods(mut vm, agent, [("start", 1), ("getReport", 0), ("monotonicNow", 0), ("report", 1), ("leaving", 0)], .Agent)
+  methods(mut vm, agent, [("sleep", 1), ("broadcast", 1), ("receiveBroadcast", 1)], .AgentPause)
+  hidden(mut vm, object, "agent", agent)
   hidden(mut vm, global, name, object)
   object
 }

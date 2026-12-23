@@ -37,7 +37,7 @@ priv enum Step { Finish, Call, Next, Await, Again }
 
 priv fn is_step(native: Native) -> bool {
   match native {
-    .ArrayEach | .ArraySort | .Walk | .Algebra | .Replace | .Combine | .PromiseTry | .PromiseFinally | .AsyncFromSync | .FromAsync | .HelperNext | .WrapperMethod | .TypedFrom | .TypedSort | .ModuleRun | .ModuleSettled | .Upsert | .Dispose | .DisposeAsync => true
+    .ArrayEach | .ArraySort | .Walk | .Algebra | .Replace | .Combine | .PromiseTry | .PromiseFinally | .AsyncFromSync | .FromAsync | .HelperNext | .WrapperMethod | .TypedFrom | .TypedSort | .ModuleRun | .ModuleSettled | .Upsert | .Dispose | .DisposeAsync | .AtomicsWait | .AgentPause => true
     _ => false
   }
 }
@@ -86,7 +86,7 @@ priv fn enter_step(mut vm: Vm, call: Call, landing: Landing) -> bool fails { Thr
   let realm = vm.natives[data].realm
   enter_realm(mut vm, realm)
   let extra: Vec<Value> = []
-  if native == .PromiseTry {
+  if native == .PromiseTry || native == .AtomicsWait {
     for i in 0..call.count { extra.push(vm.stack[call.start + i]) }
   }
   let coroutine: u32 = if native == .FromAsync || native == .DisposeAsync {
@@ -122,6 +122,8 @@ priv fn step(mut vm: Vm, base: u64) -> Step fails { Throw } {
     .Replace => replace(mut vm, base, native.magic)?
     .Combine => combine(mut vm, base, native.magic)?
     .PromiseTry => promise_try(mut vm, base)?
+    .AtomicsWait => atomics_wait(mut vm, base)?
+    .AgentPause => agent_pause(mut vm, base, native.magic)?
     .PromiseFinally => promise_finally(mut vm, base)?
     .AsyncFromSync => async_from_sync(mut vm, base, native.magic)?
     .FromAsync => from_async(mut vm, base)?

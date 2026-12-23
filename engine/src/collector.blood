@@ -108,6 +108,10 @@ priv fn mark_roots(mut vm: Vm, mut m: Marker) {
     trace(mut vm, mut m, vm.timers[i].callback)
     trace(mut vm, mut m, vm.timers[i].argument)
   }
+  for i in 0..vm.waits.len() {
+    trace(mut vm, mut m, vm.waits[i].buffer)
+    trace(mut vm, mut m, vm.waits[i].promise)
+  }
   for i in 0..vm.kept.len() { trace(mut vm, mut m, vm.kept[i]) }
   for i in 0..vm.rejections.len() { trace(mut vm, mut m, vm.rejections[i]) }
   trace(mut vm, mut m, vm.thrown)
@@ -199,6 +203,7 @@ priv fn sweep_objects(mut vm: Vm) -> u64 {
     if vm.heap.objects[i].marked {
       vm.heap.objects[i].marked = false
       live += 112 + (vm.heap.objects[i].slots.len() + vm.heap.objects[i].elements.len()) * 8
+      if vm.heap.objects[i].kind == .SharedBuffer { live += vm.buffers[vm.heap.objects[i].data].limit }
       if vm.heap.objects[i].kind == .ArrayBuffer { live += vm.buffers[vm.heap.objects[i].data].bytes.len() }
       continue
     }
@@ -219,6 +224,11 @@ priv fn sweep_objects(mut vm: Vm) -> u64 {
         vm.free_tables.push(data.to_u32())
       }
       .ArrayBuffer => {
+        vm.buffers[data] = Buffer { bytes: [] }
+        vm.free_buffers.push(data.to_u32())
+      }
+      .SharedBuffer => {
+        drop_memory(mut vm, data)
         vm.buffers[data] = Buffer { bytes: [] }
         vm.free_buffers.push(data.to_u32())
       }

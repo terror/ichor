@@ -188,11 +188,12 @@ priv fn encode_text(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let omits = !hex && options != UNDEFINED && to_boolean(vm, get(mut vm, options, vm.heap.name("omitPadding"))?)
   let length = check_typed(mut vm, call.receiver)?
   let view = view_of(vm, call.receiver)
-  let bytes: view Vec<u8> = vm.buffers[view.buffer.to_u64()].bytes
+  let bytes: Vec<u8> = []
+  for i in 0..length { bytes.push(load_bits(vm, view.buffer.to_u64(), view.offset + i, 1).to_u8()) }
   let units: Vec<u16> = []
   if hex {
     for i in 0..length {
-      let byte = bytes[view.offset + i].to_u64()
+      let byte = bytes[i].to_u64()
       units.push(radix_digit(byte >> 4).to_u16())
       units.push(radix_digit(byte & 15).to_u16())
     }

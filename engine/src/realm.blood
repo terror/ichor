@@ -62,6 +62,12 @@ priv enum Native {
   ModuleNamespace
   ModuleSource
   Decorators
+  SharedConstructor
+  SharedMethod
+  Atomics
+  AtomicsWait
+  Agent
+  AgentPause
   ShadowConstructor
   ShadowMethod
   ShadowImported
@@ -167,6 +173,7 @@ priv struct Realm {
   module_namespace: Value = UNDEFINED
   module_source: Value = UNDEFINED
   decorators: Value = UNDEFINED
+  shared_buffer: Value = UNDEFINED
   shadow_realm: Value = UNDEFINED
   shadow_imported: Value = UNDEFINED
   wrapped_function: Value = UNDEFINED
@@ -331,6 +338,9 @@ pub fn Vm.new() -> Vm {
     free_tables: [],
     buffers: [],
     free_buffers: [],
+    memories: Vec.new_linear(),
+    signals: Vec.new_linear(),
+    clusters: Vec.new_linear(),
     views: [],
     free_views: [],
     coroutines: [Coroutine {}],
@@ -674,6 +684,7 @@ priv fn view_realm(realm: Realm) -> Vec<Value> {
     realm.module_namespace,
     realm.module_source,
     realm.decorators,
+    realm.shared_buffer,
     realm.shadow_realm,
     realm.shadow_imported,
     realm.wrapped_function,
