@@ -1,0 +1,392 @@
+namespace ichor
+
+priv fn outer_scopes(mut tree: ichor.syntax.Tree, site: EvalSite) -> Vec<ichor.syntax.OuterScope> {
+  let scopes: Vec<ichor.syntax.OuterScope> = []
+  for scope in site.scopes {
+    let variables: Vec<ichor.syntax.OuterVariable> = []
+    for variable in scope.variables { variables.push(ichor.syntax.OuterVariable { name: tree.atoms.intern(variable.name), kind: variable.kind }) }
+    scopes.push(ichor.syntax.OuterScope { kind: scope.kind, flags: scope.flags, variables })
+  }
+  scopes
+}
+
+priv fn dynamic_objects(c: Compiler, id: u32) -> Vec<u32> {
+  let found: Vec<u32> = []
+  let resolution = c.scopes.references.get(id) ?? ichor.syntax.Resolution {}
+  if !resolution.dynamic { return found }
+  let owner = c.scopes.variables[resolution.variable.to_u64()].scope
+  let scope = resolution.scope
+  while scope != owner && scope != 0 {
+    if c.environments.lookup(scope) is .Some(variable) { found.push(variable) }
+    scope = c.scopes.scopes[scope.to_u64()].parent
+  }
+  found
+}
+
+priv fn is_dynamic(c: Compiler, id: u32) -> bool { !dynamic_objects(c, id).is_empty() }
+
+priv fn find_scope(mut c: Compiler, id: u32) -> u16 {
+  let objects = dynamic_objects(c, id)
+  let found = allocate(mut c)
+  let top = mark(c)
+  let first = allocate_many(mut c, objects.len().to_u32())
+  for i in 0..objects.len() { load_variable(mut c, first + i.to_u16(), objects[i]) }
+  let key = atom_index(mut c, node(c, id).a)
+  let _ = emit_full(mut c, .FindScope, objects.len().to_u8(), found, first, key)
+  release(mut c, top)
+  found
+}
+
+priv fn load_scoped(mut c: Compiler, id: u32, object: u16, target: u16) {
+  let missing = jump(mut c, .JumpHole, object)
+  let key = atom_index(mut c, node(c, id).a)
+  emit(mut c, .GetScoped, target, object, key)
+  let end = jump(mut c, .Jump, 0)
+  patch(mut c, missing)
+  load_static(mut c, id, target)
+  patch(mut c, end)
+}
+
+priv fn store_scoped(mut c: Compiler, id: u32, object: u16, source: u16) {
+  let missing = jump(mut c, .JumpHole, object)
+  let key = atom_index(mut c, node(c, id).a)
+  emit(mut c, .SetScoped, object, key, source)
+  let end = jump(mut c, .Jump, 0)
+  patch(mut c, missing)
+  assign_static(mut c, id, source)
+  patch(mut c, end)
+}
+
+priv fn bind_environment(mut c: Compiler, scope: u32) {
+  if !c.scopes.scopes[scope.to_u64()].has(ichor.syntax.SCOPE_DYNAMIC) { return }
+  let variable = new_captured(mut c)
+  c.environments.insert(scope, variable)
+}
+
+priv fn with_statement(mut c: Compiler, id: u32, s: ichor.syntax.Node) fails { CompileError } {
+  let object = allocate(mut c)
+  expression(mut c, s.a, object)?
+  reset_completion(mut c)
+  c.position = node(c, s.a).span.start
+  emit_one(mut c, .EnterWith, object)
+  let variable = new_captured(mut c)
+  store_variable(mut c, variable, object)
+  c.environments.insert(scope_of(c, id), variable)
+  statement(mut c, s.b)?
+}
+
+priv fn reset_completion(mut c: Compiler) {
+  let completion = c.states[state(c)].completion
+  if completion != 0 { emit_one(mut c, .Undefined, completion) }
+}
+
+priv fn slot_of(mut c: Compiler, mut slots: Vec<Capture>, variable: u32) -> u16 {
+  let capture: Capture = match locate(mut c, variable) {
+    .Cell(register) => Capture { local: true, index: register }
+    .Captured(index) => Capture { local: false, index }
+    _ => return NO_SLOT
+  }
+  slots.push(capture)
+  (slots.len() - 1).to_u16()
+}
+
+priv fn eval_site(mut c: Compiler, id: u32) -> u16 {
+  let resolution = c.scopes.references.get(id) ?? ichor.syntax.Resolution {}
+  let chain: Vec<u32> = []
+  let scope = resolution.scope
+  while scope != 0 {
+    if c.scopes.scopes[scope.to_u64()].kind != .Script { chain.push(scope) }
+    scope = c.scopes.scopes[scope.to_u64()].parent
+  }
+  let slots: Vec<Capture> = []
+  let scopes: Vec<EvalScope> = []
+  while chain.try_pop() is .Some(scope) {
+    let info = c.scopes.scopes[scope.to_u64()]
+    let object = if c.environments.lookup(scope) is .Some(variable) { slot_of(mut c, mut slots, variable) } else { NO_SLOT }
+    let variables: Vec<EvalVariable> = []
+    let variable = info.first
+    while variable != 0 {
+      let entry = c.scopes.variables[variable.to_u64()]
+      let slot = slot_of(mut c, mut slots, variable)
+      variables.push(EvalVariable { name: c.tree.text(entry.name).to_vec(), kind: entry.kind, slot })
+      variable = entry.next
+    }
+    scopes.push(EvalScope { kind: info.kind, flags: info.flags, object, variables })
+  }
+  let holder = owner(c)
+  let kind = c.states[holder].code.kind
+  let homed = kind == .Method || kind == .Class || kind == .DerivedClass
+  let home = if homed { current_home(c) } else { 0 }
+  let this_variable = c.states[holder].this_variable
+  let self_variable = c.states[holder].self_variable
+  let target_variable = c.states[holder].target_variable
+  let privates: Vec<EvalPrivate> = []
+  let known: Map<u32, bool> = Map.new()
+  for i in 0..c.privates.len() {
+    let names: Vec<(u32, u32)> = []
+    for name in c.privates[c.privates.len() - 1 - i].names.keys() { names.push((name, c.privates[c.privates.len() - 1 - i].names.get(name) ?? 0)) }
+    for entry in names {
+      if known.contains(entry.0) { continue }
+      known.insert(entry.0, true)
+      let slot = slot_of(mut c, mut slots, entry.1)
+      privates.push(EvalPrivate { name: c.tree.text(entry.0).to_vec(), slot })
+    }
+  }
+  let site = EvalSite {
+    kind,
+    strict: c.states[state(c)].code.strict,
+    initializer: c.states[holder].initializer,
+    scopes,
+    privates,
+    this_slot: slot_of(mut c, mut slots, this_variable),
+    self_slot: slot_of(mut c, mut slots, self_variable),
+    target_slot: slot_of(mut c, mut slots, target_variable),
+    home_slot: slot_of(mut c, mut slots, home),
+  }
+  site.slots = slots
+  let at = state(c)
+  c.states[at].code.sites.push(site)
+  (c.states[at].code.sites.len() - 1).to_u16()
+}
+
+priv fn adopt(mut c: Compiler, slot: u16) -> u32 {
+  if slot == NO_SLOT { return 0 }
+  let variable = new_variable(mut c)
+  c.states[0].captured.insert(variable, slot)
+  variable
+}
+
+priv fn enter_site(mut c: Compiler, code: u32, site: u32) {
+  let code = code.to_u64()
+  let site = site.to_u64()
+  let kind = c.program.codes[code].sites[site].kind
+  let strict = c.program.codes[code].sites[site].strict
+  enter_function(mut c, Code { name: Value.string(EMPTY_STRING), kind, strict })
+  c.states[0].initializer = c.program.codes[code].sites[site].initializer
+  let variable: u32 = 0
+  for i in 0..c.program.codes[code].sites[site].scopes.len() {
+    let object = c.program.codes[code].sites[site].scopes[i].object
+    if object != NO_SLOT {
+      let environment = adopt(mut c, object)
+      c.environments.insert(i.to_u32() + 1, environment)
+    }
+    for n in 0..c.program.codes[code].sites[site].scopes[i].variables.len() {
+      variable += 1
+      let slot = c.program.codes[code].sites[site].scopes[i].variables[n].slot
+      if slot != NO_SLOT { c.states[0].captured.insert(variable, slot) }
+    }
+  }
+  let own = adopt(mut c, c.program.codes[code].sites[site].this_slot)
+  c.states[0].this_variable = own
+  let own = adopt(mut c, c.program.codes[code].sites[site].self_slot)
+  c.states[0].self_variable = own
+  let own = adopt(mut c, c.program.codes[code].sites[site].target_slot)
+  c.states[0].target_variable = own
+  let home = adopt(mut c, c.program.codes[code].sites[site].home_slot)
+  c.homes.push(home)
+  let names: Map<u32, u32> = Map.new()
+  for i in 0..c.program.codes[code].sites[site].privates.len() {
+    let atom = c.tree.atoms.intern(c.program.codes[code].sites[site].privates[i].name)
+    let variable = adopt(mut c, c.program.codes[code].sites[site].privates[i].slot)
+    names.insert(atom, variable)
+  }
+  c.privates.push(PrivateNames { names })
+}
+
+priv fn outside_variable(c: Compiler, name: u32) -> u32 {
+  let id = c.scopes.scopes[c.scopes.var_scope.to_u64()].first
+  while id != 0 {
+    if c.scopes.variables[id.to_u64()].name == name { return id }
+    id = c.scopes.variables[id.to_u64()].next
+  }
+  0
+}
+
+priv fn store_outside(mut c: Compiler, name: u32, source: u16) {
+  if c.scopes.var_scope == 0 {
+    let key = atom_index(mut c, name)
+    emit(mut c, .HoistGlobal, key, source, 0)
+    return
+  }
+  let variable = outside_variable(c, name)
+  if variable != 0 {
+    store_variable(mut c, variable, source)
+    return
+  }
+  let top = mark(c)
+  let object = allocate(mut c)
+  load_variable(mut c, object, c.environments.get(c.scopes.var_scope) ?? 0)
+  let key = atom_index(mut c, name)
+  emit(mut c, .SetScoped, object, key, source)
+  release(mut c, top)
+}
+
+priv fn declare_global(mut c: Compiler, name: u32, kind: ichor.syntax.DeclarationKind) {
+  let key = atom_index(mut c, name)
+  let _ = emit_full(mut c, .DeclareVar, if kind == .Hoisted { 3 } else { 1 }, key, 0, 0)
+}
+
+priv fn declare_eval(mut c: Compiler) fails { CompileError } {
+  let declared = std.mem.take(mut c.scopes.declared)
+  if declared.is_empty() { return }
+  let scope = c.scopes.var_scope
+  let top = mark(c)
+  let object = allocate(mut c)
+  let value = allocate(mut c)
+  if scope == 0 {
+    for entry in declared {
+      if entry.kind == .Hoisted { continue }
+      let key = atom_index(mut c, entry.name)
+      let _ = emit_full(mut c, .CheckGlobal, if entry.kind == .Function { 2 } else { 1 }, key, 0, 0)
+    }
+  } else {
+    let variable = c.environments.get(scope) ?? 0
+    load_variable(mut c, object, variable)
+    emit_one(mut c, .OpenScope, object)
+    store_variable(mut c, variable, object)
+  }
+  for entry in declared {
+    let fixed = scope != 0 && outside_variable(c, entry.name) != 0
+    if scope != 0 && !fixed {
+      let key = atom_index(mut c, entry.name)
+      emit(mut c, .DeclareScoped, object, key, 0)
+    }
+    if entry.kind != .Function {
+      if scope == 0 { declare_global(mut c, entry.name, entry.kind) }
+      continue
+    }
+    let text = atom_string(mut c, entry.name)
+    closure(mut c, entry.node, text, .Normal, value)?
+    if scope == 0 {
+      let key = atom_index(mut c, entry.name)
+      let _ = emit_full(mut c, .DeclareFunction, 1, key, value, 0)
+    } else {
+      store_outside(mut c, entry.name, value)
+    }
+  }
+  release(mut c, top)
+}
+
+priv fn compile_eval(mut c: Compiler) fails { CompileError } {
+  let root = node(c, c.tree.root)
+  if c.scopes.conflict != 0 {
+    let conflict = node(c, c.scopes.conflict)
+    let conflict = if conflict.kind == .FunctionDeclaration { node(c, conflict.a) } else { conflict }
+    let name = std.text.from_utf8_lossy(c.tree.text(conflict.a))
+    fail CompileError { span: conflict.span, message: "`$name` has already been declared" }
+  }
+  let scope = scope_of(c, c.tree.root)
+  let flags = c.scopes.scopes[scope.to_u64()]
+  let direct = !c.states.is_empty()
+  let strict = flags.has(ichor.syntax.SCOPE_STRICT)
+  enter_function(mut c, Code { name: Value.string(EMPTY_STRING), kind: if direct { .Arrow } else { .Script }, strict, span: root.span })
+  let completion = allocate(mut c)
+  emit_one(mut c, .Undefined, completion)
+  let at = state(c)
+  c.states[at].completion = completion
+  if !direct { bind_this(mut c, true) }
+  open_scope(mut c, scope)
+  if strict { define_functions(mut c, root.a)? } else { declare_eval(mut c)? }
+  for i in 0..count(c, root.a) { statement(mut c, item(c, root.a, i))? }
+  emit_one(mut c, .Return, completion)
+  let _ = leave_function(mut c)?
+  let _ = c.states.try_pop()
+}
+
+priv fn check_globals(mut c: Compiler, scope: u32) {
+  let id = c.scopes.scopes[scope.to_u64()].first
+  while id != 0 {
+    let variable = c.scopes.variables[id.to_u64()]
+    if !c.hoisted.contains(variable.node) {
+      let key = atom_index(mut c, variable.name)
+      let _ = emit_full(mut c, .CheckGlobal, if is_lexical(variable.kind) { 0 } else if variable.kind == .Function { 2 } else { 1 }, key, 0, 0)
+    }
+    id = variable.next
+  }
+}
+
+priv fn is_scope(vm: Vm, value: Value) -> bool { kind_of(vm, value) == .Scope }
+
+priv fn scope_holds(mut vm: Vm, object: Value, key: Key) -> bool fails { Throw } {
+  if !has(mut vm, object, key)? { return false }
+  if is_scope(vm, object) { return true }
+  let hidden = get(mut vm, object, Key.symbol(SYMBOL_UNSCOPABLES))?
+  if !hidden.is_object() { return true }
+  let blocked = get(mut vm, hidden, key)?
+  !to_boolean(vm, blocked)
+}
+
+priv fn find_scoped(mut vm: Vm, first: u64, total: u64, key: Key) -> Value fails { Throw } {
+  for i in 0..total {
+    let object = vm.stack[first + i]
+    if object != UNDEFINED && scope_holds(mut vm, object, key)? { return object }
+  }
+  HOLE
+}
+
+priv fn get_scoped(mut vm: Vm, object: Value, key: Key, strict: bool) -> Value fails { Throw } {
+  if has(mut vm, object, key)? { return get(mut vm, object, key)? }
+  if !strict { return UNDEFINED }
+  fail undefined_name(mut vm, key)
+}
+
+priv fn set_scoped(mut vm: Vm, object: Value, key: Key, value: Value, strict: bool) fails { Throw } {
+  if !has(mut vm, object, key)? && strict { fail undefined_name(mut vm, key) }
+  set(mut vm, object, key, value, strict)?
+}
+
+priv fn undefined_name(mut vm: Vm, key: Key) -> Throw {
+  let name = key_display(mut vm, key)
+  throw_error(mut vm, .ReferenceError, "$name is not defined")
+}
+
+priv fn can_declare_function(mut vm: Vm, key: Key) -> bool fails { Throw } {
+  let global = vm.realm.global
+  if own_slot(mut vm, global.id(), key)? is .Some(slot) {
+    return slot.flags & CONFIGURABLE != 0 || slot.flags & ACCESSOR == 0 && slot.flags & WRITABLE != 0 && slot.flags & ENUMERABLE != 0
+  }
+  is_extensible(mut vm, global)?
+}
+
+priv fn check_declaration(mut vm: Vm, key: Key, kind: u8) fails { Throw } {
+  check_lexical(mut vm, key)?
+  let global = vm.realm.global
+  let current = own_slot(mut vm, global.id(), key)?
+  if kind == 0 {
+    if current is .Some(slot) && slot.flags & CONFIGURABLE == 0 { fail redeclared(mut vm, key) }
+    return
+  }
+  let allowed = if kind == 2 { can_declare_function(mut vm, key)? } else { current is .Some(_) || is_extensible(mut vm, global)? }
+  if !allowed {
+    let name = key_display(mut vm, key)
+    fail type_error(mut vm, "Cannot declare global '$name'")
+  }
+}
+
+priv fn declare_var(mut vm: Vm, key: Key, mode: u8) fails { Throw } {
+  let global = vm.realm.global
+  if mode & 2 != 0 && (vm.lexicals.contains(key) || !can_declare_function(mut vm, key)?) { return }
+  if has_own(mut vm, global, key)? { return }
+  vm.heap.define(global.id(), key, UNDEFINED, WRITABLE | ENUMERABLE | (if mode & 1 != 0 { CONFIGURABLE } else { 0 }))
+}
+
+priv fn declare_function(mut vm: Vm, key: Key, value: Value, configurable: bool) fails { Throw } {
+  let global = vm.realm.global
+  let flags = if own_slot(mut vm, global.id(), key)? is .Some(slot) && slot.flags & CONFIGURABLE == 0 { slot.flags } else { WRITABLE | ENUMERABLE | (if configurable { CONFIGURABLE } else { 0 }) }
+  vm.heap.define(global.id(), key, value, flags)
+}
+
+priv fn direct_eval(mut vm: Vm, source: Value, code: u32, site: u32, index: u64, base: u64) -> Value fails { Throw } {
+  let text = vm.heap.text(source)
+  let name = vm.program.sources[vm.program.codes[code.to_u64()].source.to_u64()].name.clone()
+  build(mut vm, name, text, 0, .Direct { code, site })?
+  let function = (vm.program.codes.len() - 1).to_u32()
+  let captures: Vec<Value> = []
+  let closure = vm.heap.objects[vm.frames[index].callee.id().to_u64()].data
+  for i in 0..vm.program.codes[function.to_u64()].captures.len() {
+    let slot = vm.program.codes[function.to_u64()].captures[i].index.to_u64()
+    let capture = vm.program.codes[code.to_u64()].sites[site.to_u64()].slots[slot]
+    captures.push(if capture.local { vm.stack[base + capture.index.to_u64()] } else { vm.closures[closure].captures[capture.index.to_u64()] })
+  }
+  make_closure(mut vm, function, move captures)
+}

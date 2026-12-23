@@ -14,8 +14,28 @@ pub enum Status {
   Finished
 }
 
-priv fn build(mut vm: Vm, name: str, source: [u8], module: u32) -> ModuleCode fails { Throw } {
-  let output = ichor.syntax.parse_bytes(source, ichor.syntax.Options { kind: if module == 0 { .Script } else { .Module } })
+priv fn parse_options(vm: Vm, unit: Unit) -> ichor.syntax.Options {
+  match unit {
+    .Script | .Eval => ichor.syntax.Options {}
+    .Module(_) => ichor.syntax.Options { kind: .Module }
+    .Direct { code, site } => {
+      let site: view EvalSite = vm.program.codes[code.to_u64()].sites[site.to_u64()]
+      let private_names: Vec<str> = []
+      for private in site.privates { private_names.push(std.text.from_utf8_lossy(private.name)) }
+      ichor.syntax.Options {
+        strict: site.strict,
+        new_target: site.kind != .Script,
+        super_property: site.kind == .Method || site.kind == .Class || site.kind == .DerivedClass,
+        super_call: site.kind == .DerivedClass,
+        field_initializer: site.initializer,
+        private_names,
+      }
+    }
+  }
+}
+
+priv fn build(mut vm: Vm, name: str, source: [u8], module: u32, unit: Unit) -> ModuleCode fails { Throw } {
+  let output = ichor.syntax.parse_bytes(source, parse_options(vm, unit))
   if !output.errors.is_empty() {
     let message = output.errors[0].message.clone()
     vm.failure = .Some(Failure { message: message.clone(), start: output.errors[0].span.start, end: output.errors[0].span.end })
@@ -24,7 +44,7 @@ priv fn build(mut vm: Vm, name: str, source: [u8], module: u32) -> ModuleCode fa
   let ichor.syntax.Output { tree, .. } = move output
   let heap = std.mem.replace(mut vm.heap, Heap.empty())
   let program = std.mem.replace(mut vm.program, Program.new())
-  let (heap, program, outcome) = compile(move heap, move program, move tree, name, module)
+  let (heap, program, outcome) = compile(move heap, move program, move tree, name, module, unit)
   vm.heap = heap
   vm.program = program
   while vm.caches.len() < vm.program.instructions.len() { vm.caches.push(Cache { shape: 0, slot: 0 }) }
@@ -37,8 +57,8 @@ priv fn build(mut vm: Vm, name: str, source: [u8], module: u32) -> ModuleCode fa
   }
 }
 
-priv fn load(mut vm: Vm, name: str, source: [u8]) -> Value fails { Throw } {
-  let _ = build(mut vm, name, source, 0)?
+priv fn load(mut vm: Vm, name: str, source: [u8], unit: Unit) -> Value fails { Throw } {
+  let _ = build(mut vm, name, source, 0, unit)?
   let code = (vm.program.codes.len() - 1).to_u32()
   let data = add_closure(mut vm, code, [])
   let prototype = vm.realm.function
@@ -46,7 +66,8 @@ priv fn load(mut vm: Vm, name: str, source: [u8]) -> Value fails { Throw } {
 }
 
 priv fn evaluate(mut vm: Vm, source: [u8]) -> Value fails { Throw } {
-  let function = load(mut vm, "", source)?
+  let name = if vm.frames.is_empty() { "" } else { vm.program.sources[vm.program.codes[vm.frames[vm.frames.len() - 1].code.to_u64()].source.to_u64()].name.clone() }
+  let function = load(mut vm, name, source, .Eval)?
   let global = vm.realm.global
   invoke(mut vm, function, global, [])?
 }
@@ -57,7 +78,7 @@ pub fn Vm.start(mut vm: Vm, name: str, source: [u8], module: bool) -> Option<Fai
   vm.failure = .None
   let global = vm.realm.global
   let threw = try {
-    let function = load(mut vm, name, source)?
+    let function = load(mut vm, name, source, .Script)?
     let start = vm.top
     vm.settling = Capability {}
     let _ = begin_call(mut vm, Call { callee: function, receiver: global, start, count: 0 }, Landing { delivery: .Exit })?

@@ -108,7 +108,7 @@ priv fn skip_chain(mut c: Compiler, register: u16) {
 priv fn direct_register(mut c: Compiler, id: u32) -> Option<u16> {
   if node(c, id).kind != .Identifier { return .None }
   let variable = variable_of(c, id)
-  if variable == 0 { return .None }
+  if variable == 0 || is_dynamic(c, id) { return .None }
   if locate(mut c, variable) is .Register(register) {
     if may_be_uninitialized(mut c, id, variable) { return .None }
     return .Some(register)
@@ -320,8 +320,21 @@ priv fn unary(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { Compil
     return
   }
   if e.op == .Typeof && operand_node.kind == .Identifier && locate(mut c, variable_of(c, e.a)) is .Global {
+    let top = mark(c)
     let key = atom_index(mut c, operand_node.a)
+    if !is_dynamic(c, e.a) {
+      emit(mut c, .TypeofGlobal, target, key, 0)
+      return
+    }
+    let object = find_scope(mut c, e.a)
+    let missing = jump(mut c, .JumpHole, object)
+    emit(mut c, .GetScoped, target, object, key)
+    emit(mut c, .Typeof, target, target, 0)
+    let end = jump(mut c, .Jump, 0)
+    patch(mut c, missing)
     emit(mut c, .TypeofGlobal, target, key, 0)
+    patch(mut c, end)
+    release(mut c, top)
     return
   }
   if e.op == .Minus && operand_node.kind == .Number {
@@ -375,18 +388,21 @@ priv fn delete(mut c: Compiler, id: u32, target: u16) fails { CompileError } {
       emit(mut c, .DeleteIndex, target, object, key)
     }
     .Identifier => {
-      if locate(mut c, variable_of(c, id)) is .Global {
-        let object = allocate(mut c)
-        let key = allocate(mut c)
-        let global = c.heap.name("globalThis")
-        let global = key_index(mut c, global)
-        emit(mut c, .GetGlobal, object, global, 0)
-        let name = atom_string(mut c, e.a)
-        load_constant(mut c, key, name)
-        emit(mut c, .DeleteIndex, target, object, key)
-      } else {
-        emit_one(mut c, .False, target)
+      if !is_dynamic(c, id) {
+        delete_static(mut c, id, target)
+        release(mut c, top)
+        return
       }
+      let object = find_scope(mut c, id)
+      let missing = jump(mut c, .JumpHole, object)
+      let key = allocate(mut c)
+      let name = atom_string(mut c, e.a)
+      load_constant(mut c, key, name)
+      emit(mut c, .DeleteIndex, target, object, key)
+      let end = jump(mut c, .Jump, 0)
+      patch(mut c, missing)
+      delete_static(mut c, id, target)
+      patch(mut c, end)
     }
     _ => {
       effect(mut c, id)?
@@ -394,6 +410,15 @@ priv fn delete(mut c: Compiler, id: u32, target: u16) fails { CompileError } {
     }
   }
   release(mut c, top)
+}
+
+priv fn delete_static(mut c: Compiler, id: u32, target: u16) {
+  if locate(mut c, variable_of(c, id)) is .Global {
+    let key = atom_index(mut c, node(c, id).a)
+    emit(mut c, .DeleteGlobal, target, key, 0)
+  } else {
+    emit_one(mut c, .False, target)
+  }
 }
 
 priv fn update(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { CompileError } {
@@ -603,6 +628,14 @@ priv fn callee(mut c: Compiler, id: u32, base: u16) fails { CompileError } {
       close_chain(mut c, base)
     }
     _ => {
+      if e.kind == .Identifier && is_dynamic(c, id) {
+        let top = mark(c)
+        let object = find_scope(mut c, id)
+        load_scoped(mut c, id, object, base)
+        emit(mut c, .ScopeReceiver, base + 1, object, 0)
+        release(mut c, top)
+        return
+      }
       expression(mut c, id, base)?
       emit_one(mut c, .Undefined, base + 1)
     }
@@ -657,7 +690,20 @@ priv fn call(mut c: Compiler, id: u32, e: ichor.syntax.Node, target: u16) fails 
   c.position = if function.kind == .Member { node(c, function.b).span.start } else { node(c, id).span.start }
   note_callee(mut c, function.span)
   let amount = (mark(c) - base.to_u32() - 2).to_u16()
+  let evaluates = e.kind == .Call && function.kind == .Identifier && function.a == ichor.syntax.ATOM_EVAL && !e.has(ichor.syntax.FLAG_OPTIONAL)
+  if !evaluates {
+    emit(mut c, if spread { .CallSpread } else { .Call }, target, base, amount)
+    release(mut c, top)
+    return
+  }
+  let other = jump(mut c, .JumpNotEval, base)
+  let site = eval_site(mut c, e.a)
+  let _ = emit_full(mut c, .DirectEval, if spread { 2 } else if amount > 0 { 1 } else { 0 }, target, base, site)
+  let end = jump(mut c, .Jump, 0)
+  patch(mut c, other)
+  note_callee(mut c, function.span)
   emit(mut c, if spread { .CallSpread } else { .Call }, target, base, amount)
+  patch(mut c, end)
   release(mut c, top)
 }
 

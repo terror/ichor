@@ -27,7 +27,7 @@ priv fn ran(source: str, files: [str]) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 54] = [
+  let cases: [(str, str); 58] = [
     ("console.log('foo', 1 + 2, [1, 'bar'], { baz: null })", "foo 3 [ 1, 'bar' ] { baz: null }"),
     ("let n = 0; for (let i = 0; i < 5; i++) { if (i === 3) continue; n += i } console.log(n)", "7"),
     ("const f = []; for (let i = 0; i < 3; i++) f.push(() => i); console.log(f.map((g) => g()))", "[ 0, 1, 2 ]"),
@@ -81,6 +81,10 @@ test "programs" {
     ("const log = []; const p = new Proxy({ foo: 1 }, new Proxy({}, { get: (t, k) => (log.push(k), undefined) })); p.foo; p.bar = 2; 'foo' in p; delete p.foo; Object.keys(p); Object.getPrototypeOf(p); Object.freeze(p); console.log(log.join(), p, Object.isFrozen(p))", "get,set,getOwnPropertyDescriptor,defineProperty,has,deleteProperty,ownKeys,getOwnPropertyDescriptor,getPrototypeOf,preventExtensions,ownKeys,getOwnPropertyDescriptor,defineProperty { bar: 2 } true"),
     ("const p = new Proxy(function () {}, { apply: (t, self, args) => args.length, construct: (t, args) => ({ args }), get: () => 'bar' }); console.log(p(1, 2), new p(3), p.foo, typeof p, Array.isArray(new Proxy([], {}))); const { proxy, revoke } = Proxy.revocable({}, {}); revoke(); try { proxy.foo } catch (e) { console.log(e.message) }", "2 { args: [ 3 ] } bar function true\nCannot perform 'get' on a proxy that has been revoked"),
     ("const t = {}, p = new Proxy(t, {}); Object.setPrototypeOf(t, p); try { t.foo } catch (e) { console.log(e.name) } try { Object.keys(new Proxy(Object.freeze({ foo: 1 }), { ownKeys: () => [] })) } catch (e) { console.log(e.message) }", "RangeError\n'ownKeys' on proxy: trap result did not include a non-configurable key for property 'foo'"),
+    ("with ({ foo: 1, bar() { return this.foo } }) { var foo = 2; console.log(foo, bar(), typeof baz, delete foo, foo) }", "2 2 undefined true undefined"),
+    ("function f(a) { let b = 1; eval('var c = a + b; b = 5; function d() { return c }'); return [b, c, d(), typeof e, delete c, typeof c] } console.log(f(2)); try { (() => { let x; eval('var x') })() } catch (e) { console.log(e.message) }", "[ 5, 3, 3, 'undefined', true, 'undefined' ]\n`x` has already been declared"),
+    ("class A { #x = 1; f() { return eval('() => this.#x + (new.target === undefined)')() } } class B extends A { constructor() { eval('super()'); this.y = eval('super.f()') } } console.log(new B().y); (0, eval)('let z = 1; var w = 2'); console.log(typeof z, w)", "2\nundefined 2"),
+    ("console.log(eval('1; if (true) {}'), eval('2; var x = 1'), eval('do { 3; break } while (0)'), eval('try { 4 } finally { 5 }'), eval('6; switch (1) { case 1: }'))", "undefined 2 3 4 undefined"),
     ("let x; let x", "SyntaxError: `x` has already been declared"),
   ]
   for case in cases { assert printed(case.0) == case.1 }

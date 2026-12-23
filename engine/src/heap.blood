@@ -37,6 +37,7 @@ pub enum ObjectKind {
   BigInt
   Proxy
   Namespace
+  Scope
   Free
 }
 

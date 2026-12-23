@@ -135,6 +135,7 @@ priv struct Realm {
   symbol: Value = UNDEFINED
   bigint: Value = UNDEFINED
   proxy_revoker: Value = UNDEFINED
+  eval: Value = UNDEFINED
   module_run: Value = UNDEFINED
   module_settled: Value = UNDEFINED
   module_namespace: Value = UNDEFINED
@@ -594,6 +595,7 @@ priv fn view_realm(vm: Vm) -> Vec<Value> {
     vm.realm.data_view,
     vm.realm.bigint,
     vm.realm.proxy_revoker,
+    vm.realm.eval,
     vm.realm.module_run,
     vm.realm.module_settled,
     vm.realm.module_namespace,
@@ -907,5 +909,7 @@ priv fn build_library(mut vm: Vm) {
   methods(mut vm, global, [("setTimeout", 2), ("setInterval", 2), ("clearTimeout", 1), ("clearInterval", 1)], .Timer)
   method(mut vm, global, "queueMicrotask", 1, .Microtask, 0)
   method(mut vm, global, "eval", 1, .Eval, 0)
+  let name = vm.heap.name("eval")
+  vm.realm.eval = if raw_find(mut vm, global, name) is .Some(slot) { slot.value } else { UNDEFINED }
 }
 

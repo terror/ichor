@@ -159,6 +159,7 @@ priv fn property_key(mut c: Compiler, property: ichor.syntax.Node, target: u16) 
 priv enum Place {
   None
   Name { id: u32 }
+  Scoped { object: u16, id: u32 }
   Property { object: u16, key: u16 }
   Index { object: u16, key: u16 }
   Private { object: u16, key: u16 }
@@ -168,7 +169,10 @@ priv enum Place {
 priv fn open_place(mut c: Compiler, id: u32) -> Place fails { CompileError } {
   let target = node(c, id)
   match target.kind {
-    .Identifier => .Name(id)
+    .Identifier => {
+      if is_dynamic(c, id) { return .Scoped { object: find_scope(mut c, id), id } }
+      .Name(id)
+    }
     .Member | .Index => {
       if node(c, target.a).kind == .Super {
         let base = allocate_many(mut c, 4)
@@ -221,6 +225,7 @@ priv fn load_place(mut c: Compiler, place: Place, target: u16) {
   match place {
     .None => {}
     .Name(id) => load_name(mut c, id, target)
+    .Scoped { object, id } => load_scoped(mut c, id, object, target)
     .Property { object, key } => emit(mut c, .GetProperty, target, object, key)
     .Index { object, key } => {
       emit_one(mut c, .RequireObject, object)
@@ -236,6 +241,7 @@ priv fn store_place(mut c: Compiler, place: Place, source: u16) {
   match place {
     .None => {}
     .Name(id) => assign_name(mut c, id, source)
+    .Scoped { object, id } => store_scoped(mut c, id, object, source)
     .Property { object, key } => emit(mut c, .SetProperty, object, key, source)
     .Index { object, key } => emit(mut c, .SetIndex, object, key, source)
     .Private { object, key } => emit(mut c, .SetPrivate, object, key, source)

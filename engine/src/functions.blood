@@ -103,6 +103,7 @@ priv fn parameters_and_body(mut c: Compiler, e: ichor.syntax.Node, scope: u32, f
   let body = node(c, e.c)
   let inner = if body.kind == .Block { scope_of(c, e.c) } else { 0 }
   let simple = inner == 0
+  bind_environment(mut c, scope)
   open_parameters(mut c, e, scope, first, positional, simple)
   for i in 0..total {
     let id = item(c, e.b, i)
@@ -185,6 +186,7 @@ priv fn open_parameters(mut c: Compiler, e: ichor.syntax.Node, scope: u32, first
 }
 
 priv fn open_body(mut c: Compiler, parameters: u32, body: u32) {
+  bind_environment(mut c, body)
   open_scope(mut c, body)
   let id = c.scopes.scopes[body.to_u64()].first
   while id != 0 {
@@ -377,6 +379,8 @@ priv fn initializer(mut c: Compiler, elements: Vec<Element>, span: ichor.syntax.
     if flags.has(ichor.syntax.SCOPE_THIS_CAPTURED) || flags.has(ichor.syntax.SCOPE_EVAL) { captured = true }
   }
   enter_function(mut c, Code { name, kind: .Method, strict: true, span })
+  let at = state(c)
+  c.states[at].initializer = true
   bind_this(mut c, captured)
   let key = allocate(mut c)
   let value = allocate(mut c)

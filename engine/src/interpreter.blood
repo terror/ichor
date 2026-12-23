@@ -62,22 +62,59 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
         .SetGlobal => set_global(mut vm, vm.program.keys[keys + i.a.to_u64()], vm.stack[b], strict)?
         .DeclareVar => {
           let key = vm.program.keys[keys + i.a.to_u64()]
-          check_lexical(mut vm, key)?
-          let global = vm.realm.global
-          if !has_own(mut vm, global, key)? { vm.heap.define(global.id(), key, UNDEFINED, WRITABLE | ENUMERABLE) }
+          declare_var(mut vm, key, i.x)?
         }
         .DeclareLexical => {
           let key = vm.program.keys[keys + i.b.to_u64()]
-          check_lexical(mut vm, key)?
           let cell = vm.heap.add_cell(HOLE)
-          vm.lexicals.insert(key, Binding { cell: cell.id(), constant: false })
+          vm.lexicals.insert(key, Binding { cell: cell.id(), constant: i.x != 0 })
           vm.stack[a] = cell
         }
         .DeclareFunction => {
           let key = vm.program.keys[keys + i.a.to_u64()]
-          check_lexical(mut vm, key)?
+          declare_function(mut vm, key, vm.stack[b], i.x != 0)?
+        }
+        .CheckGlobal => check_declaration(mut vm, vm.program.keys[keys + i.a.to_u64()], i.x)?
+        .HoistGlobal => {
+          let key = vm.program.keys[keys + i.a.to_u64()]
           let global = vm.realm.global
-          vm.heap.define(global.id(), key, vm.stack[b], WRITABLE | ENUMERABLE)
+          if !vm.lexicals.contains(key) { set(mut vm, global, key, vm.stack[b], false)? }
+        }
+        .DeleteGlobal => {
+          let key = vm.program.keys[keys + i.b.to_u64()]
+          let global = vm.realm.global
+          vm.stack[a] = Value.boolean(!vm.lexicals.contains(key) && delete_property(mut vm, global, key, false)?)
+        }
+        .EnterWith => { vm.stack[a] = to_object(mut vm, vm.stack[a])? }
+        .FindScope => { vm.stack[a] = find_scoped(mut vm, b, i.x.to_u64(), vm.program.keys[keys + i.c.to_u64()])? }
+        .GetScoped => { vm.stack[a] = get_scoped(mut vm, vm.stack[b], vm.program.keys[keys + i.c.to_u64()], strict)? }
+        .SetScoped => set_scoped(mut vm, vm.stack[a], vm.program.keys[keys + i.b.to_u64()], vm.stack[c], strict)?
+        .ScopeReceiver => { vm.stack[a] = if vm.stack[b] == HOLE || is_scope(vm, vm.stack[b]) { UNDEFINED } else { vm.stack[b] } }
+        .OpenScope => {
+          if vm.stack[a] == UNDEFINED { vm.stack[a] = Value.object(vm.heap.add_object(Object { kind: .Scope })) }
+        }
+        .DeclareScoped => {
+          let key = vm.program.keys[keys + i.b.to_u64()]
+          if raw_slot(mut vm, vm.stack[a].id(), key) is .None { vm.heap.define(vm.stack[a].id(), key, UNDEFINED, DEFAULT_FLAGS) }
+        }
+        .JumpNotEval => {
+          if vm.stack[a] != vm.realm.eval { pc = i.target() }
+        }
+        .DirectEval => {
+          vm.frames[index].pc = pc.to_u32()
+          let source = match i.x {
+            0 => UNDEFINED
+            1 => vm.stack[b + 2]
+            _ => vm.heap.objects[vm.stack[b + 2].id().to_u64()].elements.get(0) ?? UNDEFINED
+          }
+          if source.is_string() {
+            let callee = direct_eval(mut vm, source, code.to_u32(), i.c.to_u32(), index, base)?
+            let top = vm.top
+            if begin_call(mut vm, Call { callee, receiver: UNDEFINED, start: top, count: 0 }, Landing { delivery: .Register, dst: i.a })? { break }
+            vm.top = top
+          } else {
+            vm.stack[a] = source
+          }
         }
         .Add => {
           let x = vm.stack[b]
@@ -605,9 +642,12 @@ priv fn capture_cells(vm: Vm, function: u32, index: u64, base: u64) -> Vec<Value
 }
 
 priv fn check_lexical(mut vm: Vm, key: Key) fails { Throw } {
-  if !vm.lexicals.contains(key) { return }
+  if vm.lexicals.contains(key) { fail redeclared(mut vm, key) }
+}
+
+priv fn redeclared(mut vm: Vm, key: Key) -> Throw {
   let name = key_display(mut vm, key)
-  fail throw_error(mut vm, .SyntaxError, "Identifier '$name' has already been declared")
+  throw_error(mut vm, .SyntaxError, "Identifier '$name' has already been declared")
 }
 
 priv fn get_global(mut vm: Vm, key: Key, quiet: bool) -> Value fails { Throw } {
@@ -630,6 +670,7 @@ priv fn set_global(mut vm: Vm, key: Key, value: Value, strict: bool) fails { Thr
       let name = key_display(mut vm, key)
       fail throw_error(mut vm, .ReferenceError, "Cannot access '$name' before initialization")
     }
+    if binding.constant { fail type_error(mut vm, "Assignment to constant variable.") }
     vm.heap.cells[binding.cell.to_u64()] = value
     return
   }

@@ -2,7 +2,7 @@ namespace ichor.syntax
 
 @repr(u8)
 @derive(Copy, Eq, Show)
-pub enum ScopeKind { None, Script, Module, Function, FunctionName, Body, Block, For, Switch, Catch, Class, Initializer, With }
+pub enum ScopeKind { None, Script, Module, Function, FunctionName, Body, Block, For, Switch, Catch, Class, Initializer, With, Eval }
 
 @repr(u8)
 @derive(Copy, Eq, Show)
@@ -29,6 +29,30 @@ pub const SCOPE_EVAL: u16 = 4
 pub const SCOPE_DYNAMIC: u16 = 8
 pub const SCOPE_THIS: u16 = 16
 pub const SCOPE_THIS_CAPTURED: u16 = 32
+pub const SCOPE_SEPARATE: u16 = 64
+
+@derive(Copy)
+pub struct OuterVariable {
+  pub name: u32
+  pub kind: VariableKind
+}
+
+pub struct OuterScope {
+  pub kind: ScopeKind
+  pub flags: u16
+  pub variables: Vec<OuterVariable>
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum DeclarationKind { Var, Function, Hoisted }
+
+@derive(Copy)
+pub struct Declaration {
+  pub name: u32
+  pub node: u32
+  pub kind: DeclarationKind
+}
 
 @derive(Copy)
 pub struct LexicalScope {
@@ -55,6 +79,7 @@ pub struct Variable {
 pub struct Resolution {
   pub variable: u32 = 0
   pub dynamic: bool = false
+  pub scope: u32 = 0
 }
 
 pub struct Scopes {
@@ -63,6 +88,9 @@ pub struct Scopes {
   pub nodes: Map<u32, u32>
   pub references: Map<u32, Resolution>
   pub hoisted: Map<u32, u32>
+  pub declared: Vec<Declaration>
+  pub conflict: u32
+  pub var_scope: u32
 }
 
 @derive(Copy)
@@ -80,11 +108,18 @@ priv struct Analyzer {
   candidates: Vec<Visit>
   stack: Vec<Visit>
   next: Vec<Visit>
+  outer: u32
+  eval: bool
+  root: u32 = 0
+  declared: Vec<Declaration> = []
+  conflict: u32 = 0
 }
 
 pub fn LexicalScope.has(scope: LexicalScope, flag: u16) -> bool { scope.flags & flag != 0 }
 
-pub fn analyze(tree: Tree) -> Scopes {
+pub fn analyze(tree: Tree) -> Scopes { analyze_within(tree, [], false) }
+
+pub fn analyze_within(tree: Tree, outer: Vec<OuterScope>, eval: bool) -> Scopes {
   let s = Analyzer {
     scopes: [LexicalScope { kind: .None }],
     variables: [Variable { name: 0, kind: .None, scope: 0, node: 0 }],
@@ -92,34 +127,90 @@ pub fn analyze(tree: Tree) -> Scopes {
     names: Map.new(),
     uses: [],
     candidates: [],
-    stack: [Visit { node: tree.root, scope: 0 }],
+    stack: [],
     next: [],
+    outer: outer.len().to_u32(),
+    eval,
   }
+  for scope in outer {
+    let id = s.scopes.len().to_u32()
+    s.scopes.push(LexicalScope { kind: scope.kind, flags: scope.flags, parent: id - 1, function: id })
+    for variable in scope.variables { add_variable(mut s, id, variable.name, variable.kind, NONE) }
+  }
+  s.stack.push(Visit { node: tree.root, scope: s.outer })
   while s.stack.try_pop() is .Some(visit) {
     visit_node(tree, mut s, visit.node, visit.scope)
     while s.next.try_pop() is .Some(next) { s.stack.push(next) }
   }
   let hoisted = hoist_functions(tree, mut s)
+  bind_arguments(mut s)
   let references = resolve_uses(tree, mut s)
   for i in 1..s.variables.len() {
     if s.scopes[s.variables[i].scope.to_u64()].has(SCOPE_EVAL) { s.variables[i].captured = true }
   }
-  let Analyzer { scopes, variables, nodes, .. } = move s
-  Scopes { scopes, variables, nodes, references, hoisted }
+  let owner = if eval { var_scope(s, s.root) } else { s.root }
+  let Analyzer { scopes, variables, nodes, declared, conflict, .. } = move s
+  Scopes { scopes, variables, nodes, references, hoisted, declared, conflict, var_scope: owner }
 }
 
 priv fn scope_at(s: Analyzer, id: u32) -> LexicalScope { s.scopes[id.to_u64()] }
 
 priv fn is_function_scope(kind: ScopeKind) -> bool {
   match kind {
-    .Script | .Module | .Function | .Initializer => true
+    .Script | .Module | .Function | .Initializer | .Eval => true
     _ => false
   }
 }
 
 priv fn holds_vars(s: Analyzer, id: u32) -> bool {
   let kind = scope_at(s, id).kind
+  if kind == .Eval { return scope_at(s, id).has(SCOPE_STRICT) }
   is_function_scope(kind) || kind == .Body
+}
+
+priv fn is_outside(s: Analyzer, id: u32) -> bool { s.eval && id <= s.outer }
+
+priv fn conflicts(s: Analyzer, name: u32) -> bool {
+  let id = scope_at(s, s.root).parent
+  while id != 0 {
+    let scope = scope_at(s, id)
+    let found = variable_in(s, id, name)
+    if holds_vars(s, id) {
+      if found == 0 { return false }
+      if scope.kind == .Function && scope.has(SCOPE_SEPARATE) { return true }
+      return match s.variables[found.to_u64()].kind {
+        .Let | .Const | .Using | .Class | .Import => true
+        _ => false
+      }
+    }
+    if found != 0 && scope.kind != .FunctionName && s.variables[found.to_u64()].kind != .Catch { return true }
+    id = scope.parent
+  }
+  false
+}
+
+priv fn declare_outside(mut s: Analyzer, name: u32, node: u32, kind: DeclarationKind) {
+  if kind != .Hoisted && s.conflict == 0 && conflicts(s, name) { s.conflict = node }
+  for i in 0..s.declared.len() {
+    if s.declared[i].name != name { continue }
+    if kind == .Function || kind == .Var && s.declared[i].kind == .Hoisted { s.declared[i] = Declaration { name, node, kind } }
+    return
+  }
+  s.declared.push(Declaration { name, node, kind })
+}
+
+priv fn bind_arguments(mut s: Analyzer) {
+  for i in 1..s.scopes.len() {
+    let id = i.to_u32()
+    if is_outside(s, id) { continue }
+    let scope = s.scopes[i]
+    let owner = if scope.kind == .Body { scope.parent } else { id }
+    if scope_at(s, owner).kind != .Function || scope_at(s, owner).has(SCOPE_ARROW) { continue }
+    let found = variable_in(s, id, ATOM_ARGUMENTS)
+    let redeclared = found != 0 && s.variables[found.to_u64()].kind == .Var
+    if redeclared && owner == id { s.variables[found.to_u64()].kind = .Arguments }
+    if redeclared && owner != id || found == 0 && scope.has(SCOPE_EVAL) { add_variable(mut s, owner, ATOM_ARGUMENTS, .Arguments, NONE) }
+  }
 }
 
 priv fn open_scope(mut s: Analyzer, kind: ScopeKind, parent: u32, node: u32, flags: u16) -> u32 {
@@ -150,7 +241,7 @@ priv fn add_variable(mut s: Analyzer, scope: u32, name: u32, kind: VariableKind,
 
 priv fn var_scope(s: Analyzer, scope: u32) -> u32 {
   let id = scope
-  while !holds_vars(s, id) { id = scope_at(s, id).parent }
+  while id != 0 && !holds_vars(s, id) { id = scope_at(s, id).parent }
   id
 }
 
@@ -211,7 +302,7 @@ priv fn later_list(tree: Tree, mut s: Analyzer, list: u32, scope: u32) {
 priv fn mark_this(mut s: Analyzer, scope: u32) {
   let id = scope_at(s, scope).function
   let flags = SCOPE_THIS
-  while scope_at(s, id).has(SCOPE_ARROW) {
+  while id != 0 && scope_at(s, id).has(SCOPE_ARROW) {
     flags = SCOPE_THIS | SCOPE_THIS_CAPTURED
     id = scope_at(s, scope_at(s, id).parent).function
   }
@@ -222,7 +313,7 @@ priv fn mark_eval(mut s: Analyzer, scope: u32) {
   let id = scope
   if !scope_at(s, scope).has(SCOPE_STRICT) {
     let owner = var_scope(s, scope)
-    s.scopes[owner.to_u64()].flags |= SCOPE_DYNAMIC
+    if owner != 0 { s.scopes[owner.to_u64()].flags |= SCOPE_DYNAMIC }
   }
   while id != 0 {
     s.scopes[id.to_u64()].flags |= SCOPE_EVAL
@@ -251,7 +342,9 @@ priv fn visit_function(tree: Tree, mut s: Analyzer, id: u32, outer: u32) {
     later(mut s, node.c, scope)
     return
   }
-  let inner = if has_expressions(tree, node.b) { open_scope(mut s, .Body, scope, node.c, 0) } else { scope }
+  let separate = has_expressions(tree, node.b)
+  if separate { s.scopes[scope.to_u64()].flags |= SCOPE_SEPARATE }
+  let inner = if separate { open_scope(mut s, .Body, scope, node.c, 0) } else { scope }
   later_list(tree, mut s, body.a, inner)
 }
 
@@ -259,7 +352,9 @@ priv fn visit_function_declaration(tree: Tree, mut s: Analyzer, id: u32, scope: 
   let node = tree.node(id)
   if node.a != NONE {
     let name = tree.node(node.a).a
-    if holds_vars(s, scope) {
+    if s.eval && scope == s.root && !holds_vars(s, scope) {
+      declare_outside(mut s, name, id, .Function)
+    } else if holds_vars(s, scope) {
       add_variable(mut s, scope, name, .Function, node.a)
     } else {
       add_variable(mut s, scope, name, .BlockFunction, node.a)
@@ -307,7 +402,12 @@ priv fn visit_declaration(tree: Tree, mut s: Analyzer, node: Node, scope: u32) {
   }
   let target = if kind == .Var { var_scope(s, scope) } else { scope }
   for declarator in tree.list(node.a) {
-    bind_pattern(tree, mut s, tree.node(declarator).a, target, kind)
+    let pattern = tree.node(declarator).a
+    if is_outside(s, target) {
+      for name in pattern_names(tree, pattern) { declare_outside(mut s, tree.node(name).a, name, .Var) }
+    } else {
+      bind_pattern(tree, mut s, pattern, target, kind)
+    }
   }
   later_list(tree, mut s, node.a, scope)
 }
@@ -318,7 +418,9 @@ priv fn visit_node(tree: Tree, mut s: Analyzer, id: u32, scope: u32) {
     .Identifier => s.uses.push(Visit { node: id, scope })
     .Program => {
       let strict = if node.has(FLAG_STRICT) { SCOPE_STRICT } else { 0 }
-      let root = open_scope(mut s, if node.has(FLAG_MODULE) { .Module } else { .Script }, 0, id, strict)
+      let kind: ScopeKind = if node.has(FLAG_MODULE) { .Module } else if s.eval { .Eval } else { .Script }
+      let root = open_scope(mut s, kind, scope, id, if s.eval { strict | SCOPE_ARROW } else { strict })
+      s.root = root
       later_list(tree, mut s, node.a, root)
     }
     .FunctionDeclaration => visit_function_declaration(tree, mut s, id, scope)
@@ -456,7 +558,13 @@ priv fn hoist_functions(tree: Tree, mut s: Analyzer) -> Map<u32, u32> {
       let parameter = variable_in(s, scope_at(s, owner).parent, name)
       if parameter != 0 { blocked = true }
     }
-    if !blocked { hoisted.insert(candidate.node, add_variable(mut s, owner, name, .Var, tree.node(candidate.node).a)) }
+    if blocked { continue }
+    if is_outside(s, owner) {
+      declare_outside(mut s, name, tree.node(candidate.node).a, .Hoisted)
+      hoisted.insert(candidate.node, 0)
+    } else {
+      hoisted.insert(candidate.node, add_variable(mut s, owner, name, .Var, tree.node(candidate.node).a))
+    }
   }
   hoisted
 }
@@ -467,14 +575,14 @@ priv fn resolve_name(mut s: Analyzer, name: u32, scope: u32) -> Resolution {
   while id != 0 {
     let current = scope_at(s, id)
     let found = variable_in(s, id, name)
-    if found != 0 { return Resolution { variable: found, dynamic } }
+    if found != 0 { return Resolution { variable: found, dynamic, scope } }
     if name == ATOM_ARGUMENTS && current.kind == .Function && !current.has(SCOPE_ARROW) {
-      return Resolution { variable: add_variable(mut s, id, name, .Arguments, NONE), dynamic: dynamic || current.has(SCOPE_DYNAMIC) }
+      return Resolution { variable: add_variable(mut s, id, name, .Arguments, NONE), dynamic, scope }
     }
     if current.kind == .With || current.has(SCOPE_DYNAMIC) { dynamic = true }
     id = current.parent
   }
-  Resolution { dynamic }
+  Resolution { dynamic, scope }
 }
 
 priv fn resolve_uses(tree: Tree, mut s: Analyzer) -> Map<u32, Resolution> {

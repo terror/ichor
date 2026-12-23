@@ -105,7 +105,7 @@ priv fn add_module(mut vm: Vm, name: str, source: [u8], json: bool) -> u32 {
       vm.modules[index].cells.push(vm.heap.add_cell(value))
       vm.modules[index].code.exports.push(Export { name: vm.heap.name("default"), target: .Cell(0) })
     } else {
-      vm.modules[index].code = build(mut vm, name, source, id)?
+      vm.modules[index].code = build(mut vm, name, source, id, .Module(id))?
     }
     false
   } catch {

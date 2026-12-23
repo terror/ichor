@@ -59,6 +59,7 @@ priv struct FunctionState {
   this_variable: u32
   target_variable: u32
   completion: u16
+  initializer: bool = false
 }
 
 priv struct PrivateNames { names: Map<u32, u32> }
@@ -79,15 +80,23 @@ priv struct Compiler {
   module: ModuleCode
   cells: Map<u32, u16>
   default_variable: u32 = 0
+  environments: Map<u32, u32>
+  hoisted: Map<u32, bool>
 }
 
-pub fn compile(move heap: Heap, move program: Program, move tree: ichor.syntax.Tree, name: str, module: u32) -> (Heap, Program, Result<ModuleCode, CompileError>) {
-  let scopes = ichor.syntax.analyze(tree)
+pub fn compile(move heap: Heap, move program: Program, move tree: ichor.syntax.Tree, name: str, module: u32, unit: Unit) -> (Heap, Program, Result<ModuleCode, CompileError>) {
+  let outer: Vec<ichor.syntax.OuterScope> = if unit is .Direct { code, site } { outer_scopes(mut tree, program.codes[code.to_u64()].sites[site.to_u64()]) } else { [] }
+  let scopes = ichor.syntax.analyze_within(tree, outer, unit is .Eval || unit is .Direct { .. })
+  let hoisted: Map<u32, bool> = Map.new()
+  for i in 0..tree.nodes.len() {
+    if tree.nodes[i].kind == .FunctionDeclaration && scopes.hoisted.contains(i.to_u32()) { hoisted.insert(tree.nodes[i].a, true) }
+  }
   let synthetic = scopes.variables.len().to_u32()
   let supers: Vec<u32> = []
   let assignments: Vec<u32> = []
   for node in tree.nodes {
-    if node.kind == .Super { supers.push(node.span.start) }
+    let evaluates = node.kind == .Call && tree.node(node.a).kind == .Identifier && tree.node(node.a).a == ichor.syntax.ATOM_EVAL
+    if node.kind == .Super || evaluates { supers.push(node.span.start) }
     if node.kind == .Assign || node.kind == .Update { assignments.push(node.span.start) }
   }
   supers.sort()
@@ -109,9 +118,19 @@ pub fn compile(move heap: Heap, move program: Program, move tree: ichor.syntax.T
     position: 0,
     module: ModuleCode {},
     cells: Map.new(),
+    environments: Map.new(),
+    hoisted,
   }
   let failure: Option<CompileError> = try {
-    if module == 0 { compile_program(mut c)? } else { compile_module(mut c)? }
+    match unit {
+      .Script => compile_program(mut c)?
+      .Module(_) => compile_module(mut c)?
+      .Eval => compile_eval(mut c)?
+      .Direct { code, site } => {
+        enter_site(mut c, code, site)
+        compile_eval(mut c)?
+      }
+    }
     .None
   } catch {
     CompileError { span, message } => .Some(CompileError { span, message })
@@ -427,6 +446,7 @@ priv fn variable_of(c: Compiler, id: u32) -> u32 {
 
 priv fn may_be_uninitialized(mut c: Compiler, id: u32, variable: u32) -> bool {
   let info = c.scopes.variables[variable.to_u64()]
+  if info.node == 0 { return is_lexical(info.kind) || info.kind == .Parameter || info.kind == .Import }
   if info.kind == .Import { return true }
   if !is_lexical(info.kind) && info.kind != .Parameter { return false }
   let scope = c.scopes.scopes[info.scope.to_u64()]
@@ -450,6 +470,17 @@ priv fn check_initialized(mut c: Compiler, id: u32, variable: u32, register: u16
 }
 
 priv fn load_name(mut c: Compiler, id: u32, target: u16) {
+  if !is_dynamic(c, id) {
+    load_static(mut c, id, target)
+    return
+  }
+  let top = mark(c)
+  let object = find_scope(mut c, id)
+  load_scoped(mut c, id, object, target)
+  release(mut c, top)
+}
+
+priv fn load_static(mut c: Compiler, id: u32, target: u16) {
   let name = node(c, id).a
   let variable = variable_of(c, id)
   if variable == 0 && name == ichor.syntax.ATOM_UNDEFINED {
@@ -466,6 +497,17 @@ priv fn load_name(mut c: Compiler, id: u32, target: u16) {
 }
 
 priv fn assign_name(mut c: Compiler, id: u32, source: u16) {
+  if !is_dynamic(c, id) {
+    assign_static(mut c, id, source)
+    return
+  }
+  let top = mark(c)
+  let object = find_scope(mut c, id)
+  store_scoped(mut c, id, object, source)
+  release(mut c, top)
+}
+
+priv fn assign_static(mut c: Compiler, id: u32, source: u16) {
   let name = node(c, id).a
   let variable = variable_of(c, id)
   if locate(mut c, variable) is .Global {
@@ -489,6 +531,10 @@ priv fn assign_name(mut c: Compiler, id: u32, source: u16) {
 }
 
 priv fn initialize_name(mut c: Compiler, id: u32, source: u16) {
+  if is_dynamic(c, id) {
+    assign_name(mut c, id, source)
+    return
+  }
   let variable = variable_of(c, id)
   if locate(mut c, variable) is .Global {
     let key = atom_index(mut c, node(c, id).a)
@@ -501,6 +547,7 @@ priv fn initialize_name(mut c: Compiler, id: u32, source: u16) {
 priv fn open_scope(mut c: Compiler, scope: u32) {
   if scope == 0 { return }
   let script = c.scopes.scopes[scope.to_u64()].kind == .Script
+  if script { check_globals(mut c, scope) }
   let id = c.scopes.scopes[scope.to_u64()].first
   while id != 0 {
     let variable = c.scopes.variables[id.to_u64()]
@@ -515,11 +562,11 @@ priv fn declare_variable(mut c: Compiler, id: u32, variable: ichor.syntax.Variab
   if script {
     let key = atom_index(mut c, variable.name)
     if !lexical {
-      emit_one(mut c, .DeclareVar, key)
+      if variable.kind != .Function { let _ = emit_full(mut c, .DeclareVar, if c.hoisted.contains(variable.node) { 2 } else { 0 }, key, 0, 0) }
       return
     }
     let register = allocate(mut c)
-    emit(mut c, .DeclareLexical, register, key, 0)
+    let _ = emit_full(mut c, .DeclareLexical, if is_constant(variable.kind) { 1 } else { 0 }, register, key, 0)
     bind_local(mut c, id, register, true)
     return
   }
