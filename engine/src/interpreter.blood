@@ -543,6 +543,10 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
               if begin_call(mut vm, staged, Landing { delivery: .Register, dst: 0 })? { break }
               vm.top = top
             }
+            .Next => {
+              let next = Call { callee: vm.stack[base + NEXT], receiver: vm.stack[base + ITERATOR], start: top, count: 0 }
+              if begin_call(mut vm, next, Landing { delivery: .Step, dst: 0, second: DONE.to_u16() })? { break }
+            }
             .Again => {}
           }
         }

@@ -1,6 +1,6 @@
 namespace ichor
 
-priv const STEP_REGISTERS: u32 = 24
+priv const STEP_REGISTERS: u32 = 26
 
 priv const RESULT: u64 = 0
 priv const SELF: u64 = 1
@@ -23,16 +23,20 @@ priv const WIDTH: u64 = 17
 priv const LOW: u64 = 18
 priv const LEFT: u64 = 19
 priv const RIGHT: u64 = 20
+priv const ITERATOR: u64 = 21
+priv const NEXT: u64 = 22
+priv const CALLBACK: u64 = 23
+priv const BOUND: u64 = 24
 
 priv const PATIENCE: u64 = 1000
 
 @repr(u8)
 @derive(Copy, Eq)
-priv enum Step { Finish, Call, Again }
+priv enum Step { Finish, Call, Next, Again }
 
 priv fn is_step(native: Native) -> bool {
   match native {
-    .ArrayEach | .ArraySort => true
+    .ArrayEach | .ArraySort | .Walk | .Algebra => true
     _ => false
   }
 }
@@ -74,6 +78,8 @@ priv fn step(mut vm: Vm, base: u64) -> Step fails { Throw } {
   match native.id {
     .ArrayEach => array_each(mut vm, base, native.magic)?
     .ArraySort => array_sort(mut vm, base, native.magic == 1)?
+    .Walk => walk(mut vm, base, native.magic)?
+    .Algebra => algebra(mut vm, base, native.magic)?
     _ => .Finish
   }
 }

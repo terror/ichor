@@ -2,7 +2,7 @@ namespace ichor
 
 priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Throw } {
   match native {
-    .FunctionCall | .FunctionApply | .ReflectApply | .GeneratorNext | .GeneratorReturn | .GeneratorThrow | .Invoke | .Nothing | .ArrayEach | .ArraySort => UNDEFINED
+    .FunctionCall | .FunctionApply | .ReflectApply | .GeneratorNext | .GeneratorReturn | .GeneratorThrow | .Invoke | .Nothing | .ArrayEach | .ArraySort | .Walk | .Algebra => UNDEFINED
     .FunctionBind => function_bind(mut vm, call)?
     .FunctionText => function_text(mut vm, call)?
     .FunctionHasInstance => Value.boolean(ordinary_instance_of(mut vm, argument(vm, call, 0), call.receiver)?)
@@ -41,6 +41,8 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
     .ArrayConstructor => array_constructor(mut vm, call)?
     .ArrayIsArray => Value.boolean(kind_of(vm, argument(vm, call, 0)) == .Array)
     .Array => array_method(mut vm, call)?
+    .ArrayOf => array_of(mut vm, call)?
+    .LegacyAccessor => legacy_accessor(mut vm, call)?
     .StringConstructor => string_constructor(mut vm, call)?
     .StringCodes => string_codes(mut vm, call)?
     .String => string_method(mut vm, call)?
@@ -545,11 +547,7 @@ priv fn iterator_of(mut vm: Vm, call: Call) -> Value fails { Throw } {
   }
   let map = kind < 7
   if kind_of(vm, call.receiver) != (if map { .Map } else { .Set }) { fail incompatible(mut vm, if map { "Map.prototype.entries" } else { "Set.prototype.values" }, call.receiver) }
-  let prototype = if map { vm.realm.map_iterator } else { vm.realm.set_iterator }
-  let iterator = new_iterator(mut vm, prototype, call.receiver, if map { kind - 4 } else { kind - 7 })
-  let table = vm.heap.objects[call.receiver.id().to_u64()].data
-  vm.tables[table].iterators.push(iterator.id())
-  iterator
+  table_iterator(mut vm, call.receiver, if map { kind - 4 } else { kind - 7 })
 }
 
 priv fn console_method(mut vm: Vm, call: Call) -> Value fails { Throw } {

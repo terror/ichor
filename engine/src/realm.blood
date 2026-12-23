@@ -30,6 +30,10 @@ priv enum Native {
   Array
   ArrayEach
   ArraySort
+  ArrayOf
+  Walk
+  Algebra
+  LegacyAccessor
   StringConstructor
   StringCodes
   String
@@ -365,9 +369,33 @@ priv fn build_realm(mut vm: Vm) {
   build_iterators(mut vm)
   build_collections(mut vm)
   build_library(mut vm)
+  build_walks(mut vm)
   collect_roots(mut vm)
   run_prelude(mut vm)
   collect_roots(mut vm)
+}
+
+priv fn constructor_of(vm: Vm, prototype: Value) -> Value {
+  if vm.heap.own_property(prototype.id(), vm.names.constructor) is .Some(property) { property.value } else { UNDEFINED }
+}
+
+priv fn build_walks(mut vm: Vm) {
+  let array = vm.realm.array_constructor
+  method(mut vm, array, "from", 1, .Walk, 0)
+  method(mut vm, array, "of", 0, .ArrayOf, 0)
+  let prototype = vm.realm.object
+  let object = constructor_of(vm, prototype)
+  method(mut vm, object, "fromEntries", 1, .Walk, 1)
+  method(mut vm, object, "groupBy", 2, .Walk, 2)
+  methods(mut vm, prototype, [("__defineGetter__", 2), ("__defineSetter__", 2), ("__lookupGetter__", 1), ("__lookupSetter__", 1)], .LegacyAccessor)
+  let map = vm.realm.collections[0]
+  method(mut vm, constructor_of(vm, map), "groupBy", 2, .Walk, 3)
+  method(mut vm, map, "forEach", 1, .Walk, 10)
+  let set = vm.realm.collections[1]
+  method(mut vm, set, "forEach", 1, .Walk, 11)
+  methods(mut vm, set, SET_ALGEBRA, .Algebra)
+  let iterator = vm.realm.iterator
+  for i in 0..ITERATOR_WALKS.len() { method(mut vm, iterator, ITERATOR_WALKS[i].0, ITERATOR_WALKS[i].1, .Walk, i.to_u8() + 4) }
 }
 
 priv fn collect_roots(mut vm: Vm) {

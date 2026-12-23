@@ -1,0 +1,386 @@
+namespace ichor
+
+priv const ITERATOR_WALKS: [(str, u32); 6] = [
+  ("reduce", 1),
+  ("toArray", 0),
+  ("forEach", 1),
+  ("some", 1),
+  ("every", 1),
+  ("find", 1),
+]
+
+priv const SET_ALGEBRA: [(str, u32); 7] = [
+  ("union", 1),
+  ("intersection", 1),
+  ("difference", 1),
+  ("symmetricDifference", 1),
+  ("isSubsetOf", 1),
+  ("isSupersetOf", 1),
+  ("isDisjointFrom", 1),
+]
+
+priv fn new_collection(mut vm: Vm, magic: u8) -> Value {
+  let data = new_table(mut vm)
+  let prototype = vm.realm.collections[magic.to_u64()]
+  Value.object(vm.heap.add_object(Object { kind: collection_kind(magic), prototype, data }))
+}
+
+priv fn table_of(vm: Vm, collection: Value) -> u64 { vm.heap.objects[collection.id().to_u64()].data }
+
+priv fn table_has(mut vm: Vm, collection: Value, key: Value) -> bool {
+  let hash = table_key(mut vm, key)
+  vm.tables[table_of(vm, collection)].index.contains(hash)
+}
+
+priv fn table_iterator(mut vm: Vm, collection: Value, kind: u64) -> Value {
+  let prototype = if kind_of(vm, collection) == .Map { vm.realm.map_iterator } else { vm.realm.set_iterator }
+  let iterator = new_iterator(mut vm, prototype, collection, kind)
+  let table = table_of(vm, collection)
+  vm.tables[table].iterators.push(iterator.id())
+  iterator
+}
+
+priv fn push_element(mut vm: Vm, array: Value, value: Value) {
+  vm.heap.allocated += 8
+  vm.heap.objects[array.id().to_u64()].elements.push(value)
+}
+
+priv fn open_method(mut vm: Vm, base: u64, source: Value, method: Value) fails { Throw } {
+  let iterator = invoke(mut vm, method, source, [])?
+  if !iterator.is_object() {
+    let text = display(mut vm, iterator)
+    fail type_error(mut vm, "Result of the Symbol.iterator method is not an object: $text")
+  }
+  vm.stack[base + ITERATOR] = iterator
+  vm.stack[base + NEXT] = get(mut vm, iterator, vm.names.next)?
+}
+
+priv fn open_iterable(mut vm: Vm, base: u64, source: Value) fails { Throw } {
+  let method = if source.is_nullish() { UNDEFINED } else { get(mut vm, source, Key.symbol(SYMBOL_ITERATOR))? }
+  if !is_callable(vm, method) {
+    let text = display(mut vm, source)
+    fail type_error(mut vm, "$text is not iterable")
+  }
+  open_method(mut vm, base, source, method)?
+}
+
+priv fn next_natively(mut vm: Vm, base: u64) -> bool fails { Throw } {
+  let iterator = vm.stack[base + ITERATOR]
+  if kind_of(vm, iterator) != .Iterator || !is_native(vm, vm.stack[base + NEXT], .IteratorNext) { return false }
+  let done = step_iterator(mut vm, iterator)?
+  vm.stack[base + RESULT] = vm.result
+  vm.stack[base + DONE] = Value.boolean(done)
+  true
+}
+
+priv fn close_early(mut vm: Vm, base: u64, value: Value) -> Step fails { Throw } {
+  let iterator = vm.stack[base + OPEN]
+  vm.stack[base + OPEN] = UNDEFINED
+  if iterator.is_object() {
+    let result = close_iterator_now(mut vm, iterator)?
+    if result != HOLE && !result.is_object() {
+      let text = display(mut vm, result)
+      fail type_error(mut vm, "$text is not an object")
+    }
+  }
+  finish(mut vm, value)
+}
+
+priv fn begin_walk(mut vm: Vm, base: u64, kind: u8) fails { Throw } {
+  let first = vm.stack[base + FIRST]
+  let second = vm.stack[base + SECOND]
+  let this = vm.stack[base + SELF]
+  vm.stack[base + INDEX] = Value.integer(0)
+  match kind {
+    0 => {
+      if second != UNDEFINED { check_callable(mut vm, second)? }
+      vm.stack[base + CALLBACK] = second
+      vm.stack[base + BOUND] = vm.stack[base + THIRD]
+      let method = get(mut vm, first, Key.symbol(SYMBOL_ITERATOR))?
+      let constructs = is_constructor(vm, this)
+      if !method.is_nullish() {
+        check_callable(mut vm, method)?
+        vm.stack[base + OUTPUT] = if constructs { construct_with(mut vm, this, this, [])? } else { new_array(mut vm, []) }
+        open_method(mut vm, base, first, method)?
+        return
+      }
+      let list = to_object(mut vm, first)?
+      let length = length_of(mut vm, list)?
+      vm.stack[base + LIST] = list
+      vm.stack[base + LENGTH] = Value.count(length)
+      vm.stack[base + OUTPUT] = if constructs { construct_with(mut vm, this, this, [Value.count(length)])? } else {
+        check_sized(mut vm, length)?
+        new_array(mut vm, [])
+      }
+    }
+    1 => {
+      vm.stack[base + OUTPUT] = plain_object(mut vm)
+      open_iterable(mut vm, base, first)?
+    }
+    2 | 3 => {
+      if first.is_nullish() { fail type_error(mut vm, "groupBy called on null or undefined") }
+      check_callable(mut vm, second)?
+      vm.stack[base + CALLBACK] = second
+      vm.stack[base + OUTPUT] = if kind == 2 { new_object(mut vm, NULL) } else { new_collection(mut vm, 0) }
+      open_iterable(mut vm, base, first)?
+    }
+    10 | 11 => {
+      if kind_of(vm, this) != (if kind == 10 { .Map } else { .Set }) { fail incompatible(mut vm, if kind == 10 { "Map.prototype.forEach" } else { "Set.prototype.forEach" }, this) }
+      check_callable(mut vm, first)?
+      vm.stack[base + CALLBACK] = first
+      vm.stack[base + BOUND] = second
+      vm.stack[base + ITERATOR] = table_iterator(mut vm, this, 2)
+    }
+    _ => {
+      if !this.is_object() { fail incompatible(mut vm, "Iterator.prototype method", this) }
+      if kind != 5 {
+        if !is_callable(vm, first) { vm.stack[base + OPEN] = this }
+        check_callable(mut vm, first)?
+        vm.stack[base + CALLBACK] = first
+      }
+      if kind == 4 { vm.stack[base + OUTPUT] = if counter(vm, base + COUNT) > 1 { second } else { HOLE } }
+      if kind == 5 { vm.stack[base + OUTPUT] = new_array(mut vm, []) }
+      vm.stack[base + ITERATOR] = this
+      vm.stack[base + NEXT] = get(mut vm, this, vm.names.next)?
+    }
+  }
+}
+
+priv fn end_walk(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
+  let output = vm.stack[base + OUTPUT]
+  if output == HOLE { fail type_error(mut vm, "Reduce of a done iterator with no initial value") }
+  if kind == 0 { set_length(mut vm, output, counter(vm, base + INDEX))? }
+  finish(mut vm, match kind {
+    7 => FALSE
+    8 => TRUE
+    _ => output
+  })
+}
+
+priv fn add_to_group(mut vm: Vm, output: Value, name: Value, value: Value, keyed: bool) fails { Throw } {
+  if keyed {
+    let table = table_of(vm, output)
+    if table_has(mut vm, output, name) {
+      let hash = table_key(mut vm, name)
+      let at = vm.tables[table].index.get(hash) ?? 0
+      let list = vm.tables[table].entries[at.to_u64() * 2 + 1]
+      push_element(mut vm, list, value)
+    } else {
+      let list = new_array(mut vm, [value])
+      table_set(mut vm, table, name, list)
+    }
+    return
+  }
+  let key = to_key(mut vm, name)?
+  if own_slot(mut vm, output.id(), key) is .Some(slot) { push_element(mut vm, slot.value, value) } else {
+    let list = new_array(mut vm, [value])
+    define_value(mut vm, output, key, list)?
+  }
+}
+
+priv fn walk(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
+  if vm.stack[base + STAGE] == Value.integer(0) {
+    begin_walk(mut vm, base, kind)?
+    vm.stack[base + STAGE] = Value.integer(1)
+  }
+  let listed = vm.stack[base + LIST] != UNDEFINED
+  let native = kind >= 10
+  let callback = vm.stack[base + CALLBACK]
+  let patience = PATIENCE
+  while true {
+    let index = counter(vm, base + INDEX)
+    let stage_now = vm.stack[base + STAGE].to_integer()
+    if stage_now == 1 {
+      if patience == 0 { return .Again }
+      patience -= 1
+      if listed {
+        let done = index >= counter(vm, base + LENGTH)
+        vm.stack[base + DONE] = Value.boolean(done)
+        if !done { vm.stack[base + RESULT] = element_at(mut vm, vm.stack[base + LIST], index, false)? }
+      } else if native {
+        let done = step_iterator(mut vm, vm.stack[base + ITERATOR])?
+        vm.stack[base + DONE] = Value.boolean(done)
+        vm.stack[base + RESULT] = vm.result
+      } else {
+        vm.stack[base + OPEN] = UNDEFINED
+        vm.stack[base + STAGE] = Value.integer(2)
+        if !next_natively(mut vm, base)? { return .Next }
+      }
+    }
+    if stage_now != 3 {
+      if vm.stack[base + DONE] == TRUE { return end_walk(mut vm, base, kind)? }
+      if !listed && !native { vm.stack[base + OPEN] = vm.stack[base + ITERATOR] }
+      let value = vm.stack[base + RESULT]
+      vm.stack[base + CURRENT] = value
+      if kind == 4 && vm.stack[base + OUTPUT] == HOLE {
+        vm.stack[base + OUTPUT] = value
+        vm.stack[base + INDEX] = Value.integer(1)
+        vm.stack[base + STAGE] = Value.integer(1)
+        continue
+      }
+      if callback != UNDEFINED {
+        vm.stack[base + STAGE] = Value.integer(3)
+        if native {
+          let pair = value.id().to_u64()
+          let key = vm.heap.objects[pair].elements[0]
+          let entry = vm.heap.objects[pair].elements[1]
+          return stage(mut vm, callback, vm.stack[base + BOUND], [entry, key, vm.stack[base + SELF]])
+        }
+        if kind == 4 { return stage(mut vm, callback, UNDEFINED, [vm.stack[base + OUTPUT], value, Value.count(index)]) }
+        return stage(mut vm, callback, vm.stack[base + BOUND], [value, Value.count(index)])
+      }
+    }
+    let result = vm.stack[base + RESULT]
+    let current = vm.stack[base + CURRENT]
+    let output = vm.stack[base + OUTPUT]
+    match kind {
+      0 => {
+        let key = index_key(mut vm, index)
+        define_value(mut vm, output, key, result)?
+      }
+      1 => {
+        if !result.is_object() {
+          let text = display(mut vm, result)
+          fail type_error(mut vm, "Iterator value $text is not an entry object")
+        }
+        let name = get(mut vm, result, Key.index(0))?
+        let value = get(mut vm, result, Key.index(1))?
+        let key = to_key(mut vm, name)?
+        define_value(mut vm, output, key, value)?
+      }
+      2 | 3 => add_to_group(mut vm, output, result, current, kind == 3)?
+      4 => { vm.stack[base + OUTPUT] = result }
+      5 => push_element(mut vm, output, result)
+      7 => if to_boolean(vm, result) { return close_early(mut vm, base, TRUE)? }
+      8 => if !to_boolean(vm, result) { return close_early(mut vm, base, FALSE)? }
+      9 => if to_boolean(vm, result) { return close_early(mut vm, base, current)? }
+      _ => {}
+    }
+    vm.stack[base + INDEX] = Value.count(index + 1)
+    vm.stack[base + STAGE] = Value.integer(1)
+  }
+  .Again
+}
+
+priv fn begin_algebra(mut vm: Vm, base: u64, kind: u8) -> bool fails { Throw } {
+  let this = vm.stack[base + SELF]
+  let other = vm.stack[base + FIRST]
+  if kind_of(vm, this) != .Set {
+    let name = SET_ALGEBRA[kind.to_u64()].0
+    fail incompatible(mut vm, "Set.prototype.$name", this)
+  }
+  if !other.is_object() { fail type_error(mut vm, "The argument must be a set-like object") }
+  let size = get(mut vm, other, vm.heap.name("size"))?
+  let size = to_number(mut vm, size)?
+  if size != size { fail type_error(mut vm, "The 'size' property must be a number") }
+  let size = std.f64.trunc(size)
+  if size < 0.0 { fail range_error(mut vm, "The 'size' property must not be negative") }
+  let has = get(mut vm, other, vm.heap.name("has"))?
+  check_callable(mut vm, has)?
+  let keys = get(mut vm, other, vm.heap.name("keys"))?
+  check_callable(mut vm, keys)?
+  let own = vm.tables[table_of(vm, this)].size.to_f64()
+  if kind == 4 && own > size || kind == 5 && own < size { return true }
+  let probing = kind == 4 || (kind == 1 || kind == 2 || kind == 6) && own <= size
+  vm.stack[base + CALLBACK] = has
+  vm.stack[base + LIST] = Value.boolean(probing)
+  if probing { vm.stack[base + ITERATOR] = table_iterator(mut vm, this, 0) } else {
+    let iterator = invoke(mut vm, keys, other, [])?
+    if !iterator.is_object() { fail type_error(mut vm, "The keys method must return an object") }
+    vm.stack[base + ITERATOR] = iterator
+    vm.stack[base + NEXT] = get(mut vm, iterator, vm.names.next)?
+  }
+  if kind < 4 {
+    let result = new_collection(mut vm, 1)
+    vm.stack[base + OUTPUT] = result
+    if kind != 1 {
+      let source = table_of(vm, this)
+      for i in 0..vm.tables[source].entries.len() / 2 {
+        let value = vm.tables[source].entries[i * 2]
+        if value != HOLE { table_set(mut vm, table_of(vm, result), value, value) }
+      }
+    }
+  }
+  false
+}
+
+priv fn algebra(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
+  if vm.stack[base + STAGE] == Value.integer(0) {
+    if begin_algebra(mut vm, base, kind)? { return finish(mut vm, FALSE) }
+    vm.stack[base + STAGE] = Value.integer(1)
+  }
+  let this = vm.stack[base + SELF]
+  let output = vm.stack[base + OUTPUT]
+  let probing = vm.stack[base + LIST] == TRUE
+  let patience = PATIENCE
+  while true {
+    let stage_now = vm.stack[base + STAGE].to_integer()
+    if stage_now == 1 {
+      if patience == 0 { return .Again }
+      patience -= 1
+      if probing {
+        let done = step_iterator(mut vm, vm.stack[base + ITERATOR])?
+        vm.stack[base + DONE] = Value.boolean(done)
+        vm.stack[base + RESULT] = vm.result
+      } else {
+        vm.stack[base + STAGE] = Value.integer(2)
+        if !next_natively(mut vm, base)? { return .Next }
+      }
+    }
+    if stage_now != 3 {
+      if vm.stack[base + DONE] == TRUE { return finish(mut vm, if kind < 4 { output } else { TRUE }) }
+      vm.stack[base + CURRENT] = vm.stack[base + RESULT]
+      if probing {
+        vm.stack[base + STAGE] = Value.integer(3)
+        return stage(mut vm, vm.stack[base + CALLBACK], vm.stack[base + FIRST], [vm.stack[base + CURRENT]])
+      }
+    }
+    let value = vm.stack[base + CURRENT]
+    let found = if probing { to_boolean(vm, vm.stack[base + RESULT]) } else { table_has(mut vm, this, value) }
+    let fails_now = kind == 4 && !found || kind == 5 && !found || kind == 6 && found
+    if fails_now {
+      if !probing { vm.stack[base + OPEN] = vm.stack[base + ITERATOR] }
+      return close_early(mut vm, base, FALSE)?
+    }
+    if kind < 4 {
+      let table = table_of(vm, output)
+      let adds = kind == 0 || kind == 1 && found || kind == 3 && !found
+      let removes = kind == 2 && (found || !probing) || kind == 3 && found
+      if adds { table_set(mut vm, table, value, value) }
+      if removes { let _ = table_delete(mut vm, table, value) }
+    }
+    vm.stack[base + STAGE] = Value.integer(1)
+  }
+  .Again
+}
+
+priv fn array_of(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let result = if is_constructor(vm, call.receiver) { construct_with(mut vm, call.receiver, call.receiver, [Value.count(call.count)])? } else { new_array(mut vm, []) }
+  for i in 0..call.count { define_value(mut vm, result, Key.index(i.to_u32()), argument(vm, call, i))? }
+  set_length(mut vm, result, call.count)?
+  result
+}
+
+priv fn legacy_accessor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let object = to_object(mut vm, call.receiver)?
+  let setter = call.magic % 2 == 1
+  if call.magic < 2 {
+    let function = argument(vm, call, 1)
+    check_callable(mut vm, function)?
+    let key = to_key(mut vm, argument(vm, call, 0))?
+    let descriptor = plain_object(mut vm)
+    let name = if setter { vm.names.set } else { vm.names.get }
+    vm.heap.define(descriptor.id(), name, function, DEFAULT_FLAGS)
+    vm.heap.define(descriptor.id(), vm.names.enumerable, TRUE, DEFAULT_FLAGS)
+    vm.heap.define(descriptor.id(), vm.names.configurable, TRUE, DEFAULT_FLAGS)
+    let descriptor = to_descriptor(mut vm, descriptor)?
+    define_or_throw(mut vm, object, key, descriptor)?
+    return UNDEFINED
+  }
+  let key = to_key(mut vm, argument(vm, call, 0))?
+  if find_slot(mut vm, object, key) is .Some(slot) && slot.flags & ACCESSOR != 0 {
+    let descriptor = from_descriptor(mut vm, slot)
+    return get(mut vm, descriptor, if setter { vm.names.set } else { vm.names.get })?
+  }
+  UNDEFINED
+}
