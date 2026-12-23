@@ -70,6 +70,7 @@ fuzz start='1' count='1000':
   blood build ichor.fuzz.main -o vendor/ichor-fuzz
   ./vendor/ichor-fuzz run {{ start }} {{ count }}
   ./vendor/ichor-fuzz laws {{ start }} 50 fuzz/laws.js
+  ./vendor/ichor-fuzz synthesized fuzz/synthesized.txt fuzz/assertions.js
 
 [group: 'test']
 compare start='1' count='100' *engines='v8=node':

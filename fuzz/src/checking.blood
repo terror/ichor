@@ -56,6 +56,31 @@ pub fn broken_laws(source: str, seed: u64) -> str needs { ichor.Machine } {
   report
 }
 
+pub struct Synthesized { pub expected: str, pub program: str, pub assertions: str }
+
+pub fn read_synthesized(text: str) -> Vec<Synthesized> {
+  let tests: Vec<Synthesized> = []
+  for block in "\n$text".split("\n@ ") {
+    let parts = block.split("\n//")
+    if parts.len() != 2 { continue }
+    let lines = parts[0].split("\n")
+    tests.push(Synthesized { expected: lines[0].clone(), program: std.text.join(std.slice.to_vec(lines[1..lines.len()]), "\n"), assertions: parts[1].clone() })
+  }
+  tests
+}
+
+pub fn broken_expectation(example: Synthesized, helpers: str) -> str needs { ichor.Machine } {
+  let checks = if example.assertions.trim().is_empty() { "" } else { "(() => {\n$helpers${example.assertions}\n})();" }
+  let source = "\"use strict\";\n${example.program}\n$checks"
+  let report = ""
+  for mode in [Mode.Interpreted, .Eager, .Restless] {
+    let output = run_program(source, mode) ?? "did not finish\n"
+    let met = if example.expected == "nothing" { output.is_empty() } else if example.expected.ends_with("Error") { output.contains(example.expected) } else { output.starts_with("Uncaught") }
+    if !met { report.push("${example.program}\n  $mode: expected ${example.expected}, got $output") }
+  }
+  report
+}
+
 priv fn is_balanced(lines: [str]) -> bool {
   let depth: i64 = 0
   for line in lines {

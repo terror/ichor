@@ -16,3 +16,11 @@ test "balanced lines" {
   ]
   for (lines, expected) in cases { assert is_balanced(lines) == expected }
 }
+
+test "synthesized tests" {
+  let tests = read_synthesized("@ nothing\nvar foo = 1;\n//\n$$assert.sameValue(foo, 2);\n@ TypeError\nnull.foo\n//\n")
+  provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native } {
+    let reports = Vec.from_fn(2, |i| broken_expectation(tests[i], "const $$assert = { sameValue(a, b) { if (a !== b) console.log(a) } };"))
+    assert reports == ["var foo = 1;\n  Mode.Interpreted: expected nothing, got 1\nvar foo = 1;\n  Mode.Eager: expected nothing, got 1\nvar foo = 1;\n  Mode.Restless: expected nothing, got 1\n", ""]
+  } }
+}
