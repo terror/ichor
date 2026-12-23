@@ -100,6 +100,34 @@ priv fn collection_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } 
   result
 }
 
+priv fn check_weak_key(mut vm: Vm, kind: u8, key: Value) fails { Throw } {
+  if kind < 2 || is_weakly_holdable(vm, key) { return }
+  let text = display(mut vm, key)
+  fail type_error(mut vm, if kind == 2 { "Invalid value used as weak map key: $text" } else { "Invalid value used in weak set: $text" })
+}
+
+priv fn upsert(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
+  let receiver = vm.stack[base + SELF]
+  let key = vm.stack[base + FIRST]
+  if vm.stack[base + STAGE] == Value.integer(0) {
+    if kind_of(vm, receiver) != collection_kind(kind) { fail incompatible(mut vm, "getOrInsertComputed", receiver) }
+    check_weak_key(mut vm, kind, key)?
+    let callback = vm.stack[base + SECOND]
+    check_callable(mut vm, callback)?
+    let table = vm.heap.objects[receiver.id().to_u64()].data
+    let hash = table_key(mut vm, key)
+    if vm.tables[table].index.lookup(hash) is .Some(at) {
+      let value = vm.tables[table].entries[at.to_u64() * 2 + 1]
+      return finish(mut vm, value)
+    }
+    vm.stack[base + STAGE] = Value.integer(1)
+    return stage(mut vm, callback, UNDEFINED, [plain_zero(key)])
+  }
+  let value = vm.stack[base + RESULT]
+  table_set(mut vm, vm.heap.objects[receiver.id().to_u64()].data, key, value)
+  finish(mut vm, value)
+}
+
 priv fn collection_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let kind = call.magic / 16
   let name = match call.magic % 16 {
@@ -109,6 +137,7 @@ priv fn collection_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
     3 => "delete"
     4 => "clear"
     5 => "add"
+    7 => "getOrInsert"
     _ => "size"
   }
   if kind_of(vm, call.receiver) != collection_kind(kind) { fail incompatible(mut vm, name, call.receiver) }
@@ -120,11 +149,7 @@ priv fn collection_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
       if vm.tables[table].index.lookup(hash) is .Some(at) { vm.tables[table].entries[at.to_u64() * 2 + 1] } else { UNDEFINED }
     }
     1 | 5 => {
-      let registered = key.is_symbol() && vm.heap.symbols[key.id().to_u64()].description.is_string() && vm.registry.lookup(vm.heap.symbols[key.id().to_u64()].description.id()) is .Some(symbol) && symbol == key.id()
-      if kind >= 2 && !key.is_object() && (!key.is_symbol() || registered) {
-        let text = display(mut vm, key)
-        fail type_error(mut vm, if kind == 2 { "Invalid value used as weak map key: $text" } else { "Invalid value used in weak set: $text" })
-      }
+      check_weak_key(mut vm, kind, key)?
       table_set(mut vm, table, key, if call.magic % 16 == 1 { argument(vm, call, 1) } else { plain_zero(key) })
       call.receiver
     }
@@ -133,6 +158,14 @@ priv fn collection_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
       Value.boolean(vm.tables[table].index.contains(hash))
     }
     3 => Value.boolean(table_delete(mut vm, table, key))
+    7 => {
+      check_weak_key(mut vm, kind, key)?
+      let hash = table_key(mut vm, key)
+      if vm.tables[table].index.lookup(hash) is .Some(at) { return vm.tables[table].entries[at.to_u64() * 2 + 1] }
+      let value = argument(vm, call, 1)
+      table_set(mut vm, table, key, value)
+      value
+    }
     4 => {
       for i in 0..vm.tables[table].entries.len() { vm.tables[table].entries[i] = if i % 2 == 0 { HOLE } else { UNDEFINED } }
       vm.tables[table].index.clear()

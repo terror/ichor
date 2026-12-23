@@ -157,18 +157,11 @@ priv fn normalize_text(mut vm: Vm, text: Value, composed: bool, compatible: bool
 
 priv fn is_final_sigma(tables: Characters, points: Vec<u32>, at: u64) -> bool {
   let before = at
-  let cased = false
-  while before > 0 && !cased {
-    before -= 1
-    cased = in_bounds(tables.cased, points[before])
-    if !cased && !in_bounds(tables.ignorable, points[before]) { break }
-  }
-  if !cased { return false }
-  for i in at + 1..points.len() {
-    if in_bounds(tables.cased, points[i]) { return false }
-    if !in_bounds(tables.ignorable, points[i]) { return true }
-  }
-  true
+  while before > 0 && in_bounds(tables.ignorable, points[before - 1]) { before -= 1 }
+  if before == 0 || !in_bounds(tables.cased, points[before - 1]) { return false }
+  let after = at + 1
+  while after < points.len() && in_bounds(tables.ignorable, points[after]) { after += 1 }
+  after == points.len() || !in_bounds(tables.cased, points[after])
 }
 
 priv fn change_case(mut vm: Vm, text: Value, upper: bool) -> Value {

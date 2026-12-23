@@ -37,7 +37,7 @@ priv enum Step { Finish, Call, Next, Await, Again }
 
 priv fn is_step(native: Native) -> bool {
   match native {
-    .ArrayEach | .ArraySort | .Walk | .Algebra | .Replace | .Combine | .PromiseTry | .PromiseFinally | .AsyncFromSync | .FromAsync | .HelperNext | .WrapperMethod | .TypedFrom | .TypedSort | .ModuleRun | .ModuleSettled => true
+    .ArrayEach | .ArraySort | .Walk | .Algebra | .Replace | .Combine | .PromiseTry | .PromiseFinally | .AsyncFromSync | .FromAsync | .HelperNext | .WrapperMethod | .TypedFrom | .TypedSort | .ModuleRun | .ModuleSettled | .Upsert => true
     _ => false
   }
 }
@@ -112,6 +112,7 @@ priv fn step(mut vm: Vm, base: u64) -> Step fails { Throw } {
     .ModuleRun => module_run(mut vm, base)?
     .ModuleSettled => module_settled(mut vm, base)
     .Walk => walk(mut vm, base, native.magic)?
+    .Upsert => upsert(mut vm, base, native.magic)?
     .Algebra => algebra(mut vm, base, native.magic)?
     .Replace => replace(mut vm, base, native.magic)?
     .Combine => combine(mut vm, base, native.magic)?

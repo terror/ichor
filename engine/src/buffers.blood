@@ -770,6 +770,7 @@ priv fn build_buffers(mut vm: Vm) {
     vm.realm.typed_arrays.push(child)
     vm.realm.typed_constructors.push(function)
   }
+  build_bases(mut vm)
   vm.realm.data_view = new_object(mut vm, object)
   let prototype = vm.realm.data_view
   let _ = constructor(mut vm, "DataView", 1, .DataViewConstructor, 0, prototype)

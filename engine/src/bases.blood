@@ -1,0 +1,227 @@
+namespace ichor
+
+priv const BASE64_DIGITS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+priv struct Decoded {
+  read: u64
+  bytes: Vec<u8>
+  error: str
+}
+
+priv fn check_bytes(mut vm: Vm, call: Call, name: str) fails { Throw } {
+  if kind_of(vm, call.receiver) != .TypedArray || view_of(vm, call.receiver).element != .Uint8 { fail incompatible(mut vm, name, call.receiver) }
+}
+
+priv fn base64_option(mut vm: Vm, options: Value, name: str, allowed: [str]) -> u64 fails { Throw } {
+  if options == UNDEFINED { return 0 }
+  if !options.is_object() { fail type_error(mut vm, "Options must be an object") }
+  let value = get(mut vm, options, vm.heap.name(name))?
+  if value == UNDEFINED { return 0 }
+  if value.is_string() {
+    let text = std.text.from_utf8_lossy(to_utf8(mut vm, value)?)
+    for i in 0..allowed.len() {
+      if allowed[i] == text { return i }
+    }
+  }
+  fail type_error(mut vm, "Invalid value for option $name")
+}
+
+priv fn base64_digit(unit: u16, url: bool) -> u32 {
+  match unit {
+    '-' => if url { 62 } else { 64 }
+    '_' => if url { 63 } else { 64 }
+    '+' => if url { 64 } else { 62 }
+    '/' => if url { 64 } else { 63 }
+    _ => {
+      if unit >= 'A' && unit <= 'Z' { return (unit - 'A').to_u32() }
+      if unit >= 'a' && unit <= 'z' { return (unit - 'a').to_u32() + 26 }
+      if unit >= '0' && unit <= '9' { return (unit - '0').to_u32() + 52 }
+      64
+    }
+  }
+}
+
+priv fn skip_blanks(units: Vec<u16>, from: u64) -> u64 {
+  let at = from
+  while at < units.len() && (units[at] == 32 || units[at] == 9 || units[at] == 10 || units[at] == 12 || units[at] == 13) { at += 1 }
+  at
+}
+
+priv fn decode_base64(units: Vec<u16>, url: bool, handling: u64, limit: u64) -> Decoded {
+  let result = Decoded { read: 0, bytes: [], error: "" }
+  if limit == 0 { return result }
+  let chunk: u32 = 0
+  let count: u64 = 0
+  let at: u64 = 0
+  while true {
+    at = skip_blanks(units, at)
+    if at == units.len() {
+      if count == 0 {
+        result.read = at
+        return result
+      }
+      if handling == 2 { return result }
+      if handling == 1 || count == 1 {
+        result.error = "The base64 input terminates with an incomplete chunk"
+        return result
+      }
+      push_partial(mut result.bytes, chunk, count)
+      result.read = at
+      return result
+    }
+    let unit = units[at]
+    at += 1
+    if unit == '=' {
+      if count < 2 {
+        result.error = "Unexpected padding in base64 input"
+        return result
+      }
+      at = skip_blanks(units, at)
+      if count == 2 {
+        if at == units.len() {
+          if handling != 2 { result.error = "Incomplete padding in base64 input" }
+          return result
+        }
+        if units[at] == '=' { at = skip_blanks(units, at + 1) }
+      }
+      if at < units.len() {
+        result.error = "Unexpected character after padding in base64 input"
+        return result
+      }
+      if handling == 1 && chunk & (if count == 2 { 15 } else { 3 }) != 0 {
+        result.error = "Extra bits in base64 input"
+        return result
+      }
+      push_partial(mut result.bytes, chunk, count)
+      result.read = at
+      return result
+    }
+    let digit = base64_digit(unit, url)
+    if digit == 64 {
+      result.error = "Found a character that cannot be part of a valid base64 string"
+      return result
+    }
+    let remaining = limit - result.bytes.len()
+    if remaining == 1 && count == 2 || remaining == 2 && count == 3 { return result }
+    chunk = chunk << 6 | digit
+    count += 1
+    if count < 4 { continue }
+    result.bytes.push((chunk >> 16).to_u8())
+    result.bytes.push((chunk >> 8 & 255).to_u8())
+    result.bytes.push((chunk & 255).to_u8())
+    chunk = 0
+    count = 0
+    result.read = at
+    if result.bytes.len() == limit { return result }
+  }
+  result
+}
+
+priv fn push_partial(mut bytes: Vec<u8>, chunk: u32, count: u64) {
+  if count == 2 {
+    bytes.push((chunk >> 4).to_u8())
+    return
+  }
+  bytes.push((chunk >> 10).to_u8())
+  bytes.push((chunk >> 2 & 255).to_u8())
+}
+
+priv fn decode_hex(units: Vec<u16>, limit: u64) -> Decoded {
+  let result = Decoded { read: 0, bytes: [], error: "" }
+  if units.len() % 2 != 0 {
+    result.error = "Hex input must have an even number of characters"
+    return result
+  }
+  while result.read < units.len() && result.bytes.len() < limit {
+    let value: u32 = 0
+    for i in 0..2 {
+      let unit = units[result.read + i]
+      let digit = if unit < 128 { digit_of(unit.to_u8()) } else { 99 }
+      if digit >= 16 {
+        result.error = "Found a character that is not a hex digit"
+        return result
+      }
+      value = value * 16 + digit
+    }
+    result.bytes.push(value.to_u8())
+    result.read += 2
+  }
+  result
+}
+
+priv fn decode_text(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let hex = call.magic & 1 == 1
+  let writes = call.magic & 2 == 2
+  if writes { check_bytes(mut vm, call, if hex { "Uint8Array.prototype.setFromHex" } else { "Uint8Array.prototype.setFromBase64" })? }
+  let source = argument(vm, call, 0)
+  if !source.is_string() { fail type_error(mut vm, "Input must be a string") }
+  let options = argument(vm, call, 1)
+  let alphabet = if hex { 0 } else { base64_option(mut vm, options, "alphabet", ["base64", "base64url"])? }
+  let handling = if hex { 0 } else { base64_option(mut vm, options, "lastChunkHandling", ["loose", "strict", "stop-before-partial"])? }
+  let limit = if writes { check_typed(mut vm, call.receiver)? } else { MAX_BUFFER }
+  let units = vm.heap.units(source)
+  let decoded = if hex { decode_hex(units, limit) } else { decode_base64(units, alphabet == 1, handling, limit) }
+  if writes {
+    for i in 0..decoded.bytes.len() { typed_put(mut vm, call.receiver, i, Value.integer(decoded.bytes[i].to_i32())) }
+  }
+  if !decoded.error.is_empty() { fail throw_error(mut vm, .SyntaxError, decoded.error) }
+  if writes {
+    let result = plain_object(mut vm)
+    vm.heap.define(result.id(), vm.heap.name("read"), Value.count(decoded.read), DEFAULT_FLAGS)
+    vm.heap.define(result.id(), vm.heap.name("written"), Value.count(decoded.bytes.len()), DEFAULT_FLAGS)
+    return result
+  }
+  let prototype = vm.realm.typed_arrays[element_index(.Uint8)]
+  let result = allocate_typed(mut vm, prototype, .Uint8, decoded.bytes.len())?
+  let buffer = view_of(vm, result).buffer.to_u64()
+  let Decoded { bytes, .. } = move decoded
+  vm.buffers[buffer].bytes = bytes
+  result
+}
+
+priv fn encode_text(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let hex = call.magic == 1
+  check_bytes(mut vm, call, if hex { "Uint8Array.prototype.toHex" } else { "Uint8Array.prototype.toBase64" })?
+  let options = argument(vm, call, 0)
+  let alphabet = if hex { 0 } else { base64_option(mut vm, options, "alphabet", ["base64", "base64url"])? }
+  let omits = !hex && options != UNDEFINED && to_boolean(vm, get(mut vm, options, vm.heap.name("omitPadding"))?)
+  let length = check_typed(mut vm, call.receiver)?
+  let view = view_of(vm, call.receiver)
+  let bytes: view Vec<u8> = vm.buffers[view.buffer.to_u64()].bytes
+  let units: Vec<u16> = []
+  if hex {
+    for i in 0..length {
+      let byte = bytes[view.offset + i].to_u64()
+      units.push(radix_digit(byte >> 4).to_u16())
+      units.push(radix_digit(byte & 15).to_u16())
+    }
+    return vm.heap.string_of_units(move units)
+  }
+  for i in 0..(length + 2) / 3 {
+    let at = view.offset + i * 3
+    let count = std.num.min(length - i * 3, 3)
+    let chunk: u32 = 0
+    for j in 0..3 { chunk = chunk << 8 | (if j < count { bytes[at + j].to_u32() } else { 0 }) }
+    for j in 0..4 {
+      if j > count {
+        if !omits { units.push('=') }
+        continue
+      }
+      let digit = (chunk >> (18 - j.to_u32() * 6)) & 63
+      units.push(if alphabet == 1 && digit == 62 { '-' } else if alphabet == 1 && digit == 63 { '_' } else { BASE64_DIGITS.byte(digit.to_u64()).to_u16() })
+    }
+  }
+  vm.heap.string_of_units(move units)
+}
+
+priv fn build_bases(mut vm: Vm) {
+  let index = element_index(.Uint8)
+  let prototype = vm.realm.typed_arrays[index]
+  let function = vm.realm.typed_constructors[index]
+  method(mut vm, function, "fromBase64", 1, .DecodeText, 0)
+  method(mut vm, function, "fromHex", 1, .DecodeText, 1)
+  method(mut vm, prototype, "setFromBase64", 1, .DecodeText, 2)
+  method(mut vm, prototype, "setFromHex", 1, .DecodeText, 3)
+  method(mut vm, prototype, "toBase64", 0, .EncodeText, 0)
+  method(mut vm, prototype, "toHex", 0, .EncodeText, 1)
+}

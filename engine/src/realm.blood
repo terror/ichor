@@ -115,6 +115,10 @@ priv enum Native {
   ErrorCheck
   JsonParse
   JsonStringify
+  JsonRaw
+  Upsert
+  DecodeText
+  EncodeText
   RegExpConstructor
   RegExpExec
   RegExpSource
@@ -851,6 +855,8 @@ priv fn build_collections(mut vm: Vm) {
     if keyed {
       method(mut vm, prototype, "get", 1, .Collection, kind)
       method(mut vm, prototype, "set", 2, .Collection, kind + 1)
+      method(mut vm, prototype, "getOrInsert", 2, .Collection, kind + 7)
+      method(mut vm, prototype, "getOrInsertComputed", 2, .Upsert, i.to_u8())
     } else {
       method(mut vm, prototype, "add", 1, .Collection, kind + 5)
     }
@@ -892,6 +898,7 @@ priv fn build_library(mut vm: Vm) {
   tag(mut vm, json, "JSON")
   method(mut vm, json, "parse", 2, .JsonParse, 0)
   method(mut vm, json, "stringify", 3, .JsonStringify, 0)
+  methods(mut vm, json, [("rawJSON", 1), ("isRawJSON", 1)], .JsonRaw)
   vm.realm.regexp = new_object(mut vm, object)
   let prototype = vm.realm.regexp
   let function = constructor(mut vm, "RegExp", 2, .RegExpConstructor, 0, prototype)

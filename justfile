@@ -64,12 +64,13 @@ fetch-test262:
 
 [group: 'dev']
 generate: fetch-test262
-  node tools/properties.mjs vendor/test262 syntax/src/regex_properties.blood
+  node tools/properties.mjs vendor/test262 syntax/src/regex_properties.blood engine/src/property_tables.blood
+  node tools/characters.mjs engine/src/character_tables.blood
   node tools/unicode.mjs syntax/src/unicode_tables.blood
 
 [group: 'check']
 generate-check: generate
-  git diff --exit-code -- syntax/src
+  git diff --exit-code -- syntax/src engine/src/property_tables.blood engine/src/character_tables.blood
 
 [group: 'check']
 lint:

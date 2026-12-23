@@ -98,7 +98,7 @@ priv fn add_module(mut vm: Vm, name: str, source: [u8], json: bool) -> u32 {
   let threw = try {
     if json {
       let text = vm.heap.string(source)
-      let reader = JsonReader { text: vm.heap.units(text), at: 0, depth: 0 }
+      let reader = JsonReader { text: vm.heap.units(text) }
       let value = json_value(mut vm, mut reader)?
       if reader.at < reader.text.len() { fail json_error(mut vm, reader) }
       vm.modules[index].synthetic = true

@@ -1,9 +1,21 @@
 namespace ichor
 
+priv struct JsonNode {
+  value: Value
+  start: u64
+  end: u64
+  items: Vec<u32>
+  keys: Vec<Key>
+}
+
 priv struct JsonReader {
   text: Vec<u16>
-  at: u64
-  depth: u32
+  at: u64 = 0
+  depth: u32 = 0
+  records: bool = false
+  nodes: Vec<JsonNode> = []
+  items: Vec<u32> = []
+  keys: Vec<Key> = []
 }
 
 priv fn json_error(mut vm: Vm, reader: JsonReader) -> Throw {
@@ -114,6 +126,7 @@ priv fn json_digits(mut vm: Vm, mut reader: JsonReader, mut text: Vec<u8>) fails
 
 priv fn json_value(mut vm: Vm, mut reader: JsonReader) -> Value fails { Throw } {
   json_space(mut reader)
+  let start = reader.at
   let value = match json_peek(reader) {
     '{' => json_object(mut vm, mut reader)?
     '[' => json_array(mut vm, mut reader)?
@@ -122,6 +135,11 @@ priv fn json_value(mut vm: Vm, mut reader: JsonReader) -> Value fails { Throw } 
     'f' => json_word(mut vm, mut reader, "false", FALSE)?
     'n' => json_word(mut vm, mut reader, "null", NULL)?
     _ => json_number(mut vm, mut reader)?
+  }
+  if reader.records {
+    let items = std.mem.take(mut reader.items)
+    let keys = std.mem.take(mut reader.keys)
+    reader.nodes.push(JsonNode { value, start, end: reader.at, items, keys })
   }
   json_space(mut reader)
   value
@@ -137,6 +155,8 @@ priv fn json_enter(mut vm: Vm, mut reader: JsonReader) fails { Throw } {
 priv fn json_object(mut vm: Vm, mut reader: JsonReader) -> Value fails { Throw } {
   json_enter(mut vm, mut reader)?
   let result = plain_object(mut vm)
+  let items: Vec<u32> = []
+  let keys: Vec<Key> = []
   if json_peek(reader) == '}' { reader.at += 1 } else {
     while true {
       json_space(mut reader)
@@ -148,12 +168,18 @@ priv fn json_object(mut vm: Vm, mut reader: JsonReader) -> Value fails { Throw }
       reader.at += 1
       let value = json_value(mut vm, mut reader)?
       vm.heap.define(result.id(), key, value, DEFAULT_FLAGS)
+      if reader.records {
+        items.push((reader.nodes.len() - 1).to_u32())
+        keys.push(key)
+      }
       let next = json_peek(reader)
       if next != ',' && next != '}' { fail json_error(mut vm, reader) }
       reader.at += 1
       if next == '}' { break }
     }
   }
+  reader.items = items
+  reader.keys = keys
   reader.depth -= 1
   result
 }
@@ -161,34 +187,44 @@ priv fn json_object(mut vm: Vm, mut reader: JsonReader) -> Value fails { Throw }
 priv fn json_array(mut vm: Vm, mut reader: JsonReader) -> Value fails { Throw } {
   json_enter(mut vm, mut reader)?
   let elements: Vec<Value> = []
+  let items: Vec<u32> = []
   if json_peek(reader) == ']' { reader.at += 1 } else {
     while true {
       elements.push(json_value(mut vm, mut reader)?)
+      if reader.records { items.push((reader.nodes.len() - 1).to_u32()) }
       let next = json_peek(reader)
       if next != ',' && next != ']' { fail json_error(mut vm, reader) }
       reader.at += 1
       if next == ']' { break }
     }
   }
+  reader.items = items
   reader.depth -= 1
   new_array(mut vm, move elements)
 }
 
 priv fn json_parse(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let text = to_text(mut vm, argument(vm, call, 0))?
-  let reader = JsonReader { text: vm.heap.units(text), at: 0, depth: 0 }
+  let reviver = argument(vm, call, 1)
+  let records = is_callable(vm, reviver)
+  let reader = JsonReader { text: vm.heap.units(text), records }
   let value = json_value(mut vm, mut reader)?
   if reader.at < reader.text.len() { fail json_error(mut vm, reader) }
-  let reviver = argument(vm, call, 1)
-  if !is_callable(vm, reviver) { return value }
+  if !records { return value }
   let holder = plain_object(mut vm)
   let key = Key.name(EMPTY_STRING)
   vm.heap.define(holder.id(), key, value, DEFAULT_FLAGS)
-  revive(mut vm, holder, key, reviver)?
+  revive(mut vm, holder, key, reviver, reader, .Some((reader.nodes.len() - 1).to_u32()))?
 }
 
-priv fn revive(mut vm: Vm, holder: Value, key: Key, reviver: Value) -> Value fails { Throw } {
+priv fn revive(mut vm: Vm, holder: Value, key: Key, reviver: Value, reader: JsonReader, node: Option<u32>) -> Value fails { Throw } {
   let value = get(mut vm, holder, key)?
+  let context = plain_object(mut vm)
+  let node = if node is .Some(id) && same_value(mut vm, reader.nodes[id.to_u64()].value, value) { node } else { Option<u32>.None }
+  if node is .Some(id) && !value.is_object() {
+    let source = vm.heap.string_of_units(reader.text.slice(reader.nodes[id.to_u64()].start, reader.nodes[id.to_u64()].end))
+    vm.heap.define(context.id(), vm.heap.name("source"), source, DEFAULT_FLAGS)
+  }
   if value.is_object() {
     let keys: Vec<Key> = []
     if is_array(mut vm, value)? {
@@ -199,8 +235,9 @@ priv fn revive(mut vm: Vm, holder: Value, key: Key, reviver: Value) -> Value fai
         if own_slot(mut vm, value.id(), key)? is .Some(slot) && slot.flags & ENUMERABLE != 0 { keys.push(key) }
       }
     }
-    for key in keys {
-      let next = revive(mut vm, value, key, reviver)?
+    for i in 0..keys.len() {
+      let key = keys[i]
+      let next = revive(mut vm, value, key, reviver, reader, json_child(reader, node, key, i))?
       if next == UNDEFINED { let _ = delete_own(mut vm, value.id(), key)? } else {
         let descriptor = Descriptor { value: .Some(next), flags: DEFAULT_FLAGS, mask: DEFAULT_FLAGS }
         let _ = define_own(mut vm, value.id(), key, descriptor)?
@@ -208,7 +245,35 @@ priv fn revive(mut vm: Vm, holder: Value, key: Key, reviver: Value) -> Value fai
     }
   }
   let name = vm.heap.key_text(key)
-  invoke(mut vm, reviver, holder, [name, value])?
+  invoke(mut vm, reviver, holder, [name, value, context])?
+}
+
+priv fn json_child(reader: JsonReader, node: Option<u32>, key: Key, index: u64) -> Option<u32> {
+  let id = node ?? return .None
+  let parent: view JsonNode = reader.nodes[id.to_u64()]
+  if parent.keys.is_empty() { return if index < parent.items.len() { .Some(parent.items[index]) } else { .None } }
+  for i in 0..parent.keys.len() {
+    let at = parent.keys.len() - 1 - i
+    if parent.keys[at] == key { return .Some(parent.items[at]) }
+  }
+  .None
+}
+
+priv fn json_raw(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let value = argument(vm, call, 0)
+  if call.magic == 1 { return Value.boolean(kind_of(vm, value) == .RawJson) }
+  let text = to_text(mut vm, value)?
+  let reader = JsonReader { text: vm.heap.units(text) }
+  let length = reader.text.len()
+  json_space(mut reader)
+  if length == 0 || reader.at > 0 || reader.text[length - 1] == 32 || reader.text[length - 1] == 9 || reader.text[length - 1] == 10 || reader.text[length - 1] == 13 { fail json_error(mut vm, reader) }
+  if reader.text[0] == '{' || reader.text[0] == '[' { fail json_error(mut vm, reader) }
+  let _ = json_value(mut vm, mut reader)?
+  if reader.at < length { fail json_error(mut vm, reader) }
+  let result = vm.heap.add_object(Object { kind: .RawJson })
+  vm.heap.define(result, vm.heap.name("rawJSON"), text, ENUMERABLE)
+  vm.heap.objects[result.to_u64()].extensible = false
+  Value.object(result)
 }
 
 priv struct JsonWriter {
@@ -303,6 +368,12 @@ priv fn json_write(mut vm: Vm, mut writer: JsonWriter, holder: Value, key: Key) 
   if writer.replacer != UNDEFINED {
     let name = vm.heap.key_text(key)
     value = invoke(mut vm, writer.replacer, holder, [name, value])?
+  }
+  if kind_of(vm, value) == .RawJson {
+    let text = get(mut vm, value, vm.heap.name("rawJSON"))?
+    let units = vm.heap.units(text)
+    writer.units.append_copy(units)
+    return true
   }
   match kind_of(vm, value) {
     .Number => { value = Value.number(to_number(mut vm, value)?) }
