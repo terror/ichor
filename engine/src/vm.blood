@@ -407,12 +407,12 @@ priv fn begin_call(mut vm: Vm, first: Call, landing: Landing) -> bool fails { Th
 
 priv fn copy_list(mut vm: Vm, id: u64, start: u64) -> Option<u64> {
   let kind = vm.heap.objects[id].kind
-  let count = vm.heap.objects[id].elements.len()
+  let count = vm.heap.element_count(id)
   let whole = if kind == .Array { !vm.heap.objects[id].indexed } else { kind == .Arguments && vm.heap.objects[id].shape == vm.arguments_shape && vm.heap.slot_of(id, 0) == Value.count(count) }
   if !whole || count > 10_000 { return .None }
   ensure(mut vm, start + count + 1)
   for i in 0..count {
-    let value = vm.heap.objects[id].elements[i]
+    let value = vm.heap.element(id, i)
     if value == HOLE { return .None }
     vm.stack[start + i] = if value.is_cell() { vm.heap.cells[value.id().to_u64()] } else { value }
   }

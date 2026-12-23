@@ -186,8 +186,8 @@ priv fn next_match(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let id = call.receiver.id().to_u64()
   let state = vm.heap.objects[id].inner
   if state == UNDEFINED { return step_result(mut vm, UNDEFINED, true) }
-  let matcher = vm.heap.objects[state.id().to_u64()].elements[0]
-  let subject = vm.heap.objects[state.id().to_u64()].elements[1]
+  let matcher = vm.heap.element(state.id().to_u64(), 0)
+  let subject = vm.heap.element(state.id().to_u64(), 1)
   let result = run_regexp(mut vm, matcher, subject)?
   let global = vm.heap.objects[id].data & 1 == 1
   if result == NULL || !global { vm.heap.objects[id].inner = UNDEFINED }
@@ -464,12 +464,12 @@ priv fn replace(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
   for i in counter(vm, base + INDEX)..count {
     vm.stack[base + INDEX] = Value.count(i + 1)
     let list = vm.stack[base + LIST].id().to_u64()
-    let item = if width == 0 { vm.heap.objects[list].elements[i] } else { UNDEFINED }
+    let item = if width == 0 { vm.heap.element(list, i) } else { UNDEFINED }
     let captures: Vec<Value> = []
     let groups = UNDEFINED
     if width > 0 {
       let found: Vec<Value> = []
-      for n in i * width..(i + 1) * width { found.push(vm.heap.objects[list].elements[n]) }
+      for n in i * width..(i + 1) * width { found.push(vm.heap.element(list, n)) }
       vm.stack[base + CURRENT] = piece(mut vm, subject, found, 0)
       vm.stack[base + LOW] = found[0]
       captures = captured(mut vm, subject, found, 0, width)

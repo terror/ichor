@@ -50,6 +50,8 @@ pub enum ObjectKind {
   Free
 }
 
+@repr(C)
+@derive(Copy)
 pub struct Object {
   pub kind: ObjectKind
   pub extensible: bool = true
@@ -57,12 +59,14 @@ pub struct Object {
   pub fixed_length: bool = false
   pub age: u8 = 0
   pub watched: bool = false
-  pub shape: u32 = 0
-  pub prototype: Value = NULL
   pub room: u8 = 0
+  pub span: u8 = 0
+  pub shape: u32 = 0
   pub start: u32 = 0
   pub count: u32 = 0
-  pub elements: Vec<Value> = []
+  pub elements: u32 = 0
+  pub length: u32 = 0
+  pub prototype: Value = NULL
   pub data: u64 = 0
   pub inner: Value = UNDEFINED
 }
@@ -123,13 +127,17 @@ pub const FIRST_SINGLE: u32 = 2
 
 priv const DENSE_GAP: u64 = 1024
 
-priv const OBJECT_SIZE: u64 = 80
+priv const OBJECT_SIZE: u64 = 56
 
 priv const NURSERY: u64 = 16_000_000
 
 priv const FULL_MINIMUM: u64 = 64_000_000
 
 priv const RECORDED: u8 = 4
+
+priv const RESERVED_SLOTS: u64 = 1 << 27
+
+priv const RESERVED_OBJECTS: u64 = 1 << 24
 
 priv const PROTOTYPE_SLOT: u32 = 2
 
@@ -160,6 +168,12 @@ pub fn Heap.new() -> Heap {
   heap
 }
 
+pub fn Heap.reserve(mut heap: Heap) {
+  if std.os.target() is .Wasm { return }
+  heap.slots.reserve(RESERVED_SLOTS)
+  heap.objects.reserve(RESERVED_OBJECTS)
+}
+
 pub fn Heap.empty() -> Heap {
   Heap { objects: [], strings: [], symbols: [], cells: [], shapes: [], transitions: Map.new(), names: Map.new(), big_names: Map.new(), free_strings: [], allocated: 0 }
 }
@@ -172,7 +186,7 @@ pub fn Heap.touch(mut heap: Heap, id: u64) {
 }
 
 pub fn Heap.add_object(mut heap: Heap, move object: Object) -> u32 {
-  heap.allocated += OBJECT_SIZE + object.elements.len() * 8
+  heap.allocated += OBJECT_SIZE
   if heap.free_objects.try_pop() is .Some(id) {
     heap.objects[id.to_u64()] = object
     heap.young_objects.push(id)
@@ -198,6 +212,12 @@ pub fn Heap.add_filled(mut heap: Heap, move object: Object, values: [Value]) -> 
   id
 }
 
+pub fn Heap.add_list(mut heap: Heap, move object: Object, values: [Value]) -> u32 {
+  let id = heap.add_object(move object)
+  if values.len() > 0 { heap.append_elements(id.to_u64(), values) }
+  id
+}
+
 priv fn room_for(size: u64) -> u8 {
   let room: u8 = 1
   while 1u64 << room < size { room += 1 }
@@ -212,16 +232,121 @@ pub fn Heap.take_slots(mut heap: Heap, room: u8) -> u32 {
     return start
   }
   let start = heap.slots.len().to_u32()
-  for _ in 0u64..1u64 << room { heap.slots.push(UNDEFINED) }
+  if room < 6 { for _ in 0u64..1u64 << room { heap.slots.push(UNDEFINED) } } else { heap.slots.append_copy(Vec.filled(1u64 << room, UNDEFINED)) }
   start
 }
 
 pub fn Heap.drop_slots(mut heap: Heap, id: u64) {
   let room = heap.objects[id].room
-  if room == 0 { return }
-  let start = heap.objects[id].start
+  if room > 0 { heap.release_slots(room, heap.objects[id].start) }
+}
+
+priv fn Heap.release_slots(mut heap: Heap, room: u8, start: u32) {
+  heap.allocated -= std.num.min(heap.allocated, 8u64 << room)
   heap.slots[start.to_u64()] = Value.cell(heap.free_slots[room.to_u64()])
   heap.free_slots[room.to_u64()] = start
+}
+
+@inline(always)
+pub fn Heap.element_count(heap: Heap, id: u64) -> u64 { heap.objects[id].length.to_u64() }
+
+@inline(always)
+priv fn Heap.place(heap: Heap, id: u64, index: u64) -> u64 { if index < heap.objects[id].length.to_u64() { heap.objects[id].elements.to_u64() + index } else { NOT_FOUND.to_u64() } }
+
+@inline(always)
+pub fn Heap.element(heap: Heap, id: u64, index: u64) -> Value { heap.slots[heap.place(id, index)] }
+
+@inline(always)
+pub fn Heap.known_element(heap: Heap, id: u64, index: u64) -> Value { heap.slots[heap.objects[id].elements.to_u64() + index] }
+
+@inline(always)
+pub fn Heap.set_known_element(mut heap: Heap, id: u64, index: u64, value: Value) {
+  heap.record_element(id, index, value)
+  heap.slots[heap.objects[id].elements.to_u64() + index] = value
+}
+
+@inline(always)
+pub fn Heap.set_element(mut heap: Heap, id: u64, index: u64, value: Value) {
+  heap.record_element(id, index, value)
+  heap.slots[heap.place(id, index)] = value
+}
+
+pub fn Heap.elements_of(heap: Heap, id: u64) -> [Value] {
+  let start = heap.objects[id].elements.to_u64()
+  heap.slots[start..start + heap.objects[id].length.to_u64()]
+}
+
+pub fn Heap.push_element(mut heap: Heap, id: u64, value: Value) {
+  let length = heap.objects[id].length.to_u64()
+  heap.reserve_elements(id, length + 1)
+  heap.objects[id].length = (length + 1).to_u32()
+  heap.set_element(id, length, value)
+}
+
+@inline
+pub fn Heap.reserve_elements(mut heap: Heap, id: u64, size: u64) {
+  if heap.objects[id].span == 0 || size > 1u64 << heap.objects[id].span { heap.grow_elements(id, size) }
+}
+
+@inline(never)
+priv fn Heap.grow_elements(mut heap: Heap, id: u64, size: u64) {
+  let span = room_for(size)
+  let start = heap.take_slots(span)
+  heap.slots.copy_within(start.to_u64(), heap.objects[id].elements.to_u64(), heap.objects[id].length.to_u64())
+  let old = heap.objects[id].span
+  if old > 0 { heap.release_slots(old, heap.objects[id].elements) }
+  heap.objects[id].elements = start
+  heap.objects[id].span = span
+}
+
+pub fn Heap.replace_elements(mut heap: Heap, id: u64, values: [Value]) {
+  heap.drop_elements(id)
+  if values.len() == 0 { return }
+  heap.append_elements(id, values)
+}
+
+pub fn Heap.append_elements(mut heap: Heap, id: u64, values: [Value]) {
+  let length = heap.objects[id].length.to_u64()
+  heap.reserve_elements(id, length + values.len())
+  heap.record(id)
+  let start = heap.objects[id].elements.to_u64() + length
+  for i in 0..values.len() { heap.slots[start + i] = values[i] }
+  heap.objects[id].length = (length + values.len()).to_u32()
+}
+
+pub fn Heap.drop_elements(mut heap: Heap, id: u64) {
+  let span = heap.objects[id].span
+  if span == 0 { return }
+  heap.release_slots(span, heap.objects[id].elements)
+  heap.objects[id].span = 0
+  heap.objects[id].elements = 0
+  heap.objects[id].length = 0
+}
+
+pub fn Heap.truncate_elements(mut heap: Heap, id: u64, length: u64) {
+  if length == 0 { heap.drop_elements(id) } else { heap.objects[id].length = std.num.min(heap.objects[id].length, length.to_u32()) }
+}
+
+pub fn Heap.splice_elements(mut heap: Heap, id: u64, start: u64, removed: u64, added: [Value]) {
+  let length = heap.objects[id].length.to_u64()
+  let next = length - removed + added.len()
+  heap.reserve_elements(id, next)
+  heap.record(id)
+  let at = heap.objects[id].elements.to_u64() + start
+  heap.slots.copy_within(at + added.len(), at + removed, length - start - removed)
+  for i in 0..added.len() { heap.slots[at + i] = added[i] }
+  heap.objects[id].length = next.to_u32()
+}
+
+pub fn Heap.reverse_elements(mut heap: Heap, id: u64) {
+  heap.record(id)
+  let start = heap.objects[id].elements.to_u64()
+  let length = heap.objects[id].length.to_u64()
+  for i in 0..length / 2 {
+    let value = heap.slots[start + i]
+    heap.slots[start + i] = heap.slots[start + length - 1 - i]
+    heap.slots[start + length - 1 - i] = value
+  }
 }
 
 @inline(always)
@@ -256,7 +381,7 @@ pub fn Heap.record_element(mut heap: Heap, id: u64, index: u64, value: Value) {
 
 @inline(never)
 pub fn Heap.remember_element(mut heap: Heap, id: u64, index: u64, value: Value) {
-  if heap.objects[id].elements.len() < 128 {
+  if heap.element_count(id) < 128 {
     heap.remember(id)
   } else if heap.is_white(value) {
     heap.recorded_elements.push(RecordedElement { object: id.to_u32(), index: index.to_u32() })
@@ -392,8 +517,8 @@ pub fn Heap.own_property(mut heap: Heap, object: u32, key: Key) -> Option<Slot> 
   let id = object.to_u64()
   if key.is_index() {
     let index = key.id().to_u64()
-    if index < heap.objects[id].elements.len() {
-      let value = heap.objects[id].elements[index]
+    if index < heap.element_count(id) {
+      let value = heap.element(id, index)
       if value != HOLE { return .Some(Slot { value: heap.unwrap(value), flags: DEFAULT_FLAGS }) }
     }
     if !heap.objects[id].indexed { return .None }
@@ -422,9 +547,8 @@ pub fn Heap.unmap(mut heap: Heap, object: u32, key: Key) {
   if !key.is_index() { return }
   let id = object.to_u64()
   let index = key.id().to_u64()
-  if index < heap.objects[id].elements.len() {
-    heap.record(id)
-    heap.objects[id].elements[index] = heap.unwrap(heap.objects[id].elements[index])
+  if index < heap.element_count(id) {
+    heap.set_element(id, index, heap.unwrap(heap.element(id, index)))
     return
   }
   let slot = heap.shapes[heap.objects[id].shape.to_u64()].find(key)
@@ -455,19 +579,16 @@ pub fn Heap.define(mut heap: Heap, object: u32, key: Key, value: Value, flags: u
 }
 
 priv fn define_element(mut heap: Heap, id: u64, index: u64, value: Value, flags: u8) -> bool {
-  let length = heap.objects[id].elements.len()
+  let length = heap.element_count(id)
   if flags == DEFAULT_FLAGS && !heap.objects[id].indexed && index <= length + DENSE_GAP {
     if index < length {
-      let old = heap.objects[id].elements[index]
+      let old = heap.element(id, index)
       if old.is_cell() && !value.is_cell() { heap.set_cell(old, value) } else {
-        heap.record_element(id, index, value)
-        heap.objects[id].elements[index] = value
+        heap.set_element(id, index, value)
       }
     } else {
-      while heap.objects[id].elements.len() < index { heap.objects[id].elements.push(HOLE) }
-      heap.record_element(id, index, value)
-      heap.objects[id].elements.push(value)
-      heap.allocated += (index + 1 - length) * 8
+      while heap.element_count(id) < index { heap.push_element(id, HOLE) }
+      heap.push_element(id, value)
     }
     return true
   }
@@ -479,8 +600,9 @@ pub fn Heap.spill_elements(mut heap: Heap, object: u32) {
   let id = object.to_u64()
   if heap.objects[id].indexed { return }
   heap.objects[id].indexed = true
-  if heap.objects[id].kind == .Array { heap.objects[id].data = heap.objects[id].elements.len() }
-  let elements = std.mem.take(mut heap.objects[id].elements)
+  if heap.objects[id].kind == .Array { heap.objects[id].data = heap.element_count(id) }
+  let elements = std.slice.to_vec(heap.elements_of(id))
+  heap.drop_elements(id)
   heap.own_shape(object)
   for i in 0..elements.len() {
     if elements[i] != HOLE { heap.define(object, Key.index(i.to_u32()), elements[i], DEFAULT_FLAGS) }
@@ -491,7 +613,7 @@ pub fn Heap.delete(mut heap: Heap, object: u32, key: Key) {
   let id = object.to_u64()
   if key.is_index() && !heap.objects[id].indexed {
     let index = key.id().to_u64()
-    if index < heap.objects[id].elements.len() { heap.objects[id].elements[index] = HOLE }
+    if index < heap.element_count(id) { heap.set_element(id, index, HOLE) }
     return
   }
   heap.remove_property(object, key)
@@ -502,8 +624,8 @@ pub fn Heap.own_keys(heap: Heap, object: u32) -> Vec<Key> {
   let indices: Vec<u32> = []
   let names: Vec<Key> = []
   let symbols: Vec<Key> = []
-  for i in 0..heap.objects[id].elements.len() {
-    if heap.objects[id].elements[i] != HOLE { indices.push(i.to_u32()) }
+  for i in 0..heap.element_count(id) {
+    if heap.element(id, i) != HOLE { indices.push(i.to_u32()) }
   }
   for property in heap.shapes[heap.objects[id].shape.to_u64()].properties {
     if property.key.is_index() {

@@ -42,9 +42,7 @@ priv fn table_iterator(mut vm: Vm, collection: Value, kind: u64) -> Value {
 
 priv fn push_element(mut vm: Vm, array: Value, value: Value) {
   let id = array.id().to_u64()
-  vm.heap.allocated += 8
-  vm.heap.record_element(id, vm.heap.objects[id].elements.len(), value)
-  vm.heap.objects[id].elements.push(value)
+  vm.heap.push_element(id, value)
 }
 
 priv fn open_method(mut vm: Vm, base: u64, source: Value, method: Value) fails { Throw } {
@@ -246,8 +244,8 @@ priv fn walk(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
         vm.stack[base + STAGE] = Value.integer(3)
         if native {
           let pair = value.id().to_u64()
-          let key = vm.heap.objects[pair].elements[0]
-          let entry = vm.heap.objects[pair].elements[1]
+          let key = vm.heap.element(pair, 0)
+          let entry = vm.heap.element(pair, 1)
           return stage(mut vm, callback, vm.stack[base + BOUND], [entry, key, vm.stack[base + SELF]])
         }
         if kind == 4 { return stage(mut vm, callback, UNDEFINED, [vm.stack[base + OUTPUT], value, Value.count(index)]) }

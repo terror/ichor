@@ -133,7 +133,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           let source = match i.x {
             0 => UNDEFINED
             1 => vm.stack[b + 2]
-            _ => vm.heap.objects[vm.stack[b + 2].id().to_u64()].elements.get(0) ?? UNDEFINED
+            _ => first_element(vm, vm.stack[b + 2])
           }
           if source.is_string() {
             let callee = direct_eval(mut vm, source, code.to_u32(), i.c.to_u32(), index, base)?
@@ -472,8 +472,8 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           if object.is_object() && key.is_integer() && key.to_integer() >= 0 {
             let id = object.id().to_u64()
             let at = key.to_integer().to_u64()
-            if at < vm.heap.objects[id].elements.len() {
-              let value = vm.heap.objects[id].elements[at]
+            if at < vm.heap.element_count(id) {
+              let value = vm.heap.known_element(id, at)
               if value != HOLE {
                 vm.stack[a] = if value.is_cell() { vm.heap.cells[value.id().to_u64()] } else { value }
                 continue
@@ -521,16 +521,16 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           if object.is_object() && key.is_integer() && key.to_integer() >= 0 {
             let id = object.id().to_u64()
             let at = key.to_integer().to_u64()
-            let length = vm.heap.objects[id].elements.len()
-            if at < length && vm.heap.objects[id].elements[at] != HOLE && !vm.heap.objects[id].elements[at].is_cell() {
-              vm.heap.record_element(id, at, value)
-              vm.heap.objects[id].elements[at] = value
-              continue
+            let length = vm.heap.element_count(id)
+            if at < length {
+              let old = vm.heap.known_element(id, at)
+              if old != HOLE && !old.is_cell() {
+                vm.heap.set_known_element(id, at, value)
+                continue
+              }
             }
             if at == length && vm.heap.objects[id].kind == .Array && !vm.heap.objects[id].indexed && vm.heap.objects[id].extensible && !vm.heap.objects[id].fixed_length && has_plain_prototype(vm, id) {
-              vm.heap.allocated += 8
-              vm.heap.record_element(id, at, value)
-              vm.heap.objects[id].elements.push(value)
+              vm.heap.push_element(id, value)
               continue
             }
             if vm.heap.objects[id].kind == .TypedArray && value.is_number() {
@@ -571,9 +571,8 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
         .SuperBase => { vm.stack[a] = prototype_of(mut vm, vm.stack[a])? }
         .MapArgument => {
           let id = vm.stack[a].id().to_u64()
-          if i.c.to_u64() < vm.heap.objects[id].elements.len() {
-            vm.heap.record(id)
-            vm.heap.objects[id].elements[i.c.to_u64()] = vm.stack[b]
+          if i.c.to_u64() < vm.heap.element_count(id) {
+            vm.heap.set_element(id, i.c.to_u64(), vm.stack[b])
           }
         }
         .ResolveGlobal => {
@@ -606,14 +605,15 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           let prototype = vm.realm.object
           vm.stack[a] = Value.object(vm.heap.add_sized(Object { kind: .Ordinary, prototype }, i.b.to_u64()))
         }
-        .NewArray => { vm.stack[a] = new_array(mut vm, Vec.with_capacity<Value>(i.b.to_u64())) }
+        .NewArray => {
+          vm.stack[a] = new_array(mut vm, [])
+          if i.b > 0 { vm.heap.reserve_elements(vm.stack[a].id().to_u64(), i.b.to_u64()) }
+        }
         .ArrayPush => {
           let id = vm.stack[a].id().to_u64()
-          vm.heap.allocated += 8
-          vm.heap.record_element(id, vm.heap.objects[id].elements.len(), vm.stack[b])
-          vm.heap.objects[id].elements.push(vm.stack[b])
+          vm.heap.push_element(id, vm.stack[b])
         }
-        .ArrayHole => { vm.heap.objects[vm.stack[a].id().to_u64()].elements.push(HOLE) }
+        .ArrayHole => { vm.heap.push_element(vm.stack[a].id().to_u64(), HOLE) }
         .ArraySpread => array_spread(mut vm, vm.stack[a], vm.stack[b])?
         .CopyProperties => copy_properties(mut vm, vm.stack[a], vm.stack[b], if i.x == 1 { vm.stack[c] } else { UNDEFINED })?
         .Define => {
@@ -1215,7 +1215,7 @@ priv fn has_plain_prototype(vm: Vm, id: u64) -> bool {
   if vm.heap.objects[id].prototype != vm.realm.array { return false }
   let parent = vm.realm.array.id().to_u64()
   let root = vm.realm.object.id().to_u64()
-  !vm.heap.objects[parent].indexed && vm.heap.objects[parent].elements.is_empty() && !vm.heap.objects[root].indexed && vm.heap.objects[root].elements.is_empty()
+  !vm.heap.objects[parent].indexed && vm.heap.element_count(parent) == 0 && !vm.heap.objects[root].indexed && vm.heap.element_count(root) == 0
 }
 
 priv fn can_replace_frame(vm: Vm, index: u64, callee: Value) -> bool {
@@ -1226,6 +1226,11 @@ priv fn can_replace_frame(vm: Vm, index: u64, callee: Value) -> bool {
   !vm.program.codes[code].generator && !vm.program.codes[code].asynchronous && kind != .Class && kind != .DerivedClass
 }
 
+priv fn first_element(vm: Vm, list: Value) -> Value {
+  let id = list.id().to_u64()
+  if vm.heap.element_count(id) == 0 { UNDEFINED } else { vm.heap.element(id, 0) }
+}
+
 priv fn arguments_object(mut vm: Vm, index: u64, strict: bool) -> Value {
   let elements = std.slice.to_vec(frame_extras(vm, index))
   let length = Value.count(elements.len())
@@ -1233,9 +1238,11 @@ priv fn arguments_object(mut vm: Vm, index: u64, strict: bool) -> Value {
   if !strict && vm.arguments_shape != 0 {
     let values = vm.realm.array_values
     let callee = vm.frames[index].callee
-    return Value.object(vm.heap.add_filled(Object { kind: .Arguments, prototype, elements, shape: vm.arguments_shape }, [length, values, callee]))
+    let id = vm.heap.add_filled(Object { kind: .Arguments, prototype, shape: vm.arguments_shape }, [length, values, callee])
+    if !elements.is_empty() { vm.heap.append_elements(id.to_u64(), elements) }
+    return Value.object(id)
   }
-  let id = vm.heap.add_object(Object { kind: .Arguments, prototype, elements })
+  let id = vm.heap.add_list(Object { kind: .Arguments, prototype }, elements)
   vm.heap.define(id, vm.names.length, length, HIDDEN_FLAGS)
   let values = vm.realm.array_values
   vm.heap.define(id, Key.symbol(SYMBOL_ITERATOR), values, HIDDEN_FLAGS)
@@ -1270,7 +1277,7 @@ priv fn freeze(mut vm: Vm, object: u32, frozen: bool) {
     for key in vm.heap.own_keys(object) { vm.heap.unmap(object, key) }
   }
   vm.heap.objects[id].extensible = false
-  if !vm.heap.objects[id].elements.is_empty() {
+  if vm.heap.element_count(id) > 0 {
     vm.heap.spill_elements(object)
   }
   if frozen && vm.heap.objects[id].kind == .Array { vm.heap.objects[id].fixed_length = true }

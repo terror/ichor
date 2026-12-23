@@ -1,5 +1,6 @@
 namespace ichor
 
+@repr(C)
 @derive(Copy, Eq)
 pub struct Value { pub bits: u64 }
 

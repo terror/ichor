@@ -841,41 +841,40 @@ priv fn sort_numbers(mut vm: Vm, values: u64, element: ElementType) {
   let sign: u64 = 0x8000_0000_0000_0000
   if holds_big(element) {
     let flip = if element == .BigInt64 { sign } else { 0 }
-    for i in 0..vm.heap.objects[values].elements.len() { keys.push(element_bits(vm, vm.heap.objects[values].elements[i], element) ^ flip) }
+    for i in 0..vm.heap.element_count(values) { keys.push(element_bits(vm, vm.heap.element(values, i), element) ^ flip) }
     keys.sort()
-    vm.heap.record(values)
     for i in 0..keys.len() {
       let bits = keys[i] ^ flip
       let number = if element == .BigInt64 { std.bigint.BigInt.from_i64(bits.to_i64()) } else { std.bigint.BigInt.from_u64(bits) }
-      vm.heap.objects[values].elements[i] = vm.heap.big(move number)
+      vm.heap.set_element(values, i, vm.heap.big(move number))
     }
     return
   }
-  for value in vm.heap.objects[values].elements {
-    let bits = value.to_double().to_bits()
+  for i in 0..vm.heap.element_count(values) {
+    let bits = vm.heap.element(values, i).to_double().to_bits()
     keys.push(if bits & sign != 0 { ~bits } else { bits | sign })
   }
   keys.sort()
   for i in 0..keys.len() {
     let bits = if keys[i] & sign != 0 { keys[i] & ~sign } else { ~keys[i] }
-    vm.heap.objects[values].elements[i] = Value.number(std.f64.from_bits(bits))
+    vm.heap.set_element(values, i, Value.number(std.f64.from_bits(bits)))
   }
 }
 
 priv fn write_typed(mut vm: Vm, base: u64, copies: bool) -> Step fails { Throw } {
   let list = vm.stack[base + LIST]
   let values = vm.stack[base + VALUES].id().to_u64()
-  let count = vm.heap.objects[values].elements.len()
+  let count = vm.heap.element_count(values)
   let target = if copies { typed_same(mut vm, list, count)? } else { list }
-  for i in 0..count { typed_put(mut vm, target, i, vm.heap.objects[values].elements[i]) }
+  for i in 0..count { typed_put(mut vm, target, i, vm.heap.element(values, i)) }
   finish(mut vm, target)
 }
 
 priv fn gather_typed(mut vm: Vm, base: u64) -> Step fails { Throw } {
   let values = vm.stack[base + OUTPUT].id().to_u64()
-  let count = vm.heap.objects[values].elements.len()
+  let count = vm.heap.element_count(values)
   let result = typed_species(mut vm, vm.stack[base + LIST], [Value.count(count)], .Some(count))?
-  for i in 0..count { set(mut vm, result, Key.index(i.to_u32()), vm.heap.objects[values].elements[i], true)? }
+  for i in 0..count { set(mut vm, result, Key.index(i.to_u32()), vm.heap.element(values, i), true)? }
   finish(mut vm, result)
 }
 

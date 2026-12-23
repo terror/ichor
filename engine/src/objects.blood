@@ -22,12 +22,12 @@ priv fn plain_object(mut vm: Vm) -> Value {
 
 priv fn new_array(mut vm: Vm, move elements: Vec<Value>) -> Value {
   let prototype = vm.realm.array
-  Value.object(vm.heap.add_object(Object { kind: .Array, prototype, elements }))
+  Value.object(vm.heap.add_list(Object { kind: .Array, prototype }, elements))
 }
 
 priv fn array_length(vm: Vm, object: u32) -> u64 {
   let id = object.to_u64()
-  if vm.heap.objects[id].indexed { vm.heap.objects[id].data } else { vm.heap.objects[id].elements.len() }
+  if vm.heap.objects[id].indexed { vm.heap.objects[id].data } else { vm.heap.element_count(id) }
 }
 
 priv fn kind_of(vm: Vm, value: Value) -> ObjectKind {
@@ -289,13 +289,12 @@ priv fn set_array_length(mut vm: Vm, object: u32, length: u64) -> bool {
   if vm.heap.objects[id].fixed_length { return false }
   if !vm.heap.objects[id].indexed {
     if length < current {
-      vm.heap.objects[id].elements.truncate(length)
+      vm.heap.truncate_elements(id, length)
       return true
     }
     if length <= current + 1024 || length <= MAX_DENSE && current == 0 {
-      vm.heap.allocated += (length - current) * 8
-      vm.heap.objects[id].elements.reserve(length - current)
-      for _ in current..length { vm.heap.objects[id].elements.push(HOLE) }
+      vm.heap.reserve_elements(id, length)
+      for _ in current..length { vm.heap.push_element(id, HOLE) }
       return true
     }
     vm.heap.spill_elements(object)
@@ -528,8 +527,8 @@ priv fn copy_properties(mut vm: Vm, target: Value, source: Value, excluded: Valu
   for key in own_keys(mut vm, source.id())? {
     if excluded.is_object() {
       let skipped = false
-      for i in 0..vm.heap.objects[excluded.id().to_u64()].elements.len() {
-        let other = vm.heap.objects[excluded.id().to_u64()].elements[i]
+      for i in 0..vm.heap.element_count(excluded.id().to_u64()) {
+        let other = vm.heap.element(excluded.id().to_u64(), i)
         if to_key(mut vm, other)? == key { skipped = true }
       }
       if skipped { continue }

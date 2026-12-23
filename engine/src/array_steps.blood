@@ -18,8 +18,8 @@ priv const ARRAY_EACH: [(str, u32); 12] = [
 priv fn element_at(mut vm: Vm, list: Value, index: u64, checked: bool) -> Value fails { Throw } {
   let id = list.id().to_u64()
   if vm.heap.objects[id].kind == .TypedArray { return if checked && index >= typed_length(vm, list) { HOLE } else { typed_get(mut vm, list, index) } }
-  if index < vm.heap.objects[id].elements.len() {
-    let value = vm.heap.objects[id].elements[index]
+  if index < vm.heap.element_count(id) {
+    let value = vm.heap.element(id, index)
     if value != HOLE { return vm.heap.unwrap(value) }
   }
   let key = index_key(mut vm, index)
@@ -156,9 +156,7 @@ priv fn array_sort(mut vm: Vm, base: u64, copies: bool, typed: bool) -> Step fai
       let value = element_at(mut vm, list, i, !copies)?
       if value == HOLE { continue }
       if value == UNDEFINED { vm.stack[base + TOTAL] = Value.count(counter(vm, base + TOTAL) + 1) } else {
-        vm.heap.allocated += 8
-        vm.heap.record_element(values, vm.heap.objects[values].elements.len(), value)
-        vm.heap.objects[values].elements.push(value)
+        vm.heap.push_element(values, value)
       }
     }
     vm.stack[base + INDEX] = Value.count(last)
@@ -167,8 +165,7 @@ priv fn array_sort(mut vm: Vm, base: u64, copies: bool, typed: bool) -> Step fai
       if typed { sort_numbers(mut vm, values, view_of(vm, list).element) } else { sort_texts(mut vm, values)? }
       vm.stack[base + STAGE] = Value.integer(4)
     } else {
-      vm.stack[base + SPARE] = new_array(mut vm, vm.heap.objects[values].elements.clone())
-      vm.heap.allocated += vm.heap.objects[values].elements.len() * 8
+      vm.stack[base + SPARE] = new_array(mut vm, std.slice.to_vec(vm.heap.elements_of(values)))
       vm.stack[base + WIDTH] = Value.integer(1)
       begin_run(mut vm, base, 0)
       vm.stack[base + STAGE] = Value.integer(2)
@@ -182,7 +179,7 @@ priv fn array_sort(mut vm: Vm, base: u64, copies: bool, typed: bool) -> Step fai
 }
 
 priv fn begin_run(mut vm: Vm, base: u64, low: u64) {
-  let count = vm.heap.objects[vm.stack[base + VALUES].id().to_u64()].elements.len()
+  let count = vm.heap.element_count(vm.stack[base + VALUES].id().to_u64())
   vm.stack[base + LOW] = Value.count(low)
   vm.stack[base + LEFT] = Value.count(low)
   vm.stack[base + RIGHT] = Value.count(std.num.min(low + counter(vm, base + WIDTH), count))
@@ -195,7 +192,7 @@ priv fn merge_step(mut vm: Vm, base: u64, compare: Value) -> bool fails { Throw 
   while true {
     let values = vm.stack[base + VALUES].id().to_u64()
     let spare = vm.stack[base + SPARE].id().to_u64()
-    let count = vm.heap.objects[values].elements.len()
+    let count = vm.heap.element_count(values)
     let width = counter(vm, base + WIDTH)
     let low = counter(vm, base + LOW)
     if width >= count { return false }
@@ -217,16 +214,15 @@ priv fn merge_step(mut vm: Vm, base: u64, compare: Value) -> bool fails { Throw 
     }
     let contested = left < middle && right < high
     if contested && !decided {
-      let first = vm.heap.objects[values].elements[left]
-      let second = vm.heap.objects[values].elements[right]
+      let first = vm.heap.element(values, left)
+      let second = vm.heap.element(values, right)
       vm.stack[base + STAGE] = Value.integer(3)
       let _ = stage(mut vm, compare, UNDEFINED, [first, second])
       return true
     }
     let takes_left = if contested { !(order > 0.0) } else { left < middle }
     if contested { decided = false }
-    vm.heap.record(spare)
-    vm.heap.objects[spare].elements[left + right - middle] = vm.heap.objects[values].elements[if takes_left { left } else { right }]
+    vm.heap.set_element(spare, left + right - middle, vm.heap.element(values, if takes_left { left } else { right }))
     if takes_left { vm.stack[base + LEFT] = Value.count(left + 1) } else { vm.stack[base + RIGHT] = Value.count(right + 1) }
   }
   false
@@ -235,9 +231,9 @@ priv fn merge_step(mut vm: Vm, base: u64, compare: Value) -> bool fails { Throw 
 priv fn sort_texts(mut vm: Vm, values: u64) fails { Throw } {
   let source: Vec<(Value, Value)> = []
   let start = vm.top
-  let count = vm.heap.objects[values].elements.len()
+  let count = vm.heap.element_count(values)
   for i in 0..count {
-    let value = vm.heap.objects[values].elements[i]
+    let value = vm.heap.element(values, i)
     source.push((to_text(mut vm, value)?, value))
   }
   vm.top = start
@@ -264,8 +260,7 @@ priv fn sort_texts(mut vm: Vm, values: u64) fails { Throw } {
     std.mem.swap(mut source, mut target)
     width *= 2
   }
-  vm.heap.record(values)
-  for i in 0..count { vm.heap.objects[values].elements[i] = source[i].1 }
+  for i in 0..count { vm.heap.set_element(values, i, source[i].1) }
 }
 
 priv fn write_sorted(mut vm: Vm, base: u64, copies: bool) -> Step fails { Throw } {
@@ -274,13 +269,12 @@ priv fn write_sorted(mut vm: Vm, base: u64, copies: bool) -> Step fails { Throw 
   let list = vm.stack[base + LIST]
   let id = sorted.id().to_u64()
   if vm.stack[base + CURRENT] == UNDEFINED {
-    vm.heap.allocated += missing * 8
-    for _ in 0..missing { vm.heap.objects[id].elements.push(UNDEFINED) }
+    for _ in 0..missing { vm.heap.push_element(id, UNDEFINED) }
     if copies { return finish(mut vm, sorted) }
-    let count = vm.heap.objects[id].elements.len()
+    let count = vm.heap.element_count(id)
     for i in 0..count {
       let key = index_key(mut vm, i)
-      set(mut vm, list, key, vm.heap.objects[id].elements[i], true)?
+      set(mut vm, list, key, vm.heap.element(id, i), true)?
     }
     vm.stack[base + CURRENT] = Value.count(count)
   }

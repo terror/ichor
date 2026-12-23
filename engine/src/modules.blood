@@ -882,13 +882,13 @@ priv fn module_settled(mut vm: Vm, base: u64) -> Step {
   let stage_now = vm.stack[base + STAGE].to_integer()
   if stage_now != 1 {
     let index = counter(vm, base + INDEX)
-    let module = vm.heap.objects[list].elements[index].to_integer().to_u32()
+    let module = vm.heap.element(list, index).to_integer().to_u32()
     if stage_now == 2 { await_module(mut vm, module, vm.stack[base + RESULT]) } else { complete_module(mut vm, module) }
     vm.stack[base + INDEX] = Value.count(index + 1)
     vm.stack[base + STAGE] = Value.integer(1)
   }
-  for i in counter(vm, base + INDEX)..vm.heap.objects[list].elements.len() {
-    let module = vm.heap.objects[list].elements[i].to_integer().to_u32()
+  for i in counter(vm, base + INDEX)..vm.heap.element_count(list) {
+    let module = vm.heap.element(list, i).to_integer().to_u32()
     if vm.modules[module.to_u64()].state == .Evaluated { continue }
     vm.stack[base + INDEX] = Value.count(i)
     return stage_module(mut vm, base, module)
@@ -899,7 +899,7 @@ priv fn module_settled(mut vm: Vm, base: u64) -> Step {
 priv fn recover_settled(mut vm: Vm, base: u64, error: Value) -> Step {
   let index = counter(vm, base + INDEX)
   let list = vm.stack[base + LIST].id().to_u64()
-  let module = vm.heap.objects[list].elements[index].to_integer().to_u32()
+  let module = vm.heap.element(list, index).to_integer().to_u32()
   reject_module(mut vm, module, error)
   vm.stack[base + INDEX] = Value.count(index + 1)
   vm.stack[base + STAGE] = Value.integer(1)

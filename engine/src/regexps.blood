@@ -36,7 +36,7 @@ priv fn plain_pattern(vm: Vm, regexp: Value) -> Option<PlainPattern> {
   let object: view Object = vm.heap.objects[regexp.id().to_u64()]
   if object.kind != .RegExp || object.prototype != vm.realm.regexp || object.shape != vm.regexp_shape { return .None }
   let last = vm.heap.slot_of(regexp.id().to_u64(), 0)
-  if !last.is_integer() || last.to_integer() < 0 || vm.heap.slots_of(vm.realm.regexp.id().to_u64()) != vm.heap.objects[vm.realm.regexp_slots.id().to_u64()].elements[..] { return .None }
+  if !last.is_integer() || last.to_integer() < 0 || vm.heap.slots_of(vm.realm.regexp.id().to_u64()) != vm.heap.elements_of(vm.realm.regexp_slots.id().to_u64()) { return .None }
   let regex: view Regex = vm.patterns[object.data].regex
   let flags = regex.flags
   .Some(PlainPattern { index: object.data, captures: regex.pattern.captures.to_u64(), global: flags.global, sticky: flags.sticky, unicode: flags.unicode || flags.unicode_sets, indices: flags.indices, named: !regex.pattern.names.is_empty() })
@@ -221,7 +221,11 @@ priv fn match_result(mut vm: Vm, pattern: u64, text: Value) -> Value {
   let slots: Vec<Value> = [Value.count(vm.matcher.slots[0].to_u64()), text, groups]
   if !vm.patterns[pattern].regex.flags.indices {
     let prototype = vm.realm.array
-    if vm.match_shape != 0 { return Value.object(vm.heap.add_filled(Object { kind: .Array, prototype, elements, shape: vm.match_shape }, slots)) }
+    if vm.match_shape != 0 {
+      let result = vm.heap.add_filled(Object { kind: .Array, prototype, shape: vm.match_shape }, slots)
+      vm.heap.append_elements(result.to_u64(), elements)
+      return Value.object(result)
+    }
   }
   let result = new_array(mut vm, move elements)
   for i in 0..3u64 { vm.heap.define(result.id(), [vm.names.index, vm.names.input, vm.names.groups][i], slots[i], DEFAULT_FLAGS) }

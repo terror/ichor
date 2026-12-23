@@ -362,6 +362,7 @@ priv fn make_names(mut heap: Heap) -> Names {
 
 pub fn Vm.new() -> Vm {
   let heap = Heap.new()
+  heap.reserve()
   let names = make_names(mut heap)
   let vm = Vm {
     heap,

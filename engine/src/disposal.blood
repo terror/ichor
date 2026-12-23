@@ -110,11 +110,9 @@ priv fn new_resources(mut vm: Vm) -> Value { new_array(mut vm, [FALSE, FALSE]) }
 
 priv fn push_resource(mut vm: Vm, list: Value, value: Value, method: Value, kind: i32) {
   let id = list.id().to_u64()
-  vm.heap.allocated += 24
-  vm.heap.record(id)
-  vm.heap.objects[id].elements.push(value)
-  vm.heap.objects[id].elements.push(method)
-  vm.heap.objects[id].elements.push(Value.integer(kind))
+  vm.heap.push_element(id, value)
+  vm.heap.push_element(id, method)
+  vm.heap.push_element(id, Value.integer(kind))
 }
 
 priv fn method_of(mut vm: Vm, value: Value, symbol: u32) -> Value fails { Throw } {
@@ -149,18 +147,18 @@ priv fn add_resource(mut vm: Vm, list: Value, value: Value, asynchronous: bool) 
 priv fn next_resource(mut vm: Vm, list: Value) -> Resource {
   let id = list.id().to_u64()
   while true {
-    let count = vm.heap.objects[id].elements.len()
-    let kind = if count == 2 { RESOURCE_SYNC } else { vm.heap.objects[id].elements[count - 1].to_integer() }
-    if kind & 7 == RESOURCE_SYNC && vm.heap.objects[id].elements[0] == TRUE && vm.heap.objects[id].elements[1] == FALSE {
-      vm.heap.objects[id].elements[0] = FALSE
+    let count = vm.heap.element_count(id)
+    let kind = if count == 2 { RESOURCE_SYNC } else { vm.heap.element(id, count - 1).to_integer() }
+    if kind & 7 == RESOURCE_SYNC && vm.heap.element(id, 0) == TRUE && vm.heap.element(id, 1) == FALSE {
+      vm.heap.set_element(id, 0, FALSE)
       return Resource { action: 4 }
     }
     if count == 2 { break }
-    let value = vm.heap.objects[id].elements[count - 3]
-    let method = vm.heap.objects[id].elements[count - 2]
-    vm.heap.objects[id].elements.truncate(count - 3)
+    let value = vm.heap.element(id, count - 3)
+    let method = vm.heap.element(id, count - 2)
+    vm.heap.truncate_elements(id, count - 3)
     if kind == RESOURCE_EMPTY {
-      vm.heap.objects[id].elements[0] = TRUE
+      vm.heap.set_element(id, 0, TRUE)
       continue
     }
     let adopted = kind & RESOURCE_ADOPTED != 0
@@ -169,7 +167,7 @@ priv fn next_resource(mut vm: Vm, list: Value) -> Resource {
   Resource { action: 0 }
 }
 
-priv fn note_wait(mut vm: Vm, list: Value) { vm.heap.objects[list.id().to_u64()].elements[1] = TRUE }
+priv fn note_wait(mut vm: Vm, list: Value) { vm.heap.set_element(list.id().to_u64(), 1, TRUE) }
 
 priv fn suppress(mut vm: Vm, error: Value, suppressed: Value) -> Value {
   let prototype = vm.realm.errors[error_index(.SuppressedError)]

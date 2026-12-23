@@ -29,13 +29,13 @@ priv fn call_method(mut vm: Vm, object: Value, key: Key, arguments: [Value]) -> 
 priv fn next_entry(mut vm: Vm, base: u64) fails { Throw } {
   let source = vm.stack[base + FIRST]
   let keys = vm.stack[base + ITERATOR].id().to_u64()
-  for i in counter(vm, base + CURRENT)..vm.heap.objects[keys].elements.len() {
-    let name = vm.heap.objects[keys].elements[i]
+  for i in counter(vm, base + CURRENT)..vm.heap.element_count(keys) {
+    let name = vm.heap.element(keys, i)
     let key = to_key(mut vm, name)?
     if own_slot(mut vm, source.id(), key)? is .Some(slot) && slot.flags & ENUMERABLE != 0 {
       vm.stack[base + RESULT] = get(mut vm, source, key)?
       vm.stack[base + CURRENT] = Value.count(i + 1)
-      let found = vm.heap.objects[vm.stack[base + LIST].id().to_u64()].elements[4]
+      let found = vm.heap.element(vm.stack[base + LIST].id().to_u64(), 4)
       push_element(mut vm, found, name)
       return
     }
@@ -89,8 +89,8 @@ priv fn combine(mut vm: Vm, base: u64, magic: u8) -> Step fails { Throw } {
     let next = invoke(mut vm, vm.stack[base + CALLBACK], this, [vm.stack[base + RESULT]])?
     let id = state.id().to_u64()
     if kind < 3 {
-      push_element(mut vm, vm.heap.objects[id].elements[0], UNDEFINED)
-      vm.heap.objects[id].elements[1] = Value.integer(vm.heap.objects[id].elements[1].to_integer() + 1)
+      push_element(mut vm, vm.heap.element(id, 0), UNDEFINED)
+      vm.heap.set_element(id, 1, Value.integer(vm.heap.element(id, 1).to_integer() + 1))
     }
     let guard = plain_object(mut vm)
     let native = vm.realm.promise_element
@@ -105,28 +105,28 @@ priv fn combine(mut vm: Vm, base: u64, magic: u8) -> Step fails { Throw } {
 
 priv fn count_down(mut vm: Vm, state: Value, rejects: bool) fails { Throw } {
   let id = state.id().to_u64()
-  let remaining = vm.heap.objects[id].elements[1].to_integer() - 1
-  vm.heap.objects[id].elements[1] = Value.integer(remaining)
+  let remaining = vm.heap.element(id, 1).to_integer() - 1
+  vm.heap.set_element(id, 1, Value.integer(remaining))
   if remaining > 0 { return }
-  let values = vm.heap.objects[id].elements[0]
-  let resolve = vm.heap.objects[id].elements[2]
-  let reject = vm.heap.objects[id].elements[3]
+  let values = vm.heap.element(id, 0)
+  let resolve = vm.heap.element(id, 2)
+  let reject = vm.heap.element(id, 3)
   if rejects {
     let _ = throw_error(mut vm, .AggregateError, "All promises were rejected")
     let error = vm.thrown
     vm.heap.define(error.id(), vm.names.errors, values, HIDDEN_FLAGS)
     let _ = invoke(mut vm, reject, UNDEFINED, [error])?
   } else {
-    let result = if vm.heap.objects[id].elements.len() > 4 { keyed_result(mut vm, values, vm.heap.objects[id].elements[4])? } else { values }
+    let result = if vm.heap.element_count(id) > 4 { keyed_result(mut vm, values, vm.heap.element(id, 4))? } else { values }
     let _ = invoke(mut vm, resolve, UNDEFINED, [result])?
   }
 }
 
 priv fn keyed_result(mut vm: Vm, values: Value, keys: Value) -> Value fails { Throw } {
   let result = new_object(mut vm, NULL)
-  for i in 0..vm.heap.objects[keys.id().to_u64()].elements.len() {
-    let key = to_key(mut vm, vm.heap.objects[keys.id().to_u64()].elements[i])?
-    vm.heap.define(result.id(), key, vm.heap.objects[values.id().to_u64()].elements[i], DEFAULT_FLAGS)
+  for i in 0..vm.heap.element_count(keys.id().to_u64()) {
+    let key = to_key(mut vm, vm.heap.element(keys.id().to_u64(), i))?
+    vm.heap.define(result.id(), key, vm.heap.element(values.id().to_u64(), i), DEFAULT_FLAGS)
   }
   result
 }
@@ -146,9 +146,8 @@ priv fn settle_element(mut vm: Vm, call: Call) -> Value fails { Throw } {
   } else {
     value
   }
-  let values = vm.heap.objects[call.receiver.id().to_u64()].elements[0].id().to_u64()
-  vm.heap.record(values)
-  vm.heap.objects[values].elements[argument(vm, call, 1).to_integer().to_u64()] = entry
+  let values = vm.heap.element(call.receiver.id().to_u64(), 0).id().to_u64()
+  vm.heap.set_element(values, argument(vm, call, 1).to_integer().to_u64(), entry)
   count_down(mut vm, call.receiver, kind == 3)?
   UNDEFINED
 }
@@ -216,14 +215,14 @@ priv fn wrap_sync(mut vm: Vm, iterator: Value, next: Value) -> Value {
 
 priv fn async_from_sync(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
   let inner = vm.heap.objects[vm.stack[base + SELF].id().to_u64()].inner.id().to_u64()
-  let iterator = vm.heap.objects[inner].elements[0]
+  let iterator = vm.heap.element(inner, 0)
   if vm.stack[base + STAGE] == Value.integer(0) {
     vm.stack[base + OUTPUT] = new_promise(mut vm)
     vm.stack[base + STAGE] = Value.integer(1)
     let value = vm.stack[base + FIRST]
     let given = counter(vm, base + COUNT) > 0
     let method = match kind {
-      0 => vm.heap.objects[inner].elements[1]
+      0 => vm.heap.element(inner, 1)
       1 => get(mut vm, iterator, vm.names.return_key)?
       _ => get(mut vm, iterator, vm.names.throw_key)?
     }

@@ -21,12 +21,12 @@ priv fn pull(mut vm: Vm, iterator: Value, next: Value) -> Value fails { Throw } 
 priv fn settle_all(mut vm: Vm, list: Value, abrupt: bool) -> bool {
   let id = list.id().to_u64()
   let failed = abrupt
-  let count = vm.heap.objects[id].elements.len() / 2
+  let count = vm.heap.element_count(id) / 2
   for i in 0..count {
     let at = (count - 1 - i) * 2
-    let iterator = vm.heap.objects[id].elements[at]
+    let iterator = vm.heap.element(id, at)
     if iterator == UNDEFINED { continue }
-    vm.heap.objects[id].elements[at] = UNDEFINED
+    vm.heap.set_element(id, at, UNDEFINED)
     if failed {
       close_quietly(mut vm, iterator)
       continue
@@ -47,8 +47,8 @@ priv fn close_all(mut vm: Vm, list: Value, abrupt: bool) fails { Throw } {
 
 priv fn add_iterator(mut vm: Vm, list: Value, scratch: u64, value: Value) fails { Throw } {
   open_inner(mut vm, scratch, value, false)?
-  push_element(mut vm, list, vm.heap.objects[scratch].elements[HELPER_INNER])
-  push_element(mut vm, list, vm.heap.objects[scratch].elements[HELPER_INNER_NEXT])
+  push_element(mut vm, list, vm.heap.element(scratch, HELPER_INNER))
+  push_element(mut vm, list, vm.heap.element(scratch, HELPER_INNER_NEXT))
 }
 
 priv fn open_listed(mut vm: Vm, scratch: u64, source: Value) fails { Throw } {
@@ -62,18 +62,16 @@ priv fn open_listed(mut vm: Vm, scratch: u64, source: Value) fails { Throw } {
 
 priv fn gather(mut vm: Vm, list: Value, scratch: u64) fails { Throw } {
   let id = list.id().to_u64()
-  let input = vm.heap.objects[id].elements[0]
-  let next = vm.heap.objects[id].elements[1]
+  let input = vm.heap.element(id, 0)
+  let next = vm.heap.element(id, 1)
   while true {
-    vm.heap.objects[id].elements[0] = UNDEFINED
+    vm.heap.set_element(id, 0, UNDEFINED)
     let value = pull(mut vm, input, next)?
     if value == HOLE { break }
-    vm.heap.record(id)
-    vm.heap.objects[id].elements[0] = input
+    vm.heap.set_element(id, 0, input)
     add_iterator(mut vm, list, scratch, value)?
   }
-  vm.heap.record(id)
-  vm.heap.objects[id].elements = vm.heap.objects[id].elements[2..].to_vec()
+  vm.heap.splice_elements(id, 0, 2, [])
 }
 
 priv fn gather_keyed(mut vm: Vm, source: Value, list: Value, keys: Value, scratch: u64) fails { Throw } {
@@ -95,15 +93,15 @@ priv fn gather_padding(mut vm: Vm, source: Value, fillers: Value, keys: Value, c
   }
   if keyed {
     for i in 0..count {
-      let key = to_key(mut vm, vm.heap.objects[keys.id().to_u64()].elements[i])?
+      let key = to_key(mut vm, vm.heap.element(keys.id().to_u64(), i))?
       let value = get(mut vm, source, key)?
       push_element(mut vm, fillers, value)
     }
     return
   }
   open_listed(mut vm, scratch, source)?
-  let iterator = vm.heap.objects[scratch].elements[HELPER_INNER]
-  let next = vm.heap.objects[scratch].elements[HELPER_INNER_NEXT]
+  let iterator = vm.heap.element(scratch, HELPER_INNER)
+  let next = vm.heap.element(scratch, HELPER_INNER_NEXT)
   let open = true
   for _ in 0..count {
     let value = if open { pull(mut vm, iterator, next)? } else { HOLE }
@@ -169,12 +167,12 @@ priv fn joint_iterators(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let fillers = new_array(mut vm, [])
   if !keyed {
     open_listed(mut vm, scratch, source)?
-    push_element(mut vm, list, vm.heap.objects[scratch].elements[HELPER_INNER])
-    push_element(mut vm, list, vm.heap.objects[scratch].elements[HELPER_INNER_NEXT])
+    push_element(mut vm, list, vm.heap.element(scratch, HELPER_INNER))
+    push_element(mut vm, list, vm.heap.element(scratch, HELPER_INNER_NEXT))
   }
   let failed = try {
     if keyed { gather_keyed(mut vm, source, list, keys, scratch)? } else { gather(mut vm, list, scratch)? }
-    let count = vm.heap.objects[list.id().to_u64()].elements.len() / 2
+    let count = vm.heap.element_count(list.id().to_u64()) / 2
     if mode == 1 { gather_padding(mut vm, padding, fillers, keys, count, keyed, scratch)? }
     false
   } catch {
@@ -188,38 +186,38 @@ priv fn joint_iterators(mut vm: Vm, call: Call) -> Value fails { Throw } {
 priv fn joint_result(mut vm: Vm, base: u64, state: u64, keyed: bool) -> Value fails { Throw } {
   let values = vm.stack[base + VALUES]
   if !keyed { return values }
-  let keys = vm.heap.objects[state].elements[HELPER_KEYS].id().to_u64()
+  let keys = vm.heap.element(state, HELPER_KEYS).id().to_u64()
   let result = new_object(mut vm, NULL)
-  for i in 0..vm.heap.objects[keys].elements.len() {
-    let key = to_key(mut vm, vm.heap.objects[keys].elements[i])?
-    define_value(mut vm, result, key, vm.heap.objects[values.id().to_u64()].elements[i])?
+  for i in 0..vm.heap.element_count(keys) {
+    let key = to_key(mut vm, vm.heap.element(keys, i))?
+    define_value(mut vm, result, key, vm.heap.element(values.id().to_u64(), i))?
   }
   result
 }
 
 priv fn check_strict(mut vm: Vm, base: u64, list: u64, index: u64) fails { Throw } {
   if index != 0 { fail type_error(mut vm, "Iterators have different lengths") }
-  for i in 1..vm.heap.objects[list].elements.len() / 2 {
+  for i in 1..vm.heap.element_count(list) / 2 {
     vm.stack[base + LEFT] = Value.count(i)
-    let result = pull_result(mut vm, vm.heap.objects[list].elements[i * 2], vm.heap.objects[list].elements[i * 2 + 1])?
+    let result = pull_result(mut vm, vm.heap.element(list, i * 2), vm.heap.element(list, i * 2 + 1))?
     vm.stack[base + LEFT] = UNDEFINED
     if result != HOLE { fail type_error(mut vm, "Iterators have different lengths") }
-    vm.heap.objects[list].elements[i * 2] = UNDEFINED
+    vm.heap.set_element(list, i * 2, UNDEFINED)
   }
 }
 
 priv fn is_exhausted(vm: Vm, list: u64) -> bool {
-  for i in 0..vm.heap.objects[list].elements.len() / 2 {
-    if vm.heap.objects[list].elements[i * 2] != UNDEFINED { return false }
+  for i in 0..vm.heap.element_count(list) / 2 {
+    if vm.heap.element(list, i * 2) != UNDEFINED { return false }
   }
   true
 }
 
 priv fn joint_next(mut vm: Vm, base: u64, state: u64, keyed: bool) -> Step fails { Throw } {
-  let sources = vm.heap.objects[state].elements[HELPER_CALLBACK]
+  let sources = vm.heap.element(state, HELPER_CALLBACK)
   let list = sources.id().to_u64()
-  let count = vm.heap.objects[list].elements.len() / 2
-  let mode = vm.heap.objects[state].elements[HELPER_LIMIT].to_integer()
+  let count = vm.heap.element_count(list) / 2
+  let mode = vm.heap.element(state, HELPER_LIMIT).to_integer()
   if vm.stack[base + STAGE] == Value.integer(1) {
     if count == 0 { return end_helper(mut vm, base) }
     vm.stack[base + VALUES] = new_array(mut vm, [])
@@ -230,11 +228,11 @@ priv fn joint_next(mut vm: Vm, base: u64, state: u64, keyed: bool) -> Step fails
     let index = counter(vm, base + INDEX)
     vm.stack[base + LEFT] = UNDEFINED
     let value = if vm.stack[base + DONE] == TRUE {
-      vm.heap.objects[list].elements[index * 2] = UNDEFINED
+      vm.heap.set_element(list, index * 2, UNDEFINED)
       if mode == 0 { close_all(mut vm, sources, false)? }
       if mode == 2 { check_strict(mut vm, base, list, index)? }
       if mode != 1 || is_exhausted(vm, list) { return end_helper(mut vm, base) }
-      vm.heap.objects[vm.heap.objects[state].elements[HELPER_PADDING].id().to_u64()].elements[index]
+      vm.heap.element(vm.heap.element(state, HELPER_PADDING).id().to_u64(), index)
     } else {
       vm.stack[base + RESULT]
     }
@@ -242,15 +240,15 @@ priv fn joint_next(mut vm: Vm, base: u64, state: u64, keyed: bool) -> Step fails
     vm.stack[base + INDEX] = Value.count(index + 1)
   }
   for index in counter(vm, base + INDEX)..count {
-    let iterator = vm.heap.objects[list].elements[index * 2]
+    let iterator = vm.heap.element(list, index * 2)
     if iterator == UNDEFINED {
-      push_element(mut vm, values, vm.heap.objects[vm.heap.objects[state].elements[HELPER_PADDING].id().to_u64()].elements[index])
+      push_element(mut vm, values, vm.heap.element(vm.heap.element(state, HELPER_PADDING).id().to_u64(), index))
       continue
     }
     vm.stack[base + INDEX] = Value.count(index)
     vm.stack[base + LEFT] = Value.count(index)
     vm.stack[base + ITERATOR] = iterator
-    vm.stack[base + NEXT] = vm.heap.objects[list].elements[index * 2 + 1]
+    vm.stack[base + NEXT] = vm.heap.element(list, index * 2 + 1)
     vm.stack[base + STAGE] = Value.integer(2)
     return if next_natively(mut vm, base)? { .Again } else { .Next }
   }
@@ -260,10 +258,10 @@ priv fn joint_next(mut vm: Vm, base: u64, state: u64, keyed: bool) -> Step fails
 
 priv fn abandon_joint(mut vm: Vm, base: u64) {
   if vm.stack[base + LIST] == UNDEFINED || vm.heap.objects[vm.stack[base + SELF].id().to_u64()].data >> 2 < 8 { return }
-  let list = vm.heap.objects[vm.stack[base + LIST].id().to_u64()].elements[HELPER_CALLBACK]
+  let list = vm.heap.element(vm.stack[base + LIST].id().to_u64(), HELPER_CALLBACK)
   if vm.stack[base + LEFT] != UNDEFINED {
     let index = counter(vm, base + LEFT)
-    vm.heap.objects[list.id().to_u64()].elements[index * 2] = UNDEFINED
+    vm.heap.set_element(list.id().to_u64(), index * 2, UNDEFINED)
   }
   vm.top = base + STEP_REGISTERS.to_u64()
   let _ = settle_all(mut vm, list, true)
@@ -294,28 +292,27 @@ priv fn allows_partial(mut vm: Vm, value: Value) -> bool fails { Throw } {
 }
 
 priv fn chunk_step(mut vm: Vm, base: u64, state: u64, sliding: bool) -> Step {
-  let chunk = vm.heap.objects[state].elements[HELPER_CALLBACK]
+  let chunk = vm.heap.element(state, HELPER_CALLBACK)
   let id = chunk.id().to_u64()
-  let limit = vm.heap.objects[state].elements[HELPER_LIMIT].to_double().to_u64()
-  let filled = vm.heap.objects[id].elements.len()
+  let limit = vm.heap.element(state, HELPER_LIMIT).to_double().to_u64()
+  let filled = vm.heap.element_count(id)
   if vm.stack[base + DONE] == TRUE {
-    if filled == 0 || sliding && (filled == limit || vm.heap.objects[state].elements[HELPER_INDEX] != TRUE) { return end_helper(mut vm, base) }
+    if filled == 0 || sliding && (filled == limit || vm.heap.element(state, HELPER_INDEX) != TRUE) { return end_helper(mut vm, base) }
     let result = yield_step(mut vm, base, chunk)
     set_helper_state(mut vm, vm.stack[base + SELF], HELPER_DONE)
     return result
   }
   if filled == limit {
-    vm.heap.record(id)
-    vm.heap.objects[id].elements = vm.heap.objects[id].elements[1..].to_vec()
+    vm.heap.splice_elements(id, 0, 1, [])
   }
   push_element(mut vm, chunk, vm.stack[base + RESULT])
-  if vm.heap.objects[id].elements.len() < limit {
+  if vm.heap.element_count(id) < limit {
     vm.stack[base + STAGE] = Value.integer(1)
     return .Again
   }
-  let next = if sliding { vm.heap.objects[id].elements.clone() } else { [] }
-  vm.heap.record(state)
-  vm.heap.objects[state].elements[HELPER_CALLBACK] = new_array(mut vm, move next)
+  let next = if sliding { std.slice.to_vec(vm.heap.elements_of(id)) } else { [] }
+  let next = new_array(mut vm, move next)
+  vm.heap.set_element(state, HELPER_CALLBACK, next)
   yield_step(mut vm, base, chunk)
 }
 

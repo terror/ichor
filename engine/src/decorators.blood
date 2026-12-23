@@ -38,8 +38,8 @@ priv struct PlanElement {
 }
 
 priv fn plan_element(vm: Vm, plan: Value, index: u64) -> PlanElement {
-  let record = vm.heap.objects[plan.id().to_u64()].elements[index]
-  let slots: view Vec<Value> = vm.heap.objects[record.id().to_u64()].elements
+  let record = vm.heap.element(plan.id().to_u64(), index)
+  let slots = std.slice.to_vec(vm.heap.elements_of(record.id().to_u64()))
   let flags = slots[0].to_integer()
   PlanElement {
     kind: flags & 7,
@@ -55,7 +55,7 @@ priv fn plan_element(vm: Vm, plan: Value, index: u64) -> PlanElement {
   }
 }
 
-priv fn list_values(vm: Vm, list: Value) -> Vec<Value> { vm.heap.objects[list.id().to_u64()].elements.clone() }
+priv fn list_values(vm: Vm, list: Value) -> Vec<Value> { std.slice.to_vec(vm.heap.elements_of(list.id().to_u64())) }
 
 priv fn list_push(mut vm: Vm, list: Value, value: Value) {
   push_element(mut vm, list, value)
@@ -74,9 +74,9 @@ priv fn decorator_native(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let first = argument(vm, call, 0)
   match call.magic {
     3 => {
-      if vm.heap.objects[inner.id().to_u64()].elements[1] != TRUE { fail type_error(mut vm, "addInitializer cannot be called after decoration has finished") }
+      if vm.heap.element(inner.id().to_u64(), 1) != TRUE { fail type_error(mut vm, "addInitializer cannot be called after decoration has finished") }
       if !is_callable(vm, first) { fail type_error(mut vm, "An initializer must be a function") }
-      let list = vm.heap.objects[inner.id().to_u64()].elements[0]
+      let list = vm.heap.element(inner.id().to_u64(), 0)
       list_push(mut vm, list, first)
       return UNDEFINED
     }
@@ -145,7 +145,7 @@ priv fn describe_element(mut vm: Vm, context: Value, element: PlanElement) {
 priv fn call_decorator(mut vm: Vm, decorator: Value, receiver: Value, value: Value, context: Value, state: Value) -> Value fails { Throw } {
   if !is_callable(vm, decorator) { fail type_error(mut vm, "A decorator must be a function") }
   let result = invoke(mut vm, decorator, receiver, [value, context])?
-  vm.heap.objects[state.id().to_u64()].elements[1] = FALSE
+  vm.heap.set_element(state.id().to_u64(), 1, FALSE)
   result
 }
 
@@ -167,7 +167,7 @@ priv fn decorate_element(mut vm: Vm, home: Value, plan: Value, index: u64, metad
   let initializers: Vec<Value> = []
   let decorators = list_values(vm, element.decorators)
   let extras = if element.kind >= ELEMENT_FIELD { element.extras } else {
-    vm.heap.objects[plan.id().to_u64()].elements[if element.is_static { 1 } else { 0 }]
+    vm.heap.element(plan.id().to_u64(), if element.is_static { 1 } else { 0 })
   }
   let left = decorators.len()
   while left > 0 {
@@ -196,12 +196,10 @@ priv fn decorate_element(mut vm: Vm, home: Value, plan: Value, index: u64, metad
     if accessor_part(mut vm, result, "init")? is .Some(found) { initializers.push(found) }
   }
   initializers.reverse()
-  let record = vm.heap.objects[plan.id().to_u64()].elements[index].id().to_u64()
-  vm.heap.record(record)
-  vm.heap.record(element.initializers.id().to_u64())
-  vm.heap.objects[record].elements[3] = value
-  vm.heap.objects[record].elements[4] = setter
-  vm.heap.objects[element.initializers.id().to_u64()].elements = initializers
+  let record = vm.heap.element(plan.id().to_u64(), index).id().to_u64()
+  vm.heap.set_element(record, 3, value)
+  vm.heap.set_element(record, 4, setter)
+  vm.heap.replace_elements(element.initializers.id().to_u64(), initializers)
   if element.kind == ELEMENT_FIELD || element.private && !element.is_static { return }
   install_element(mut vm, home, plan_element(vm, plan, index))?
 }
@@ -235,7 +233,7 @@ priv fn install_element(mut vm: Vm, home: Value, element: PlanElement) fails { T
 }
 
 priv fn apply_plan(mut vm: Vm, class: Value, prototype: Value, plan: Value, decorators: Value) -> Value fails { Throw } {
-  let count = vm.heap.objects[plan.id().to_u64()].elements.len()
+  let count = vm.heap.element_count(plan.id().to_u64())
   let given = list_values(vm, decorators)
   let decorated = !given.is_empty()
   for i in PLAN_FIRST..count {
@@ -257,7 +255,7 @@ priv fn apply_plan(mut vm: Vm, class: Value, prototype: Value, plan: Value, deco
   }
   let name = if raw_slot(mut vm, class.id(), vm.names.name) is .Some(slot) && slot.value.is_string() && slot.value != Value.string(EMPTY_STRING) { slot.value } else { UNDEFINED }
   let result = class
-  let extras = vm.heap.objects[plan.id().to_u64()].elements[2]
+  let extras = vm.heap.element(plan.id().to_u64(), 2)
   let left = given.len()
   while left > 0 {
     left -= 2
@@ -334,7 +332,7 @@ priv fn decorate(mut vm: Vm, action: u8, a: u64, b: u64, c: u64, index: u64) fai
     }
     PLAN_PREPARE => prepare_instance(mut vm, vm.stack[a], vm.stack[a + 1], index == 1)?
     _ => {
-      let list = vm.heap.objects[vm.stack[b].id().to_u64()].elements[2]
+      let list = vm.heap.element(vm.stack[b].id().to_u64(), 2)
       run_extras(mut vm, list, vm.stack[a])?
     }
   }

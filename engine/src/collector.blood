@@ -209,10 +209,10 @@ priv fn trace_object(mut vm: Vm, mut m: Marker, id: u64) {
   if kind == .WeakRef && weak { return }
   trace(mut vm, mut m, vm.heap.objects[id].inner)
   if kind == .FinalizationRegistry && weak {
-    for i in 0..vm.heap.objects[id].elements.len() / CELL_WIDTH { trace(mut vm, mut m, vm.heap.objects[id].elements[i * CELL_WIDTH + 1]) }
+    for i in 0..vm.heap.element_count(id) / CELL_WIDTH { trace(mut vm, mut m, vm.heap.element(id, i * CELL_WIDTH + 1)) }
     return
   }
-  for i in 0..vm.heap.objects[id].elements.len() { trace(mut vm, mut m, vm.heap.objects[id].elements[i]) }
+  for i in 0..vm.heap.element_count(id) { trace(mut vm, mut m, vm.heap.element(id, i)) }
   let data = vm.heap.objects[id].data
   match vm.heap.objects[id].kind {
     .Closure | .Bound => {
@@ -268,7 +268,7 @@ priv fn trace_recorded(mut vm: Vm, mut m: Marker) {
   }
   for entry in std.mem.take(mut vm.heap.recorded_elements) {
     let id = entry.object.to_u64()
-    if entry.index.to_u64() < vm.heap.objects[id].elements.len() { trace(mut vm, mut m, vm.heap.objects[id].elements[entry.index.to_u64()]) }
+    if entry.index.to_u64() < vm.heap.element_count(id) { trace(mut vm, mut m, vm.heap.element(id, entry.index.to_u64())) }
   }
   for id in std.mem.take(mut vm.heap.recorded_cells) {
     vm.heap.cell_ages[id.to_u64()] = color
@@ -479,7 +479,7 @@ priv fn object_size(vm: Vm, i: u64) -> u64 {
     .ArrayBuffer => vm.buffers[object.data].bytes.len()
     _ => 0
   }
-  OBJECT_SIZE + object.elements.len() * 8 + bytes + if object.room > 0 { 8u64 << object.room } else { 0 }
+  OBJECT_SIZE + bytes
 }
 
 priv fn free_object(mut vm: Vm, i: u64) -> u64 {
@@ -521,6 +521,7 @@ priv fn free_object(mut vm: Vm, i: u64) -> u64 {
   }
   if vm.heap.objects[i].watched { vm.heap.epoch += 1 }
   vm.heap.drop_slots(i)
+  vm.heap.drop_elements(i)
   vm.heap.objects[i] = Object { kind: .Free }
   vm.heap.free_objects.push(i.to_u32())
   size

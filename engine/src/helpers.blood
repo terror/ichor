@@ -116,9 +116,8 @@ priv fn store_inner(mut vm: Vm, state: u64, value: Value, method: Value) fails {
     fail type_error(mut vm, "$text is not an object")
   }
   let next = get(mut vm, iterator, vm.names.next)?
-  vm.heap.record(state)
-  vm.heap.objects[state].elements[HELPER_INNER] = iterator
-  vm.heap.objects[state].elements[HELPER_INNER_NEXT] = next
+  vm.heap.set_element(state, HELPER_INNER, iterator)
+  vm.heap.set_element(state, HELPER_INNER_NEXT, next)
 }
 
 priv fn helper_next(mut vm: Vm, base: u64) -> Step fails { Throw } {
@@ -133,31 +132,31 @@ priv fn helper_next(mut vm: Vm, base: u64) -> Step fails { Throw } {
   let state = vm.stack[base + LIST].id().to_u64()
   let kind = vm.heap.objects[this.id().to_u64()].data >> 2
   if kind >= 8 { return joint_next(mut vm, base, state, kind == 9)? }
-  let iterator = vm.heap.objects[state].elements[HELPER_ITERATOR]
-  let limit = vm.heap.objects[state].elements[HELPER_LIMIT].to_double()
+  let iterator = vm.heap.element(state, HELPER_ITERATOR)
+  let limit = vm.heap.element(state, HELPER_LIMIT).to_double()
   match vm.stack[base + STAGE].to_integer() {
     1 => {
       vm.stack[base + OPEN] = UNDEFINED
-      if kind == 7 && vm.heap.objects[state].elements[HELPER_INNER] == UNDEFINED {
-        let sources = vm.heap.objects[state].elements[HELPER_CALLBACK].id().to_u64()
-        let index = vm.heap.objects[state].elements[HELPER_INDEX].to_double().to_u64()
-        if index == vm.heap.objects[sources].elements.len() { return end_helper(mut vm, base) }
-        vm.heap.objects[state].elements[HELPER_INDEX] = Value.count(index + 2)
-        store_inner(mut vm, state, vm.heap.objects[sources].elements[index], vm.heap.objects[sources].elements[index + 1])?
+      if kind == 7 && vm.heap.element(state, HELPER_INNER) == UNDEFINED {
+        let sources = vm.heap.element(state, HELPER_CALLBACK).id().to_u64()
+        let index = vm.heap.element(state, HELPER_INDEX).to_double().to_u64()
+        if index == vm.heap.element_count(sources) { return end_helper(mut vm, base) }
+        vm.heap.set_element(state, HELPER_INDEX, Value.count(index + 2))
+        store_inner(mut vm, state, vm.heap.element(sources, index), vm.heap.element(sources, index + 1))?
       }
-      let inner = vm.heap.objects[state].elements[HELPER_INNER]
+      let inner = vm.heap.element(state, HELPER_INNER)
       if kind == 2 {
         if limit == 0.0 {
           set_helper_state(mut vm, this, HELPER_DONE)
           close_checked(mut vm, iterator)?
           return end_helper(mut vm, base)
         }
-        vm.heap.objects[state].elements[HELPER_LIMIT] = Value.number(limit - 1.0)
+        vm.heap.set_element(state, HELPER_LIMIT, Value.number(limit - 1.0))
       }
       let nested = inner != UNDEFINED
       if nested { vm.stack[base + OPEN] = iterator }
       vm.stack[base + ITERATOR] = if nested { inner } else { iterator }
-      vm.stack[base + NEXT] = vm.heap.objects[state].elements[if nested { HELPER_INNER_NEXT } else { HELPER_NEXT }]
+      vm.stack[base + NEXT] = vm.heap.element(state, if nested { HELPER_INNER_NEXT } else { HELPER_NEXT })
       vm.stack[base + STAGE] = Value.integer(if nested { 4 } else { 2 })
       if next_natively(mut vm, base)? { return .Again }
       if kind != 3 || limit == 0.0 { return .Next }
@@ -172,7 +171,7 @@ priv fn helper_next(mut vm: Vm, base: u64) -> Step fails { Throw } {
       }
       let done = get(mut vm, result, vm.names.done)?
       if to_boolean(vm, done) { return end_helper(mut vm, base) }
-      vm.heap.objects[state].elements[HELPER_LIMIT] = Value.number(limit - 1.0)
+      vm.heap.set_element(state, HELPER_LIMIT, Value.number(limit - 1.0))
       vm.stack[base + STAGE] = Value.integer(1)
       .Again
     }
@@ -182,16 +181,16 @@ priv fn helper_next(mut vm: Vm, base: u64) -> Step fails { Throw } {
       let value = vm.stack[base + RESULT]
       if kind == 2 || kind == 3 && limit == 0.0 { return yield_step(mut vm, base, value) }
       if kind == 3 {
-        vm.heap.objects[state].elements[HELPER_LIMIT] = Value.number(limit - 1.0)
+        vm.heap.set_element(state, HELPER_LIMIT, Value.number(limit - 1.0))
         vm.stack[base + STAGE] = Value.integer(1)
         return .Again
       }
       vm.stack[base + OPEN] = iterator
       vm.stack[base + CURRENT] = value
       vm.stack[base + STAGE] = Value.integer(3)
-      let index = vm.heap.objects[state].elements[HELPER_INDEX]
-      vm.heap.objects[state].elements[HELPER_INDEX] = Value.number(index.to_double() + 1.0)
-      stage(mut vm, vm.heap.objects[state].elements[HELPER_CALLBACK], UNDEFINED, [value, index])
+      let index = vm.heap.element(state, HELPER_INDEX)
+      vm.heap.set_element(state, HELPER_INDEX, Value.number(index.to_double() + 1.0))
+      stage(mut vm, vm.heap.element(state, HELPER_CALLBACK), UNDEFINED, [value, index])
     }
     3 => {
       let result = vm.stack[base + RESULT]
@@ -203,7 +202,7 @@ priv fn helper_next(mut vm: Vm, base: u64) -> Step fails { Throw } {
     }
     _ => {
       if vm.stack[base + DONE] != TRUE { return yield_step(mut vm, base, vm.stack[base + RESULT]) }
-      vm.heap.objects[state].elements[HELPER_INNER] = UNDEFINED
+      vm.heap.set_element(state, HELPER_INNER, UNDEFINED)
       vm.stack[base + STAGE] = Value.integer(1)
       .Again
     }
@@ -217,10 +216,10 @@ priv fn helper_return(mut vm: Vm, call: Call) -> Value fails { Throw } {
   if before != HELPER_DONE {
     set_helper_state(mut vm, this, if before == HELPER_FRESH { HELPER_DONE } else { HELPER_RUNNING })
     let state = vm.heap.objects[this.id().to_u64()].inner.id().to_u64()
-    let iterator = vm.heap.objects[state].elements[HELPER_ITERATOR]
-    let inner = vm.heap.objects[state].elements[HELPER_INNER]
+    let iterator = vm.heap.element(state, HELPER_ITERATOR)
+    let inner = vm.heap.element(state, HELPER_INNER)
     let failed = try {
-      if vm.heap.objects[this.id().to_u64()].data >> 2 >= 8 { close_all(mut vm, vm.heap.objects[state].elements[HELPER_CALLBACK], false)? }
+      if vm.heap.objects[this.id().to_u64()].data >> 2 >= 8 { close_all(mut vm, vm.heap.element(state, HELPER_CALLBACK), false)? }
       if inner != UNDEFINED { close_checked(mut vm, inner)? }
       false
     } catch {
@@ -243,7 +242,7 @@ priv fn iterator_from(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let state = new_array(mut vm, Vec.filled(7, UNDEFINED))
   let id = state.id().to_u64()
   open_inner(mut vm, id, argument(vm, call, 0), true)?
-  let iterator = vm.heap.objects[id].elements[HELPER_INNER]
+  let iterator = vm.heap.element(id, HELPER_INNER)
   let parent = prototype_of(mut vm, iterator)?
   while parent.is_object() {
     if parent == vm.realm.iterator { return iterator }
@@ -259,8 +258,8 @@ priv fn wrapper_method(mut vm: Vm, base: u64, closes: bool) -> Step fails { Thro
   if kind_of(vm, this) != .IteratorWrapper { fail incompatible(mut vm, "Iterator method", this) }
   vm.stack[base + STAGE] = Value.integer(1)
   let state = vm.heap.objects[this.id().to_u64()].inner.id().to_u64()
-  let iterator = vm.heap.objects[state].elements[HELPER_INNER]
-  let method = if closes { get(mut vm, iterator, vm.names.return_key)? } else { vm.heap.objects[state].elements[HELPER_INNER_NEXT] }
+  let iterator = vm.heap.element(state, HELPER_INNER)
+  let method = if closes { get(mut vm, iterator, vm.names.return_key)? } else { vm.heap.element(state, HELPER_INNER_NEXT) }
   if closes && method.is_nullish() {
     let result = step_result(mut vm, UNDEFINED, true)
     return finish(mut vm, result)

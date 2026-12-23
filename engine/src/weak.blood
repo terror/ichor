@@ -52,13 +52,12 @@ priv fn registry_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let token = argument(vm, call, 0)
   if !is_weakly_holdable(vm, token) { fail type_error(mut vm, "Invalid unregister token") }
   let kept: Vec<Value> = []
-  for i in 0..vm.heap.objects[id].elements.len() / CELL_WIDTH {
-    if vm.heap.objects[id].elements[i * CELL_WIDTH + 2] == token { continue }
-    for n in 0..CELL_WIDTH { kept.push(vm.heap.objects[id].elements[i * CELL_WIDTH + n]) }
+  for i in 0..vm.heap.element_count(id) / CELL_WIDTH {
+    if vm.heap.element(id, i * CELL_WIDTH + 2) == token { continue }
+    for n in 0..CELL_WIDTH { kept.push(vm.heap.element(id, i * CELL_WIDTH + n)) }
   }
-  let removed = kept.len() != vm.heap.objects[id].elements.len()
-  vm.heap.record(id)
-  vm.heap.objects[id].elements = kept
+  let removed = kept.len() != vm.heap.element_count(id)
+  vm.heap.replace_elements(id, kept)
   Value.boolean(removed)
 }
 
@@ -83,10 +82,10 @@ priv fn clear_dead(mut vm: Vm, id: u64) {
     .FinalizationRegistry => {
       let callback = vm.heap.objects[id].inner
       let kept: Vec<Value> = []
-      for i in 0..vm.heap.objects[id].elements.len() / CELL_WIDTH {
-        let target = vm.heap.objects[id].elements[i * CELL_WIDTH]
-        let held = vm.heap.objects[id].elements[i * CELL_WIDTH + 1]
-        let token = vm.heap.objects[id].elements[i * CELL_WIDTH + 2]
+      for i in 0..vm.heap.element_count(id) / CELL_WIDTH {
+        let target = vm.heap.element(id, i * CELL_WIDTH)
+        let held = vm.heap.element(id, i * CELL_WIDTH + 1)
+        let token = vm.heap.element(id, i * CELL_WIDTH + 2)
         if !is_alive(vm, target) {
           vm.jobs.push_back(Job { reaction: Reaction { capability: Capability {}, fulfilled: callback, bare: true }, value: held })
           continue
@@ -95,7 +94,7 @@ priv fn clear_dead(mut vm: Vm, id: u64) {
         kept.push(held)
         kept.push(if is_alive(vm, token) { token } else { UNDEFINED })
       }
-      vm.heap.objects[id].elements = kept
+      vm.heap.replace_elements(id, kept)
     }
     _ => {
       let table = vm.heap.objects[id].data

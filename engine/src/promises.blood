@@ -136,20 +136,19 @@ priv fn new_capability(mut vm: Vm, constructor: Value) -> Capability fails { Thr
   vm.heap.define(executor.id(), vm.names.length, Value.integer(2), CONFIGURABLE)
   let promise = construct_with(mut vm, constructor, constructor, [executor])?
   let id = holder.id().to_u64()
-  let resolve = vm.heap.objects[id].elements[0]
-  let reject = vm.heap.objects[id].elements[1]
+  let resolve = vm.heap.element(id, 0)
+  let reject = vm.heap.element(id, 1)
   if !is_callable(vm, resolve) || !is_callable(vm, reject) { fail type_error(mut vm, "Promise resolve or reject function is not callable") }
   Capability { promise, resolve, reject }
 }
 
 priv fn capture_executor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let id = call.receiver.id().to_u64()
-  if vm.heap.objects[id].elements[0] != UNDEFINED || vm.heap.objects[id].elements[1] != UNDEFINED {
+  if vm.heap.element(id, 0) != UNDEFINED || vm.heap.element(id, 1) != UNDEFINED {
     fail type_error(mut vm, "Promise executor has already been invoked with non-undefined arguments")
   }
-  vm.heap.record(id)
-  vm.heap.objects[id].elements[0] = argument(vm, call, 0)
-  vm.heap.objects[id].elements[1] = argument(vm, call, 1)
+  vm.heap.set_element(id, 0, argument(vm, call, 0))
+  vm.heap.set_element(id, 1, argument(vm, call, 1))
   UNDEFINED
 }
 

@@ -138,8 +138,8 @@ priv fn sum_exactly(vm: Vm, list: Value) -> f64 {
   let sum = std.bigint.BigInt.zero()
   let special = 0.0
   let zero = -0.0
-  for value in vm.heap.objects[id].elements {
-    let x = value.to_double()
+  for i in 0..vm.heap.element_count(id) {
+    let x = vm.heap.element(id, i).to_double()
     if !x.is_finite() {
       special += x
       continue

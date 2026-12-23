@@ -184,13 +184,13 @@ priv fn enumerate(mut vm: Vm, value: Value) -> Value fails { Throw } {
     }
     current = next
   }
-  Value.object(vm.heap.add_object(Object { kind: .Enumerator, inner: object, elements }))
+  Value.object(vm.heap.add_list(Object { kind: .Enumerator, inner: object }, elements))
 }
 
 priv fn next_key(mut vm: Vm, enumerator: Value) -> Value fails { Throw } {
   let id = enumerator.id().to_u64()
-  while vm.heap.objects[id].data < vm.heap.objects[id].elements.len() {
-    let value = vm.heap.objects[id].elements[vm.heap.objects[id].data]
+  while vm.heap.objects[id].data < vm.heap.element_count(id) {
+    let value = vm.heap.element(id, vm.heap.objects[id].data)
     vm.heap.objects[id].data += 1
     let key = vm.heap.key_of_string(value)
     let object = vm.heap.objects[id].inner
