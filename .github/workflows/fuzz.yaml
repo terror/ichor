@@ -71,6 +71,7 @@ jobs:
       run: |
         curl -fsSLO "https://archive.mozilla.org/pub/firefox/releases/$SPIDERMONKEY_VERSION/jsshell/jsshell-mac.zip"
         echo "$SPIDERMONKEY_SHA256  jsshell-mac.zip" | shasum -a 256 -c
+        mkdir -p vendor
         unzip -q jsshell-mac.zip -d vendor/spidermonkey
         rm jsshell-mac.zip
 
