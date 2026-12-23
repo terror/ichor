@@ -243,7 +243,7 @@ priv fn require_tag(mut vm: Vm, text: str) -> LocaleTag fails { Throw } {
 priv fn canonical_locales(mut vm: Vm, value: Value) -> Vec<str> fails { Throw } {
   if value == UNDEFINED { return [] }
   if value.is_string() {
-    let text = std.text.from_utf8_lossy(vm.heap.text(value))
+    let text = vm.heap.readable(value)
     return [tag_text(require_tag(mut vm, text)?)]
   }
   if locale_of(vm, value) is .Some(tag) { return [tag_text(tag)] }

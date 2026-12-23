@@ -72,7 +72,9 @@ priv fn trace(mut vm: Vm, mut m: Marker, value: Value) {
     let id = value.id().to_u64()
     if vm.heap.strings[id].age == color { return }
     vm.heap.strings[id].age = color
-    if vm.heap.strings[id].left != 0 { m.pending.push(value) }
+    let alias = vm.heap.aliases[id]
+    if alias != 0 { vm.heap.strings[alias.to_u64()].age = color }
+    if vm.heap.is_rope(id) { m.pending.push(value) }
   } else if value.is_bigint() {
     vm.heap.bigints[value.id().to_u64()].age = color
   } else if value.is_cell() {
@@ -250,9 +252,10 @@ priv fn drain(mut vm: Vm, mut m: Marker, budget: u64) -> u64 {
     left -= 1
     let id = value.id().to_u64()
     if m.checking { m.parent = value }
-    if value.is_object() { trace_object(mut vm, mut m, id) } else if value.is_cell() { trace(mut vm, mut m, vm.heap.cells[id]) } else if value.is_string() && vm.heap.strings[id].left != 0 {
-      trace(mut vm, mut m, Value.string(vm.heap.strings[id].left))
-      trace(mut vm, mut m, Value.string(vm.heap.strings[id].right))
+    if value.is_object() { trace_object(mut vm, mut m, id) } else if value.is_cell() { trace(mut vm, mut m, vm.heap.cells[id]) } else if value.is_string() && vm.heap.is_rope(id) {
+      let halves = vm.heap.halves[id]
+      trace(mut vm, mut m, Value.string((halves & 0xffff_ffff).to_u32()))
+      trace(mut vm, mut m, Value.string((halves >> 32).to_u32()))
     }
   }
   0
@@ -300,6 +303,7 @@ priv fn collect_step(mut vm: Vm, budget: u64) {
   for i in vm.top..vm.stack.len() { vm.stack[i] = UNDEFINED }
   vm.context.spare_objects = 0
   vm.context.spare_cells = 0
+  vm.context.spare_strings = 0
   match vm.phase {
     .Idle => if vm.heap.allocated >= vm.heap.full_at { start_marking(mut vm) } else { collect_young(mut vm) }
     .Marking => mark_slice(mut vm, budget)

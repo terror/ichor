@@ -107,7 +107,7 @@ priv fn to_bigint(mut vm: Vm, value: Value) -> Value fails { Throw } {
   if value.is_boolean() { return vm.heap.big(std.bigint.BigInt.from_u64(if value == TRUE { 1 } else { 0 })) }
   if value.is_string() {
     if parse_big(vm.heap.text(value)) is .Some(number) { return vm.heap.big(move number) }
-    let text = std.text.from_utf8_lossy(vm.heap.text(value))
+    let text = vm.heap.readable(value)
     fail throw_error(mut vm, .SyntaxError, "Cannot convert $text to a BigInt")
   }
   let text = display(mut vm, value)

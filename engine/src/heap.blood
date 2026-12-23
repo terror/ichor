@@ -66,6 +66,7 @@ pub struct Object {
   pub count: u32 = 0
   pub elements: u32 = 0
   pub length: u32 = 0
+  pub unrest: u8 = 0
   pub prototype: Value = NULL
   pub data: u64 = 0
   pub inner: Value = UNDEFINED
@@ -82,6 +83,8 @@ pub struct Heap {
   pub strings: Vec<Text>
   pub lengths: Vec<u32> = [0, 0]
   pub places: Vec<u64> = [0, 0]
+  priv halves: Vec<u64> = [0, 0]
+  priv aliases: Vec<u32> = [0, 0]
   pub symbols: Vec<Symbol>
   pub cells: Vec<Value>
   priv slots: Vec<Value> = [UNDEFINED, UNDEFINED]
@@ -137,6 +140,8 @@ priv const FULL_MINIMUM: u64 = 64_000_000
 
 priv const RECORDED: u8 = 4
 
+priv const MOST_UNREST: u8 = 64
+
 priv const RESERVED_SLOTS: u64 = 1 << 27
 
 priv const RESERVED_OBJECTS: u64 = 1 << 24
@@ -173,6 +178,8 @@ pub fn Heap.new() -> Heap {
     heap.strings.push(Text { length: 1, bytes: [byte.to_u8()], units: [] })
     heap.lengths.push(1)
     heap.places.push(0)
+    heap.halves.push(0)
+    heap.aliases.push(0)
     let _ = heap.intern(Value.string(FIRST_SINGLE + byte.to_u32()))
   }
   heap
@@ -187,6 +194,8 @@ pub fn Heap.reserve(mut heap: Heap) {
   heap.cell_ages.reserve(RESERVED_CELLS)
   heap.lengths.reserve(RESERVED_STRINGS)
   heap.places.reserve(RESERVED_STRINGS)
+  heap.halves.reserve(RESERVED_STRINGS)
+  heap.aliases.reserve(RESERVED_STRINGS)
 }
 
 pub fn Heap.empty() -> Heap {
@@ -197,6 +206,7 @@ pub fn Heap.touch(mut heap: Heap, id: u64) {
   if heap.objects[id].watched {
     heap.objects[id].watched = false
     heap.epoch += 1
+    if heap.objects[id].unrest < MOST_UNREST && heap.shapes[heap.objects[id].shape.to_u64()].unique { heap.objects[id].unrest += 1 }
   }
 }
 
@@ -438,6 +448,8 @@ pub fn Heap.free_string(mut heap: Heap, id: u32) -> u64 {
   if heap.strings[id.to_u64()].interned { heap.forget_name(id) }
   heap.strings[id.to_u64()] = Text { length: 0, bytes: [], units: [] }
   heap.places[id.to_u64()] = 0
+  heap.halves[id.to_u64()] = 0
+  heap.aliases[id.to_u64()] = 0
   heap.free_strings.push(id)
   size
 }
@@ -515,12 +527,19 @@ priv fn array_index(text: Text) -> u32 {
 
 pub fn Heap.key_of_string(mut heap: Heap, string: Value) -> Key {
   let id = string.id().to_u64()
-  if heap.strings[id].length <= 10 {
+  let alias = heap.aliases[id]
+  if alias != 0 {
+    heap.strings[alias.to_u64()].age = heap.color
+    return Key.name(alias)
+  }
+  if heap.lengths[id] <= 10 {
     heap.flatten(string)
     let index = array_index(heap.strings[id])
     if index != NOT_FOUND { return Key.index(index) }
   }
-  Key.name(heap.intern(string))
+  let alias = heap.intern(string)
+  heap.aliases[id] = alias
+  Key.name(alias)
 }
 
 pub fn Heap.key_text(mut heap: Heap, key: Key) -> Value {

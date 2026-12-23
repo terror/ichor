@@ -53,7 +53,7 @@ priv fn string_list(mut vm: Vm, value: Value) -> Vec<str> fails { Throw } {
       close_quietly(mut vm, iterator)
       fail error
     }
-    result.push(std.text.from_utf8_lossy(vm.heap.text(item)))
+    result.push(vm.heap.readable(item))
   }
 }
 

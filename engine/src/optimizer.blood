@@ -79,6 +79,7 @@ priv struct Scope {
   constructs: bool = false
   coerces: bool = false
   class: u32 = 0
+  shape: u32 = 0
   depth: u32 = 0
   registers: u64
   parameters: u64 = 0
@@ -100,7 +101,7 @@ priv struct Optimizer {
   origin: u64
   instructions: Vec<Instruction>
   sights: Vec<Sight>
-  caches: Vec<Cache>
+  variants: Vec<Vec<Cache>>
   addresses: Vec<u64>
   attempts: u32
   blocks: Vec<Block> = []
@@ -881,8 +882,7 @@ pub fn Optimizer.find_window(mut o: Optimizer, object: u32, index: u32, element:
   o.m.a.immediate(LOAD, 17, 17, 0)
 }
 
-pub fn Optimizer.find_element(mut o: Optimizer, object: u32, index: u32) {
-  let outside = o.m.exit()
+pub fn Optimizer.find_element(mut o: Optimizer, object: u32, index: u32, outside: ichor.jit.Label) {
   o.m.a.immediate(LOAD_WORD, 16, object, OBJECT_LENGTH)
   o.m.a.three(COMPARE_WORD, 0, index, 16)
   o.m.a.branch(.HigherSame, outside)
@@ -892,7 +892,7 @@ pub fn Optimizer.find_element(mut o: Optimizer, object: u32, index: u32) {
 }
 
 pub fn Optimizer.require_element(mut o: Optimizer) {
-  let outside = o.m.exit()
+  let outside = o.strike()
   o.m.a.three(COMPARE, 0, 8, HOLES)
   o.m.a.branch(.Equal, outside)
   o.m.a.two(TAG_OF, 16, 8)
@@ -906,8 +906,28 @@ pub fn Optimizer.get_index(mut o: Optimizer, i: Instruction) -> bool {
   if sight.site == SITE_LIST || sight.site == SITE_RECORD {
     let object = o.take_object(i.b)
     let index = o.take_integer(i.c, 1)
-    o.find_element(object, index)
     let mask = sight.result & SAW_ANY
+    if mask & SAW_OTHER != 0 {
+      let exit = o.m.exit()
+      let missing = o.m.a.label()
+      let found = o.m.a.label()
+      o.find_element(object, index, missing)
+      o.m.a.three(COMPARE, 0, 8, HOLES)
+      o.m.a.branch(.Equal, missing)
+      o.m.a.two(TAG_OF, 16, 8)
+      o.m.a.three(COMPARE_WORD, 0, 16, CELL_TAG)
+      o.m.a.branch(.NotEqual, found)
+      o.m.a.bind(missing)
+      o.m.a.three(COMBINE, 28, ichor.jit.ZERO, object)
+      if index != 1 { o.m.a.three(MOVE_WORD, 1, 0, index) }
+      o.m.a.immediate(LOAD, 16, CONTEXT, CONTEXT_MISSING)
+      o.m.visit(exit)
+      o.m.a.bind(found)
+      o.keep_value(i.a, mask)
+      return true
+    }
+    let outside = o.strike()
+    o.find_element(object, index, outside)
     let guarded = mask & ~SAW_NUMBER == 0 && mask != 0 && o.is_kept(i.a) && (if mask == SAW_INTEGER { o.home(i.a) != 0 } else { o.real(i.a) != 0 })
     if !guarded { o.require_element() }
     o.keep_value(i.a, mask)
@@ -952,6 +972,12 @@ pub fn Optimizer.load_boxed(mut o: Optimizer, place: u16) {
   }
 }
 
+pub fn Optimizer.guard_store(mut o: Optimizer, value: u16, object: u32, exit: ichor.jit.Label) {
+  if o.kind(value) == IN_INTEGER || o.kind(value) == IN_DOUBLE { return }
+  o.m.read(1, value)
+  o.m.guard_object(object, exit)
+}
+
 pub fn Optimizer.set_index(mut o: Optimizer, i: Instruction) -> bool {
   let sight = o.sight()
   if sight.site == 0 || numeric(o.kind(i.b), sight.left) != IN_INTEGER || o.kind(i.a) == IN_INTEGER || o.kind(i.a) == IN_DOUBLE { return false }
@@ -959,11 +985,38 @@ pub fn Optimizer.set_index(mut o: Optimizer, i: Instruction) -> bool {
     let object = o.take_object(i.a)
     let index = o.take_integer(i.b, 1)
     let exit = o.m.exit()
-    o.find_element(object, index)
-    o.require_element()
-    o.m.check_barrier(object, exit)
+    let inside = o.m.a.label()
+    let outside = o.m.a.label()
+    let done = o.m.a.label()
+    let plain = o.kind(i.c) == IN_INTEGER || o.kind(i.c) == IN_DOUBLE
+    o.m.a.immediate(LOAD_WORD, 16, object, OBJECT_LENGTH)
+    o.m.a.three(COMPARE_WORD, 0, index, 16)
+    o.m.a.branch(.HigherSame, outside)
+    o.m.a.immediate(LOAD_WORD, 16, object, OBJECT_ELEMENTS)
+    o.m.a.three(ADD_WORD, 17, 16, index)
+    o.m.a.three(LOAD_INDEXED, 8, SLOTS, 17)
+    o.m.a.three(COMPARE, 0, 8, HOLES)
+    o.m.a.branch(.Equal, outside)
+    o.m.a.two(TAG_OF, 16, 8)
+    o.m.a.three(COMPARE_WORD, 0, 16, CELL_TAG)
+    o.m.a.branch(.NotEqual, inside)
+    o.m.a.bind(outside)
+    if object != 28 { o.m.a.three(COMBINE, 28, ichor.jit.ZERO, object) }
+    if index != 1 { o.m.a.three(MOVE_WORD, 1, 0, index) }
     o.load_boxed(i.c)
+    o.m.a.immediate(STORE, 8, CONTEXT, CONTEXT_VALUE)
+    o.m.a.immediate(LOAD, 16, CONTEXT, CONTEXT_STORE_ELEMENT)
+    o.m.visit(exit)
+    o.m.a.jump(done)
+    o.m.a.bind(inside)
+    o.load_boxed(i.c)
+    if !plain {
+      o.m.a.three(COMBINE, 1, ichor.jit.ZERO, 8)
+      o.m.guard_element(object, 17, exit)
+      o.m.read(8, i.c)
+    }
     o.m.a.three(STORE_INDEXED, 8, SLOTS, 17)
+    o.m.a.bind(done)
     return true
   }
   let element = sight.site.to_u32() - 1
@@ -1026,10 +1079,50 @@ pub fn Optimizer.get_property(mut o: Optimizer, i: Instruction, key: Key) -> boo
     o.keep_integer(i.a, 8)
     return true
   }
-  let cache = o.caches[o.m.pc - o.m.first]
-  if cache.shape == NOT_FOUND || cache.holder >= VIEW || cache.slot >= 4096 || kind_number(cache.kind) is .None || cache.holder != 0 && cache.epoch != o.epoch { return false }
+  let known = o.usable()
+  if known.is_empty() { return false }
   let object = o.take_object(i.b)
-  o.require_shape(i.b, object, cache.shape)
+  if known.len() == 1 {
+    o.require_shape(i.b, object, known[0].shape)
+    o.load_variant(object, known[0])
+  } else {
+    let labels = o.choose_variant(object, known)
+    let done = o.m.a.label()
+    for k in 0..known.len() {
+      o.m.a.bind(labels[k])
+      o.load_variant(object, known[k])
+      if k + 1 < known.len() { o.m.a.jump(done) }
+    }
+    o.m.a.bind(done)
+  }
+  o.keep_value(i.a, sight.result)
+  true
+}
+
+pub fn Optimizer.usable(o: Optimizer) -> Vec<Cache> {
+  let result: Vec<Cache> = []
+  for cache in o.variants[o.m.pc - o.m.first] {
+    if cache.slot < 4096 && (cache.holder == 0 || cache.holder < VIEW && cache.epoch == o.epoch && !(kind_number(cache.kind) is .None)) { result.push(cache) }
+  }
+  result
+}
+
+pub fn Optimizer.choose_variant(mut o: Optimizer, object: u32, known: Vec<Cache>) -> Vec<ichor.jit.Label> {
+  let exit = o.strike()
+  let labels: Vec<ichor.jit.Label> = []
+  o.m.a.immediate(LOAD_WORD, 16, object, OBJECT_SHAPE)
+  for cache in known {
+    let label = o.m.a.label()
+    o.m.a.load(8, cache.shape.to_u64())
+    o.m.a.three(COMPARE_WORD, 0, 16, 8)
+    o.m.a.branch(.Equal, label)
+    labels.push(label)
+  }
+  o.m.a.jump(exit)
+  labels
+}
+
+pub fn Optimizer.load_variant(mut o: Optimizer, object: u32, cache: Cache) {
   if cache.holder == 0 { o.find_slot(object, cache.slot) } else {
     o.require_fit(object, cache)
     o.m.a.load(16, cache.holder.to_u64() * OBJECT_SIZE)
@@ -1037,22 +1130,35 @@ pub fn Optimizer.get_property(mut o: Optimizer, i: Instruction, key: Key) -> boo
     o.find_slot(16, cache.slot)
   }
   o.m.a.three(LOAD_INDEXED, 8, SLOTS, 17)
-  o.keep_value(i.a, sight.result)
-  true
 }
 
 pub fn Optimizer.set_property(mut o: Optimizer, i: Instruction) -> bool {
   let sight = o.sight()
   let kind = o.kind(i.a)
-  let cache = o.caches[o.m.pc - o.m.first]
-  if sight.site == 0 || kind == IN_INTEGER || kind == IN_DOUBLE || cache.shape == NOT_FOUND { return false }
-  if cache.holder == LEXICAL { return o.append_property(i, cache) }
-  if cache.holder != 0 || cache.slot >= 4096 { return false }
+  let at = o.m.pc - o.m.first
+  if sight.site == 0 || kind == IN_INTEGER || kind == IN_DOUBLE || o.variants[at].is_empty() { return false }
+  let first = o.variants[at][0]
+  if first.holder == LEXICAL { return if o.variants[at].len() == 1 { o.append_property(i, first) } else { false } }
+  let known = o.usable()
+  if known.len() != o.variants[at].len() { return false }
+  for cache in known { if cache.holder != 0 { return false } }
   let object = o.take_object(i.a)
   let exit = o.m.exit()
-  o.require_shape(i.a, object, cache.shape)
-  o.m.check_barrier(object, exit)
-  o.find_slot(object, cache.slot)
+  if known.len() == 1 {
+    o.require_shape(i.a, object, first.shape)
+    o.guard_store(i.c, object, exit)
+    o.find_slot(object, first.slot)
+  } else {
+    let labels = o.choose_variant(object, known)
+    let done = o.m.a.label()
+    for k in 0..known.len() {
+      o.m.a.bind(labels[k])
+      o.find_slot(object, known[k].slot)
+      if k + 1 < known.len() { o.m.a.jump(done) }
+    }
+    o.m.a.bind(done)
+    o.guard_store(i.c, object, exit)
+  }
   o.load_boxed(i.c)
   o.m.a.three(STORE_INDEXED, 8, SLOTS, 17)
   true
@@ -1064,7 +1170,7 @@ pub fn Optimizer.append_property(mut o: Optimizer, i: Instruction, cache: Cache)
   let exit = o.m.exit()
   o.require_shape(i.a, object, cache.shape)
   o.require_fit(object, cache)
-  o.m.check_barrier(object, exit)
+  o.guard_store(i.c, object, exit)
   if object != 3 { o.m.a.three(COMBINE, 3, ichor.jit.ZERO, object) }
   o.m.append_slot(exit)
   o.m.a.three(COMBINE, 17, ichor.jit.ZERO, 8)
@@ -1246,7 +1352,7 @@ pub fn Optimizer.allocate(mut o: Optimizer, scope: u64, place: u16) {
   o.m.a.load(16, o.scopes[scope].callee.id().to_u64() * OBJECT_SIZE)
   o.m.a.three(ADD, 3, OBJECTS, 16)
   o.m.a.immediate(LOAD_WORD, 16, 3, OBJECT_SHAPE)
-  o.m.a.immediate(LOAD_WORD, 8, CONTEXT, CONTEXT_CONSTRUCTOR * 2)
+  o.m.a.load(8, o.scopes[scope].shape.to_u64())
   o.m.a.three(COMPARE_WORD, 0, 16, 8)
   o.m.a.branch(.NotEqual, strike)
   o.m.a.immediate(LOAD_WORD, 16, 3, OBJECT_START)
@@ -1582,7 +1688,7 @@ priv fn optimize(vm: Vm, code: u64, origin: u64) -> Option<Optimized> {
     origin,
     instructions: vm.program.instructions[first..end].to_vec(),
     sights: vm.sights[first..end].to_vec(),
-    caches: vm.caches[first..end].to_vec(),
+    variants: Vec.from_fn(count, |at| variants_at(vm, first + at)),
     addresses: vm.originals[code].clone(),
     attempts: vm.tiers[code].attempts,
     box,
@@ -1627,6 +1733,14 @@ priv fn kind_number(kind: ObjectKind) -> Option<u32> {
   }
 }
 
+priv fn variants_at(vm: Vm, pc: u64) -> Vec<Cache> {
+  let result: Vec<Cache> = []
+  if vm.variants.get_view(pc.to_u32()) is .Some(variants) {
+    for variant in variants[..] { result.push(variant) }
+  }
+  result
+}
+
 priv fn moves_along(op: Opcode) -> bool {
   if op == .CopyCell || op == .Closure { return false }
   stays_inline(op) || op == .NewObject || op == .NewArray || op == .Call || op == .New || op == .Jump || op == .Return
@@ -1654,7 +1768,7 @@ priv fn may_enter(vm: Vm, callee: Value, constructs: bool) -> bool {
   let code = vm.closures[vm.heap.objects[callee.id().to_u64()].data].code.to_u64()
   let source: view Code = vm.program.codes[code]
   if !source.simple || source.realm != vm.current || !source.handlers.is_empty() || source.size > LARGEST_INLINE || source.size == 0 || source.registers > 200 { return false }
-  if constructs && (vm.heap.objects[callee.id().to_u64()].shape != vm.realm.constructor_shape || room_class(source.room) > LARGEST_SPARE) { return false }
+  if constructs && (!keeps_prototype(vm, vm.heap.objects[callee.id().to_u64()].shape) || room_class(source.room) > LARGEST_SPARE) { return false }
   let first = source.entry.to_u64()
   if first >= vm.sights.len() || vm.sights[first].result & SEEN == 0 { return false }
   for pc in first..first + source.size.to_u64() {
@@ -1709,6 +1823,7 @@ pub fn Optimizer.expand(mut o: Optimizer, vm: Vm) {
       constructs,
       coerces: !source.strict && source.kind != .Arrow,
       class: room_class(source.room),
+      shape: vm.heap.objects[callee.id().to_u64()].shape,
       depth: o.scopes[outer].depth + 1,
       registers: source.registers.to_u64(),
       parameters: source.parameters.to_u64(),
@@ -1719,7 +1834,7 @@ pub fn Optimizer.expand(mut o: Optimizer, vm: Vm) {
     for pc in entry..entry + size {
       o.instructions.push(relocate(vm.program.instructions[pc], offset.to_u16(), start.wrapping_sub(entry)))
       o.sights.push(vm.sights[pc])
-      o.caches.push(vm.caches[pc])
+      o.variants.push(variants_at(vm, pc))
       o.places.push(pc)
       o.scope_of.push(scope)
       o.entered.push(NOWHERE)

@@ -509,7 +509,7 @@ priv fn object_tag(mut vm: Vm, value: Value) -> str fails { Throw } {
   let object = to_object(mut vm, value)?
   let array = is_array(mut vm, object)?
   let tag = get(mut vm, object, Key.symbol(SYMBOL_TO_STRING_TAG))?
-  if tag.is_string() { return std.text.from_utf8_lossy(vm.heap.text(tag)) }
+  if tag.is_string() { return vm.heap.readable(tag) }
   if array { return "Array" }
   if is_callable(vm, object) { return "Function" }
   match kind_of(vm, object) {

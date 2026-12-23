@@ -385,7 +385,10 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
           let key = to_key(mut vm, vm.stack[b])?
           vm.stack[a] = Value.boolean(has(mut vm, object, key)?)
         }
-        .Instanceof => { vm.stack[a] = Value.boolean(instance_of(mut vm, vm.stack[b], vm.stack[c])?) }
+        .Instanceof => {
+          cache_constructor(mut vm, vm.stack[c], pc - 1)
+          vm.stack[a] = Value.boolean(instance_of(mut vm, vm.stack[b], vm.stack[c])?)
+        }
         .Not => { vm.stack[a] = Value.boolean(!to_boolean(vm, vm.stack[b])) }
         .BitNot => {
           let x = vm.stack[b]
@@ -497,7 +500,7 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
             fail type_error(mut vm, "Cannot read properties of $kind (reading '$name')")
           }
           let key = to_key(mut vm, key)?
-          vm.stack[a] = get(mut vm, object, key)?
+          vm.stack[a] = if key.is_name() && has_shared_shape(vm, object) { get_cached(mut vm, object, key, pc - 1)? } else { get(mut vm, object, key)? }
         }
         .SetProperty => {
           let object = vm.stack[a]
@@ -548,7 +551,7 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
             }
           }
           let key = to_key(mut vm, key)?
-          set(mut vm, object, key, value, strict || i.x == 1)?
+          if key.is_name() && has_shared_shape(vm, object) { set_cached(mut vm, object, key, value, strict || i.x == 1, pc - 1)? } else { set(mut vm, object, key, value, strict || i.x == 1)? }
         }
         .DeleteIndex => {
           let key = to_key(mut vm, vm.stack[c])?
@@ -722,7 +725,7 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
         }
         .New | .NewSpread | .SuperCall | .SuperCallSpread => {
           vm.frames.list[index].pc = pc.to_u32()
-          if i.op == .New && construct_simple(mut vm, vm.stack[b], b + 2, i.c.to_u64(), i.a) { break }
+          if i.op == .New && construct_simple(mut vm, vm.stack[b], b + 2, i.c.to_u64(), i.a, pc - 1) { break }
           let top = vm.top
           let inherited = i.op == .SuperCall || i.op == .SuperCallSpread
           let callee = vm.stack[b]
@@ -752,7 +755,7 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
         .Throw => fail throw_value(mut vm, vm.stack[a])
         .ThrowType => {
           let message = vm.program.constants[vm.program.codes[code].constants.to_u64() + i.a.to_u64()]
-          let message = std.text.from_utf8_lossy(vm.heap.text(message))
+          let message = vm.heap.readable(message)
           fail throw_error(mut vm, if i.b == 1 { .ReferenceError } else { .TypeError }, message)
         }
         .GetIterator => get_iterator(mut vm, vm.stack[b], a)?
@@ -994,12 +997,31 @@ priv fn push_simple(mut vm: Vm, code: u64, base: u64, start: u64, count: u64, ca
   vm.frames.push(Frame { code: code.to_u32(), pc: vm.program.codes[code].entry, base: base.to_u32(), route: landing.route(), callee, target, extras: start.to_u32(), amount: count.to_u32(), realm: vm.current })
 }
 
-priv fn construct_simple(mut vm: Vm, callee: Value, start: u64, count: u64, dst: u16) -> bool {
+priv fn keeps_prototype(vm: Vm, shape: u32) -> bool {
+  let source: view Shape = vm.heap.shapes[shape.to_u64()]
+  if source.unique || shape == vm.heap.lazy_shape || source.find(vm.names.prototype) != PROTOTYPE_SLOT { return false }
+  source.properties[PROTOTYPE_SLOT.to_u64()].flags & ACCESSOR == 0
+}
+
+priv fn cache_constructor(mut vm: Vm, target: Value, pc: u64) {
+  if kind_of(vm, target) != .Closure { return }
+  let id = target.id().to_u64()
+  vm.heap.settle(id)
+  let shape = vm.heap.objects[id].shape
+  if shape == vm.realm.constructor_shape || shape == vm.caches[pc].shape || vm.heap.objects[id].prototype != vm.realm.function || !keeps_prototype(vm, shape) { return }
+  if vm.heap.shapes[shape.to_u64()].find(Key.symbol(SYMBOL_HAS_INSTANCE)) == NOT_FOUND { vm.caches[pc] = Cache { shape, slot: PROTOTYPE_SLOT, epoch: vm.heap.epoch } }
+}
+
+priv fn construct_simple(mut vm: Vm, callee: Value, start: u64, count: u64, dst: u16, pc: u64) -> bool {
   if !callee.is_object() { return false }
   let id = callee.id().to_u64()
   if vm.heap.objects[id].kind != .Closure { return false }
   vm.heap.settle(id)
-  if vm.heap.objects[id].shape != vm.realm.constructor_shape { return false }
+  let shape = vm.heap.objects[id].shape
+  if shape != vm.realm.constructor_shape && shape != vm.caches[pc].shape {
+    if !keeps_prototype(vm, shape) { return false }
+    vm.caches[pc] = Cache { shape, slot: PROTOTYPE_SLOT, epoch: vm.heap.epoch }
+  }
   let code = vm.closures[vm.heap.objects[id].data].code.to_u64()
   if !vm.program.codes[code].simple || vm.program.codes[code].realm != vm.current || vm.frames.len() >= MAX_FRAMES { return false }
   let prototype = vm.heap.slot_of(id, 2)
@@ -1070,6 +1092,8 @@ priv fn is_length_getter(vm: Vm, pair: Value) -> bool {
   native.id == .ViewGetter && native.magic == 3
 }
 
+priv fn has_shared_shape(vm: Vm, object: Value) -> bool { object.is_object() && !vm.heap.shapes[vm.heap.objects[object.id().to_u64()].shape.to_u64()].unique }
+
 priv fn absent_holder(mut vm: Vm) -> u32 {
   if vm.absent == 0 {
     vm.absent = vm.heap.add_filled(Object { kind: .Ordinary }, [UNDEFINED])
@@ -1111,8 +1135,8 @@ priv fn get_cached(mut vm: Vm, object: Value, key: Key, pc: u64) -> Value fails 
       if vm.heap.shapes[from].properties[slot.to_u64()].flags & ACCESSOR == 0 {
         let shape = vm.heap.objects[id].shape
         let unique = vm.heap.shapes[shape.to_u64()].unique
-        if unique { vm.heap.objects[id].watched = true }
-        if !unique || holder.to_u64() == id {
+        if !unique || vm.heap.objects[id].unrest < MOST_UNREST {
+          if unique { vm.heap.objects[id].watched = true }
           let prototype = vm.heap.objects[id].prototype
           let cache = Cache { shape, slot, holder: if holder.to_u64() == id && !unique { 0 } else { holder }, kind: vm.heap.objects[id].kind, epoch: vm.heap.epoch, prototype }
           vm.caches[pc] = cache
@@ -1152,10 +1176,12 @@ priv fn set_cached(mut vm: Vm, object: Value, key: Key, value: Value, strict: bo
     if slot != NOT_FOUND {
       if vm.heap.shapes[shape.to_u64()].properties[slot.to_u64()].flags & (ACCESSOR | WRITABLE) == WRITABLE {
         let unique = vm.heap.shapes[shape.to_u64()].unique
-        if unique { vm.heap.objects[id].watched = true }
-        let cache = Cache { shape, slot, holder: if unique { object.id() } else { 0 }, epoch: vm.heap.epoch }
-        vm.caches[pc] = cache
-        vm.stubs[place] = Stub { key, cache }
+        if !unique || vm.heap.objects[id].unrest < MOST_UNREST {
+          if unique { vm.heap.objects[id].watched = true }
+          let cache = Cache { shape, slot, holder: if unique { object.id() } else { 0 }, epoch: vm.heap.epoch }
+          vm.caches[pc] = cache
+          vm.stubs[place] = Stub { key, cache }
+        }
         vm.heap.set_slot(id, slot.to_u64(), value)
         return
       }
@@ -1175,7 +1201,7 @@ priv fn set_cached(mut vm: Vm, object: Value, key: Key, value: Value, strict: bo
 }
 
 priv fn display_key(mut vm: Vm, value: Value) -> str {
-  if value.is_string() { std.text.from_utf8_lossy(vm.heap.text(value)) } else { display(mut vm, value) }
+  if value.is_string() { vm.heap.readable(value) } else { display(mut vm, value) }
 }
 
 priv fn get_private(mut vm: Vm, object: Value, name: Value) -> Value fails { Throw } {

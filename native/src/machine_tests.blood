@@ -137,6 +137,38 @@ for (const bar of [2, 0.5, 2]) console.log(walk(bar));
 Link.prototype.add = () => 1;
 console.log(walk(2));
 function structuredTransfer(foo) { foo.buffer.transfer() }
+const old = { foo: 0 }, tall = [], sign = (x) => Object.is(x, -0) ? '-0' : String(x);
+for (let i = 0; i < 200; i++) tall.push(i);
+function Named(foo) { this.foo = foo; this.bar = tall; }
+Named.make = (foo) => new Named(foo);
+function Wide() { for (let i = 0; i < 90; i++) this['foo' + i] = i; }
+Wide.prototype.baz = function () { return this.foo80; };
+const wide = new Wide();
+function weave(count, step) {
+  const list = [], sparse = [], table = { foo: 1, bar: 2 }, names = ['foo', 'bar', 'baz'], calls = [];
+  let text = '', sum = 0, last = null;
+  for (let i = 0; i < count; i++) {
+    list.push(i);
+    if (i % 5 === 4) sum += list.pop() + (new Array().pop() === undefined);
+    sparse[i * 3 % 40] = text;
+    sum += sparse[i + 1] === undefined ? 1 : 0;
+    text = (i % 9) + text.charAt(i % 3) + 'foo' + step;
+    last = i % 2 ? Named.make(i) : { foo: text };
+    old['foo' + i % 7] = last;
+    tall[i * 11 % 200] = last;
+    sum += table[names[i % 3]] === undefined ? 0 : table[names[i % 3]];
+    table['b' + 'ar'] = i;
+    calls.push((foo) => foo + i, function () { return text; });
+    sum += (last instanceof Named) + (last instanceof Object) + wide.baz() + last.foo.length ** 0;
+    sum += parseInt(i + 0.5) + ((i > 3) & 1) + ((i > 3) == (step > 1));
+  }
+  return [list.length, sparse.length, text, sum, table.bar, calls.reduce((foo, bar) => bar(foo), 0), old.foo3.foo, tall[33].foo].join();
+}
+for (let i = 1; i < 5; i++) console.log(weave(40, i));
+function divide(foo, bar) { let last = 0; for (let i = 0; i < 30; i++) last = foo % bar; return sign(last); }
+for (const [foo, bar] of [[5.5, 2], [-5.5, 2], [-4, 2], [7, -3], [1e17, 7], [0.3, 0.1], [-0, 5], [5, Infinity], [5, 0], [1, 0.1]]) console.log(divide(foo, bar));
+function waves(foo) { let last = 0; for (let i = 0; i < 30; i++) last = Math.sin(foo) === Math.sin(foo + 0) && Math.pow(foo, 2); return String(last); }
+console.log(waves(1.5), waves(3), waves(-0.25));
 """
 
 priv const EXPECTED: str = """
@@ -230,6 +262,21 @@ undefined,object,boolean,number,number,string,symbol,bigint,object,object,functi
 5948.5,69,89,88
 11719,69,89,88
 4184,0,89,88
+32,40,3bazfoo1,4569,39,3bazfoo1,2bazfoo1,3
+32,40,3bazfoo2,4601,39,3bazfoo2,2bazfoo2,3
+32,40,3bazfoo3,4601,39,3bazfoo3,2bazfoo3,3
+32,40,3bazfoo4,4601,39,3bazfoo4,2bazfoo4,3
+1.5
+-1.5
+-0
+1
+5
+0.09999999999999998
+-0
+5
+NaN
+0.09999999999999995
+2.25 9 0.0625
 """
 
 priv fn run(compiled: bool) -> str needs { ichor.Machine } {

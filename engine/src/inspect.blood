@@ -38,7 +38,7 @@ pub fn Shown.append(mut shown: Shown, other: Shown) {
 
 priv fn display(mut vm: Vm, value: Value) -> str {
   if value.is_string() {
-    let text = std.text.from_utf8_lossy(vm.heap.text(value))
+    let text = vm.heap.readable(value)
     return "\"$text\""
   }
   if value.is_symbol() { return symbol_text(mut vm, value) }
@@ -56,13 +56,13 @@ priv fn display(mut vm: Vm, value: Value) -> str {
 priv fn symbol_text(mut vm: Vm, value: Value) -> str {
   let description = vm.heap.symbols[value.id().to_u64()].description
   if description == UNDEFINED { return "Symbol()" }
-  let text = std.text.from_utf8_lossy(vm.heap.text(description))
+  let text = vm.heap.readable(description)
   "Symbol($text)"
 }
 
 priv fn plain_text(mut vm: Vm, object: Value, key: Key) -> str {
   if raw_find(mut vm, object, key) is .Some(slot) {
-    if slot.flags & ACCESSOR == 0 && slot.value.is_string() { return std.text.from_utf8_lossy(vm.heap.text(slot.value)) }
+    if slot.flags & ACCESSOR == 0 && slot.value.is_string() { return vm.heap.readable(slot.value) }
   }
   ""
 }
@@ -111,7 +111,7 @@ priv fn inspect(mut vm: Vm, value: Value, depth: u32, indent: u64) -> Shown {
     return shown
   }
   if value.is_string() {
-    let text = std.text.from_utf8_lossy(vm.heap.text(value))
+    let text = vm.heap.readable(value)
     shown.add(.String, quoted(text))
   } else if value.is_number() {
     let negative_zero = value.is_double() && value.to_double() == 0.0
@@ -312,7 +312,7 @@ priv fn inspect_property(mut vm: Vm, key: Key, slot: Slot, depth: u32, indent: u
     shown.add(.Symbol, symbol_text(mut vm, Value.symbol(key.id())))
     shown.add(.Plain, "]: ")
   } else {
-    let name = std.text.from_utf8_lossy(vm.heap.text(vm.heap.key_text(key)))
+    let name = vm.heap.readable(vm.heap.key_text(key))
     if is_plain_name(name) || key.is_index() { shown.add(.Plain, "$name: ") } else {
       shown.add(.String, quoted(name))
       shown.add(.Plain, ": ")
@@ -365,7 +365,7 @@ priv fn log_values(mut vm: Vm, level: Level, call: Call, first: u64) fails { Thr
   let shown = Shown { parts: [] }
   let next = first
   if first < call.count && argument(vm, call, first).is_string() {
-    let format = std.text.from_utf8_lossy(vm.heap.text(argument(vm, call, first)))
+    let format = vm.heap.readable(argument(vm, call, first))
     next = first + 1
     if call.count > next && format.contains("%") {
       next = write_format(mut vm, mut shown, format, call, next)?
@@ -376,7 +376,7 @@ priv fn log_values(mut vm: Vm, level: Level, call: Call, first: u64) fails { Thr
   for i in next..std.num.max(call.count, next) {
     if i > first { shown.add(.Plain, " ") }
     let value = argument(vm, call, i)
-    if value.is_string() { shown.add(.Plain, std.text.from_utf8_lossy(vm.heap.text(value))) } else { shown.append(inspect(mut vm, value, 4, 0)) }
+    if value.is_string() { shown.add(.Plain, vm.heap.readable(value)) } else { shown.append(inspect(mut vm, value, 4, 0)) }
   }
   write_line(mut vm, level, move shown)
 }
@@ -408,7 +408,7 @@ priv fn write_format(mut vm: Vm, mut shown: Shown, format: str, call: Call, firs
       let value = argument(vm, call, next)
       next += 1
       if code == 's' && value.is_string() {
-        shown.add(.Plain, std.text.from_utf8_lossy(vm.heap.text(value)))
+        shown.add(.Plain, vm.heap.readable(value))
       } else if value.is_bigint() && (code == 'd' || code == 'i') {
         shown.append(inspect(mut vm, value, 0, 0))
       } else if code == 'd' || code == 'i' || code == 'f' {

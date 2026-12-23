@@ -9,6 +9,7 @@ priv const WARM: u32 = 3
 priv const WATCHED: u32 = 3000
 priv const STRIKES: u32 = 24
 priv const MOST_ATTEMPTS: u32 = 10
+priv const MOST_VARIANTS: u64 = 4
 
 @derive(Copy)
 priv struct Patch {
@@ -58,10 +59,12 @@ priv fn note(mut vm: Vm) -> u64 {
       vm.roots.push(vm.stack[b])
     }
   }
+  let subject = if i.op == .SetProperty { vm.stack[a] } else if i.op == .GetProperty { vm.stack[b] } else { UNDEFINED }
+  vm.viewed = if subject.is_object() { vm.heap.objects[subject.id().to_u64()].shape } else { NOT_FOUND }
   let sight = vm.sights[pc]
   let (left, right, site) = match i.op {
     .GetIndex => (mask_of(vm.stack[c]), 0u8, site_of(vm, vm.stack[b], true))
-    .SetIndex => (mask_of(vm.stack[b]), mask_of(vm.stack[c]), if grows(vm, vm.stack[a], vm.stack[b]) { SITE_MIXED } else { site_of(vm, vm.stack[a], true) })
+    .SetIndex => (mask_of(vm.stack[b]), mask_of(vm.stack[c]), site_of(vm, vm.stack[a], true))
     .Call => (0u8, mask_of(vm.stack[b + 1]), sight.site)
     .New => (0u8, 0u8, sight.site)
     .GetProperty => (0u8, 0u8, site_of(vm, vm.stack[b], false))
@@ -76,9 +79,26 @@ priv fn note(mut vm: Vm) -> u64 {
   pc
 }
 
-priv fn grows(vm: Vm, object: Value, key: Value) -> bool { object.is_object() && key.is_integer() && key.to_integer() >= 0 && kind_of(vm, object) == .Array && key.to_integer().to_u64() >= vm.heap.element_count(object.id().to_u64()) }
+priv fn count_variants(vm: Vm, pc: u64) -> u64 { if vm.variants.get_view(pc.to_u32()) is .Some(variants) { variants.len() } else { 0 } }
+
+priv fn note_variant(mut vm: Vm, pc: u64) {
+  let i = vm.program.instructions[pc]
+  if vm.viewed == NOT_FOUND || vm.sights[pc].site == SITE_MIXED || i.op != .GetProperty && i.op != .SetProperty { return }
+  let cache = vm.caches[pc]
+  if cache.shape != vm.viewed {
+    if vm.sights[pc].site != SITE_LIST { vm.sights[pc].site = SITE_MIXED }
+    return
+  }
+  let known: Vec<Cache> = []
+  if vm.variants.get_view(pc.to_u32()) is .Some(variants) {
+    for variant in variants[..] { if variant.shape != cache.shape { known.push(variant) } }
+  }
+  known.push(cache)
+  if known.len() > MOST_VARIANTS { vm.sights[pc].site = SITE_MIXED } else { vm.variants.insert(pc.to_u32(), known) }
+}
 
 priv fn note_result(mut vm: Vm, pc: u64, index: u64) {
+  note_variant(mut vm, pc)
   if vm.frames.len() != index + 1 || !writes(vm.program.instructions[pc]) { return }
   let i = vm.program.instructions[pc]
   if i.op == .Call || i.op == .New { return }

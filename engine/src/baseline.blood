@@ -40,29 +40,46 @@ priv const CONTEXT_FUNCTION: u32 = 13
 priv const CONTEXT_CONSTRUCTOR: u32 = 14
 priv const CONTEXT_ARGUMENTS: u32 = 15
 priv const CONTEXT_VALUES: u32 = 16
-priv const CONTEXT_SPARE: u32 = 17
+priv const CONTEXT_SPARE: u32 = 53
 
-priv const TABLE_CACHES: u32 = 23
-priv const TABLE_AGES: u32 = 24
-priv const TABLE_CLOSURES: u32 = 25
-priv const TABLE_TARGETS: u32 = 26
-priv const TABLE_ADDRESSES: u32 = 27
-priv const TABLE_LENGTHS: u32 = 28
-priv const TABLE_STUBS: u32 = 29
-priv const TABLE_WINDOWS: u32 = 30
-priv const TABLE_SPARE: u32 = 31
-priv const TABLE_FRAMES: u32 = 32
-priv const CONTEXT_STRING: u32 = 33
-priv const CONTEXT_ELEMENTAL: u32 = 34
-priv const TABLE_PLACES: u32 = 35
-priv const TABLE_ROUTES: u32 = 36
-priv const CONTEXT_CHARACTER: u32 = 37
-priv const CONTEXT_MATCH: u32 = 38
-priv const TABLE_TYPES: u32 = 39
-priv const CONTEXT_BACK: u32 = 40
-priv const CONTEXT_STACK_START: u32 = 41
-priv const CONTEXT_STACK_LIMIT: u32 = 42
-priv const CONTEXT_RECORD_LIMIT: u32 = 43
+priv const TABLE_CACHES: u32 = 17
+priv const TABLE_AGES: u32 = 18
+priv const TABLE_CLOSURES: u32 = 19
+priv const TABLE_TARGETS: u32 = 20
+priv const TABLE_ADDRESSES: u32 = 21
+priv const TABLE_LENGTHS: u32 = 22
+priv const TABLE_STUBS: u32 = 23
+priv const TABLE_WINDOWS: u32 = 24
+priv const TABLE_SPARE: u32 = 25
+priv const TABLE_FRAMES: u32 = 26
+priv const CONTEXT_STRING: u32 = 27
+priv const CONTEXT_ELEMENTAL: u32 = 28
+priv const TABLE_PLACES: u32 = 29
+priv const TABLE_ROUTES: u32 = 30
+priv const CONTEXT_CHARACTER: u32 = 31
+priv const CONTEXT_MATCH: u32 = 32
+priv const TABLE_TYPES: u32 = 33
+priv const CONTEXT_BACK: u32 = 34
+priv const CONTEXT_STACK_START: u32 = 35
+priv const CONTEXT_STACK_LIMIT: u32 = 36
+priv const CONTEXT_RECORD_LIMIT: u32 = 37
+priv const CONTEXT_MARKS: u32 = 38
+priv const CONTEXT_GROW_ELEMENTS: u32 = 39
+priv const CONTEXT_GROW_SLOTS: u32 = 40
+priv const CONTEXT_HELD: u32 = 41
+priv const CONTEXT_KEPT: u32 = 42
+priv const CONTEXT_PUSHED: u32 = 43
+priv const CONTEXT_MAKER: u32 = 44
+priv const TABLE_HALVES: u32 = 45
+priv const CONTEXT_FUNCTION_SHAPE: u32 = 46
+priv const CONTEXT_LAZY_SHAPE: u32 = 47
+priv const TABLE_ALIASES: u32 = 48
+priv const CONTEXT_STORE_ELEMENT: u32 = 49
+priv const CONTEXT_MISSING: u32 = 50
+priv const CONTEXT_VALUE: u32 = 51
+priv const CONTEXT_INDEX: u32 = 52
+priv const POOL_STRINGS: u32 = 8
+priv const POOL_CLOSURES: u32 = 9
 
 priv const FORWARDS: u64 = 1
 priv const APPLIES: u64 = 2
@@ -84,13 +101,31 @@ priv const ROUTINE_MIN: u64 = 11
 priv const ROUTINE_IMUL: u64 = 12
 priv const ROUTINE_CHARACTER: u64 = 13
 priv const ROUTINE_MATCH: u64 = 14
-priv const ROUTINES: u64 = 15
+priv const ROUTINE_GROW_ELEMENTS: u64 = 15
+priv const ROUTINE_GROW_SLOTS: u64 = 16
+priv const ROUTINE_POP: u64 = 17
+priv const ROUTINE_PARSE_INT: u64 = 18
+priv const ROUTINE_STORE_ELEMENT: u64 = 19
+priv const ROUTINE_MISSING: u64 = 20
+priv const ROUTINE_COMPUTE: u64 = 21
+priv const COMPUTED: u64 = 30
+priv const ROUTINES: u64 = 51
 
 priv const SPARE_OBJECTS: u32 = 1024
 priv const SPARE_CELLS: u32 = 1024
 priv const SPARE_BLOCKS: u32 = 256
 priv const SPARE_START: u32 = 1792
-priv const LARGEST_SPARE: u32 = 4
+priv const LARGEST_SPARE: u32 = 6
+priv const STRINGS_START: u32 = 3584
+priv const SPARE_STRINGS: u32 = 1024
+priv const CLOSURES_START: u32 = 4608
+priv const SPARE_CLOSURES: u32 = 1024
+priv const MARKS_START: u32 = 5632
+priv const MOST_MARKS: u32 = 1024
+priv const SPARE_WORDS: u64 = 7680
+priv const SMALL_LIST: u32 = 128
+priv const LARGEST_GAP: u32 = 64
+priv const LONGEST_TEXT_SHIFT: u32 = 24
 
 priv const OBJECT_EXTENSIBLE: u32 = 1
 priv const OBJECT_INDEXED: u32 = 2
@@ -186,6 +221,9 @@ priv const DOUBLE_FROM_BITS: u32 = 0x9e67_0000
 priv const BITS_FROM_DOUBLE: u32 = 0x9e66_0000
 priv const COMPARE_DOUBLE: u32 = 0x1e60_2000
 priv const RETURN: u32 = 0xd65f_03c0
+priv const STORE_WORD_INDEXED: u32 = 0xb820_7800
+priv const COMPARE_SIGNED: u32 = 0x7100_001f
+priv const DIVIDE: u32 = 0x9ac0_0800
 
 @derive(Copy)
 priv struct Departure {
@@ -215,12 +253,6 @@ pub struct Context {
   constructor: u64 = 0
   arguments: u64 = 0
   values: Value = UNDEFINED
-  spare_objects: u64 = 0
-  spare_cells: u64 = 0
-  spare_pairs: u64 = 0
-  spare_fours: u64 = 0
-  spare_eights: u64 = 0
-  spare_sixteens: u64 = 0
   caches: u64 = 0
   ages: u64 = 0
   closures: u64 = 0
@@ -242,6 +274,31 @@ pub struct Context {
   stack_start: u64 = 0
   stack_limit: u64 = 0
   record_limit: u64 = 0
+  marks: u64 = 0
+  grow_elements: u64 = 0
+  grow_slots: u64 = 0
+  held: u64 = 0
+  kept: u64 = 0
+  pushed: u64 = 0
+  maker: Value = UNDEFINED
+  halves: u64 = 0
+  function_shape: u64 = 0
+  lazy_shape: u64 = 0
+  aliases: u64 = 0
+  store_element: u64 = 0
+  missing: u64 = 0
+  value: Value = UNDEFINED
+  index: u64 = 0
+  spare_objects: u64 = 0
+  spare_cells: u64 = 0
+  spare_pairs: u64 = 0
+  spare_fours: u64 = 0
+  spare_eights: u64 = 0
+  spare_sixteens: u64 = 0
+  spare_thirties: u64 = 0
+  spare_sixties: u64 = 0
+  spare_strings: u64 = 0
+  spare_closures: u64 = 0
 }
 
 @repr(C)
@@ -392,8 +449,9 @@ pub fn Builder.arithmetic(mut m: Builder, op: Opcode, place: u16) {
     m.a.jump(done)
   }
   m.a.bind(double)
-  m.to_double(0, 1, exit)
-  m.to_double(1, 3, exit)
+  let text = if op == .Add { m.a.label() } else { exit }
+  m.to_double(0, 1, text)
+  m.to_double(1, 3, text)
   m.a.three(match op {
     .Add => 0x1e60_2800
     .Subtract => 0x1e60_3800
@@ -401,6 +459,113 @@ pub fn Builder.arithmetic(mut m: Builder, op: Opcode, place: u16) {
     _ => 0x1e60_1800
   }, 0, 0, 1)
   m.write_double(place)
+  if op == .Add {
+    m.a.jump(done)
+    m.a.bind(text)
+    m.join_texts(place, done, exit)
+  }
+  m.a.bind(done)
+}
+
+pub fn Builder.to_text(mut m: Builder, register: u32, exit: ichor.jit.Label) {
+  let ready = m.a.label()
+  m.a.two(TAG_OF, 16, register)
+  m.a.three(0x4b00_0000, 16, 16, INTEGER_TAG)
+  m.a.immediate(COMPARE_BYTE, 0, 16, 2)
+  m.a.branch(.Equal, ready)
+  m.a.branch_nonzero(16, exit)
+  m.a.three(MOVE_WORD, 8, 0, register)
+  m.a.immediate(COMPARE_BYTE, 0, 8, 9)
+  m.a.branch(.Higher, exit)
+  m.a.immediate(0x1100_0000, 8, 8, FIRST_SINGLE + 48)
+  m.a.load(16, TAG_STRING << 48)
+  m.a.three(COMBINE, register, 8, 16)
+  m.a.bind(ready)
+}
+
+pub fn Builder.join_texts(mut m: Builder, place: u16, done: ichor.jit.Label, exit: ichor.jit.Label) {
+  let first = m.a.label()
+  let second = m.a.label()
+  m.to_text(1, exit)
+  m.to_text(3, exit)
+  m.string_length(8, 1)
+  m.a.branch_zero(8, second)
+  m.string_length(28, 3)
+  m.a.branch_zero(28, first)
+  m.a.three(ADD, 28, 28, 8)
+  m.a.two(0xd340_fc00 | LONGEST_TEXT_SHIFT << 16, 8, 28)
+  m.a.branch_nonzero(8, exit)
+  m.require_spare(POOL_STRINGS, 1, exit)
+  m.take_spare(16, POOL_STRINGS, STRINGS_START)
+  m.a.immediate(LOAD, 17, CONTEXT, TABLE_LENGTHS)
+  m.a.three(STORE_WORD_INDEXED, 28, 17, 16)
+  m.a.three(MOVE_WORD, 8, 0, 1)
+  m.a.three(COMBINE | 32 << 10, 8, 8, 3)
+  m.a.immediate(LOAD, 17, CONTEXT, TABLE_HALVES)
+  m.a.three(STORE_INDEXED, 8, 17, 16)
+  m.a.load(8, TAG_STRING << 48)
+  m.a.three(COMBINE, 8, 8, 16)
+  m.write(8, place)
+  m.a.jump(done)
+  m.a.bind(first)
+  m.write(1, place)
+  m.a.jump(done)
+  m.a.bind(second)
+  m.write(3, place)
+}
+
+pub fn Builder.remainder(mut m: Builder, i: Instruction) {
+  let exit = m.exit()
+  let double = m.a.label()
+  let done = m.a.label()
+  let store = m.a.label()
+  let nonzero = m.a.label()
+  m.read(1, i.b)
+  m.read(3, i.c)
+  m.require_integer(1, double)
+  m.require_integer(3, double)
+  m.a.three(COMPARE_WORD, 0, 1, ichor.jit.ZERO)
+  m.a.branch(.Less, double)
+  m.a.three(COMPARE_WORD, 0, 3, ichor.jit.ZERO)
+  m.a.branch(.LessEqual, double)
+  m.a.three(0x1ac0_0800, 16, 1, 3)
+  m.a.emit(0x1b00_8000 | 3 << 16 | 1 << 10 | 16 << 5 | 8)
+  m.write_integer(8, i.a)
+  m.a.jump(done)
+  m.a.bind(double)
+  m.to_double(0, 1, exit)
+  m.to_double(1, 3, exit)
+  m.a.three(0x1e60_1800, 2, 0, 1)
+  m.a.two(0x1e65_c000, 2, 2)
+  m.a.two(0x1e60_c000, 3, 2)
+  m.a.two(BITS_FROM_DOUBLE, 16, 3)
+  m.a.load(8, 0x4340_0000_0000_0000)
+  m.a.three(COMPARE, 0, 16, 8)
+  m.a.branch(.HigherSame, exit)
+  m.a.emit(0x1f40_8000 | 1 << 16 | 2 << 5 | 2)
+  m.a.three(COMPARE_DOUBLE, 0, 2, 2)
+  m.a.branch(.NotEqual, exit)
+  m.a.two(BITS_FROM_DOUBLE, 16, 0)
+  m.a.two(0xd37f_fc00, 16, 16)
+  m.a.two(BITS_FROM_DOUBLE, 8, 2)
+  m.a.three(ADD | 1 << 10, 17, ichor.jit.ZERO, 8)
+  m.a.branch_nonzero(17, nonzero)
+  m.a.three(COMBINE | 63 << 10, 8, ichor.jit.ZERO, 16)
+  m.a.two(DOUBLE_FROM_BITS, 2, 8)
+  m.a.jump(store)
+  m.a.bind(nonzero)
+  m.a.two(0xd37f_fc00, 8, 8)
+  m.a.three(COMPARE_WORD, 0, 8, 16)
+  m.a.branch(.Equal, store)
+  let positive = m.a.label()
+  m.a.two(0x1e60_c000, 1, 1)
+  m.a.branch_zero(16, positive)
+  m.a.two(0x1e61_4000, 1, 1)
+  m.a.bind(positive)
+  m.a.three(0x1e60_2800, 2, 2, 1)
+  m.a.bind(store)
+  m.a.two(0x1e60_4000, 0, 2)
+  m.write_double(i.a)
   m.a.bind(done)
 }
 
@@ -460,10 +625,10 @@ priv fn Builder.same(mut m: Builder, loose: bool, target: ichor.jit.Label, sense
   if loose {
     m.a.three(SUBTRACT, 8, 1, SPECIAL_BITS)
     m.a.immediate(COMPARE_SMALL, 0, 8, 1)
-    m.a.branch(.Higher, exit)
+    m.a.branch(.Higher, different)
     m.a.three(SUBTRACT, 8, 3, SPECIAL_BITS)
     m.a.immediate(COMPARE_SMALL, 0, 8, 1)
-    m.a.branch(.Higher, exit)
+    m.a.branch(.Higher, different)
     m.a.jump(equal)
   } else { m.a.jump(different) }
   m.a.bind(bits)
@@ -615,16 +780,66 @@ pub fn Builder.slot(mut m: Builder, target: u32, object: u32) {
   m.a.three(ADD_WORD, target, 8, 16)
 }
 
-pub fn Builder.check_barrier(mut m: Builder, object: u32, exit: ichor.jit.Label) {
+pub fn Builder.guard_value(mut m: Builder, object: u32, clean: ichor.jit.Label, exit: ichor.jit.Label) {
   m.a.immediate(LOAD_BYTE, 16, object, OBJECT_AGE)
   m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_COLOR)
   m.a.three(COMPARE_WORD, 0, 16, 8)
-  m.a.branch(.Equal, exit)
+  m.a.branch(.NotEqual, clean)
+  m.a.two(TAG_OF, 16, 1)
+  m.a.three(0x4b00_0000, 16, 16, INTEGER_TAG)
+  m.a.immediate(COMPARE_SIGNED, 0, 16, 1)
+  m.a.branch(.LessEqual, clean)
+  m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_MARKS)
+  m.a.immediate(COMPARE_SMALL, 0, 8, MOST_MARKS)
+  m.a.branch(.HigherSame, exit)
+}
+
+pub fn Builder.mark(mut m: Builder, object: u32, entry: ichor.jit.Label) {
+  m.a.immediate(LOAD, 16, CONTEXT, CONTEXT_COLOR)
+  m.a.two(0x321e_0000, 16, 16)
+  m.a.immediate(STORE_BYTE, 16, object, OBJECT_AGE)
+  m.a.load(1, 0)
+  m.a.bind(entry)
+  m.a.immediate(LOAD, 16, CONTEXT, TABLE_SPARE)
+  m.offset(16, 16, MARKS_START * 4)
+  m.a.three(ADD | 3 << 10, 16, 16, 8)
+  m.a.immediate(STORE_WORD, 1, 16, 1)
+  m.a.three(SUBTRACT, 1, object, OBJECTS)
+  m.a.three(DIVIDE, 1, 1, OBJECT_WIDTH)
+  m.a.immediate(STORE_WORD, 1, 16, 0)
+  m.a.immediate(ADD_IMMEDIATE, 8, 8, 1)
+  m.a.immediate(STORE, 8, CONTEXT, CONTEXT_MARKS)
+}
+
+pub fn Builder.guard_object(mut m: Builder, object: u32, exit: ichor.jit.Label) {
+  let clean = m.a.label()
+  let entry = m.a.label()
+  m.guard_value(object, clean, exit)
+  m.mark(object, entry)
+  m.a.bind(clean)
+}
+
+pub fn Builder.guard_element(mut m: Builder, object: u32, place: u32, exit: ichor.jit.Label) {
+  let clean = m.a.label()
+  let entry = m.a.label()
+  let whole = m.a.label()
+  m.guard_value(object, clean, exit)
+  m.a.immediate(LOAD_WORD, 1, object, OBJECT_LENGTH)
+  m.a.immediate(COMPARE_BYTE, 0, 1, SMALL_LIST)
+  m.a.branch(.Lower, whole)
+  if place != 0 {
+    m.a.immediate(LOAD_WORD, 16, object, OBJECT_ELEMENTS)
+    m.a.three(0x4b00_0000, 1, place, 16)
+  }
+  m.a.immediate(0x1100_0000, 1, 1, 1)
+  m.a.jump(entry)
+  m.a.bind(whole)
+  m.mark(object, entry)
+  m.a.bind(clean)
 }
 
 pub fn Builder.get_property(mut m: Builder, i: Instruction, key: Key) {
   let exit = m.exit()
-  let inherited = m.a.label()
   let done = m.a.label()
   m.read(1, i.b)
   if key == m.length {
@@ -685,30 +900,36 @@ pub fn Builder.get_property(mut m: Builder, i: Instruction, key: Key) {
     m.locate(3, 1)
   }
   m.find_cache(key, 0, exit)
+  m.load_found(i.a, exit)
+  m.a.bind(done)
+}
+
+pub fn Builder.load_found(mut m: Builder, place: u16, exit: ichor.jit.Label) {
+  let own = m.a.label()
   m.a.immediate(LOAD_WORD, 1, 17, CACHE_HOLDER / 4)
-  m.a.branch_nonzero(1, inherited)
-  m.slot(8, 3)
-  m.a.three(LOAD_INDEXED, 8, SLOTS, 8)
-  m.write(8, i.a)
-  m.a.jump(done)
-  m.a.bind(inherited)
+  m.a.branch_zero(1, own)
   m.check_fit(exit)
   m.locate(3, 1)
+  m.a.bind(own)
   m.slot(8, 3)
   m.a.three(LOAD_INDEXED, 8, SLOTS, 8)
-  m.write(8, i.a)
-  m.a.bind(done)
+  m.write(8, place)
 }
 
 pub fn Builder.set_property(mut m: Builder, i: Instruction, key: Key) {
   let exit = m.exit()
-  let known = m.a.label()
-  let owned = m.a.label()
-  let done = m.a.label()
   m.read(1, i.a)
   m.object(3, 1, exit)
   m.find_cache(key, 0x155, exit)
-  m.check_barrier(3, exit)
+  m.store_found(i.c, exit)
+}
+
+pub fn Builder.store_found(mut m: Builder, value: u16, exit: ichor.jit.Label) {
+  let known = m.a.label()
+  let owned = m.a.label()
+  let done = m.a.label()
+  m.read(1, value)
+  m.guard_object(3, exit)
   m.a.immediate(LOAD_WORD, 1, 17, CACHE_HOLDER / 4)
   m.a.branch_zero(1, known)
   m.a.emit(0x3100_041f | 1 << 5)
@@ -717,14 +938,14 @@ pub fn Builder.set_property(mut m: Builder, i: Instruction, key: Key) {
   m.append_slot(exit)
   m.a.immediate(LOAD_WORD, 16, 17, CACHE_SLOT / 4)
   m.a.immediate(STORE_WORD, 16, 3, OBJECT_SHAPE)
-  m.read(1, i.c)
+  m.read(1, value)
   m.a.three(STORE_INDEXED, 1, SLOTS, 8)
   m.a.jump(done)
   m.a.bind(owned)
   m.check_epoch(exit)
   m.a.bind(known)
   m.slot(8, 3)
-  m.read(1, i.c)
+  m.read(1, value)
   m.a.three(STORE_INDEXED, 1, SLOTS, 8)
   m.a.bind(done)
 }
@@ -734,22 +955,31 @@ pub fn Builder.append_slot(mut m: Builder, exit: ichor.jit.Label) {
   m.a.branch_zero(16, exit)
   m.a.immediate(LOAD_BYTE, 16, 3, OBJECT_WATCHED)
   m.a.branch_nonzero(16, exit)
+  let grow = m.a.label()
+  let ready = m.a.label()
   m.a.immediate(LOAD_BYTE, 16, 3, OBJECT_ROOM)
-  m.a.branch_zero(16, exit)
   m.a.immediate(LOAD_WORD, 1, 3, OBJECT_COUNT)
+  m.a.branch_zero(16, grow)
   m.a.three(0x1ac0_2400, 8, 1, 16)
-  m.a.branch_nonzero(8, exit)
+  m.a.branch_zero(8, ready)
+  m.a.bind(grow)
+  m.a.three(COMBINE, 28, ichor.jit.ZERO, 3)
+  m.a.immediate(LOAD, 16, CONTEXT, CONTEXT_GROW_SLOTS)
+  m.visit(exit)
+  m.a.three(COMBINE, 3, ichor.jit.ZERO, 28)
+  m.a.immediate(LOAD_WORD, 1, 3, OBJECT_COUNT)
+  m.a.bind(ready)
   m.a.immediate(0x1100_0000, 16, 1, 1)
   m.a.immediate(STORE_WORD, 16, 3, OBJECT_COUNT)
   m.a.immediate(LOAD_WORD, 16, 3, OBJECT_START)
   m.a.three(ADD_WORD, 8, 1, 16)
 }
 
-pub fn Builder.element(mut m: Builder, object: u16, key: u16, typed: ichor.jit.Label, other: ichor.jit.Label, exit: ichor.jit.Label) {
+pub fn Builder.element(mut m: Builder, object: u16, key: u16, typed: ichor.jit.Label, other: ichor.jit.Label, named: ichor.jit.Label, missing: ichor.jit.Label) {
   m.read(1, object)
   m.object(3, 1, other)
   m.read(1, key)
-  m.require_integer(1, exit)
+  m.require_integer(1, named)
   m.a.immediate(LOAD_WORD, 16, 3, OBJECT_LENGTH)
   m.a.three(COMPARE_WORD, 0, 1, 16)
   m.a.branch(.HigherSame, typed)
@@ -757,10 +987,36 @@ pub fn Builder.element(mut m: Builder, object: u16, key: u16, typed: ichor.jit.L
   m.a.three(ADD_WORD, 17, 16, 1)
   m.a.three(LOAD_INDEXED, 8, SLOTS, 17)
   m.a.three(COMPARE, 0, 8, HOLES)
-  m.a.branch(.Equal, exit)
+  m.a.branch(.Equal, missing)
   m.a.two(TAG_OF, 16, 8)
   m.a.three(COMPARE_WORD, 0, 16, CELL_TAG)
-  m.a.branch(.Equal, exit)
+  m.a.branch(.Equal, missing)
+}
+
+pub fn Builder.find_named(mut m: Builder, change: u32, exit: ichor.jit.Label) {
+  m.require_string(exit)
+  m.a.immediate(LOAD, 17, CONTEXT, TABLE_ALIASES)
+  m.a.three(MOVE_WORD, 16, 0, 1)
+  m.a.three(LOAD_WORD_INDEXED, 1, 17, 16)
+  m.a.branch_zero(1, exit)
+  m.a.immediate(LOAD_WORD, 16, 3, OBJECT_SHAPE)
+  m.a.three(0x4a00_0000 | 3 << 10, 8, 16, 1)
+  m.a.three(0x4a40_0000 | 7 << 10, 8, 8, 1)
+  if change != 0 {
+    m.a.load(17, change.to_u64())
+    m.a.three(0x4a00_0000, 8, 8, 17)
+  }
+  m.a.two(0x1200_2400, 8, 8)
+  m.a.three(ADD | 2 << 10, 8, 8, 8)
+  m.a.immediate(LOAD, 17, CONTEXT, TABLE_STUBS)
+  m.a.three(ADD | 3 << 10, 17, 17, 8)
+  m.a.immediate(LOAD, 8, 17, 0)
+  m.a.three(COMPARE, 0, 1, 8)
+  m.a.branch(.NotEqual, exit)
+  m.a.immediate(ADD_IMMEDIATE, 17, 17, 8)
+  m.a.immediate(LOAD_WORD, 8, 17, CACHE_SHAPE / 4)
+  m.a.three(COMPARE_WORD, 0, 16, 8)
+  m.a.branch(.NotEqual, exit)
 }
 
 pub fn Builder.window(mut m: Builder, exit: ichor.jit.Label) {
@@ -799,7 +1055,19 @@ pub fn Builder.get_index(mut m: Builder, i: Instruction) {
   let double = m.a.label()
   let done = m.a.label()
   let text = m.a.label()
-  m.element(i.b, i.c, typed, text, exit)
+  let named = m.a.label()
+  let missing = m.a.label()
+  m.element(i.b, i.c, typed, text, named, missing)
+  m.write(8, i.a)
+  m.a.jump(done)
+  m.a.bind(named)
+  m.find_named(0, exit)
+  m.load_found(i.a, exit)
+  m.a.jump(done)
+  m.a.bind(missing)
+  m.a.three(COMBINE, 28, ichor.jit.ZERO, 3)
+  m.a.immediate(LOAD, 16, CONTEXT, CONTEXT_MISSING)
+  m.visit(exit)
   m.write(8, i.a)
   m.a.jump(done)
   m.a.bind(text)
@@ -810,6 +1078,9 @@ pub fn Builder.get_index(mut m: Builder, i: Instruction) {
   m.write(8, i.a)
   m.a.jump(done)
   m.a.bind(typed)
+  m.a.immediate(LOAD_WORD, 8, 3, 0)
+  m.a.immediate(COMPARE_BYTE, 0, 8, PLAIN_ARRAY)
+  m.a.branch(.Equal, missing)
   m.window(exit)
   m.dispatch()
   m.arm([0x38e1_6a28], integer)
@@ -841,23 +1112,29 @@ pub fn Builder.set_index(mut m: Builder, i: Instruction) {
   let double = m.a.label()
   let ready = m.a.label()
   let done = m.a.label()
-  m.element(i.a, i.b, typed, exit, exit)
-  m.check_barrier(3, exit)
+  let named = m.a.label()
+  let missing = m.a.label()
+  m.element(i.a, i.b, typed, exit, named, missing)
+  m.read(1, i.c)
+  m.guard_element(3, 17, exit)
   m.read(1, i.c)
   m.a.three(STORE_INDEXED, 1, SLOTS, 17)
   m.a.jump(done)
+  m.a.bind(named)
+  m.find_named(0x155, exit)
+  m.store_found(i.c, exit)
+  m.a.jump(done)
+  m.a.bind(missing)
+  m.a.three(COMBINE, 28, ichor.jit.ZERO, 3)
+  m.read(8, i.c)
+  m.a.immediate(STORE, 8, CONTEXT, CONTEXT_VALUE)
+  m.a.immediate(LOAD, 16, CONTEXT, CONTEXT_STORE_ELEMENT)
+  m.visit(exit)
+  m.a.jump(done)
   m.a.bind(typed)
-  let viewed = m.a.label()
   m.a.immediate(LOAD_WORD, 8, 3, 0)
   m.a.immediate(COMPARE_BYTE, 0, 8, PLAIN_ARRAY)
-  m.a.branch(.NotEqual, viewed)
-  m.a.three(COMPARE_WORD, 0, 1, 16)
-  m.a.branch(.NotEqual, exit)
-  m.append(3, exit)
-  m.read(1, i.c)
-  m.a.three(STORE_INDEXED, 1, SLOTS, 8)
-  m.a.jump(done)
-  m.a.bind(viewed)
+  m.a.branch(.Equal, missing)
   m.window(exit)
   m.read(8, i.c)
   m.a.two(TAG_OF, 16, 8)
@@ -897,7 +1174,8 @@ pub fn Builder.set_global(mut m: Builder, i: Instruction) {
   m.a.emit(0x3100_041f | 1 << 5)
   m.a.branch(.Equal, lexical)
   m.locate(3, 1)
-  m.check_barrier(3, exit)
+  m.read(1, i.b)
+  m.guard_object(3, exit)
   m.slot(8, 3)
   m.read(1, i.b)
   m.a.three(STORE_INDEXED, 1, SLOTS, 8)
@@ -937,10 +1215,19 @@ pub fn Builder.to_word(mut m: Builder, register: u32, exit: ichor.jit.Label) {
   let ready = m.a.label()
   m.a.two(TAG_OF, 16, register)
   m.a.three(COMPARE_WORD, 0, 16, INTEGER_TAG)
+  let special = m.a.label()
   m.a.branch(.Equal, ready)
-  m.a.branch(.Higher, exit)
+  m.a.branch(.Higher, special)
   m.a.two(DOUBLE_FROM_BITS, 0, register)
   m.a.two(TO_WRAPPED, register, 0)
+  m.a.jump(ready)
+  m.a.bind(special)
+  m.a.three(0x4b00_0000, 16, 16, INTEGER_TAG)
+  m.a.immediate(COMPARE_BYTE, 0, 16, 1)
+  m.a.branch(.NotEqual, exit)
+  m.a.three(SUBTRACT, register, register, SPECIAL_BITS)
+  m.a.immediate(COMPARE_BYTE, 0, register, 3)
+  m.a.emit(0x1a9f_17e0 | register)
   m.a.bind(ready)
 }
 
@@ -1155,26 +1442,353 @@ pub fn Builder.require_string(mut m: Builder, exit: ichor.jit.Label) {
   m.a.branch(.NotEqual, exit)
 }
 
-pub fn Builder.append(mut m: Builder, object: u32, exit: ichor.jit.Label) {
-  m.a.immediate(LOAD_WORD, 8, object, 0)
+pub fn Builder.require_plain(mut m: Builder, exit: ichor.jit.Label) {
+  m.a.immediate(LOAD_WORD, 8, 28, 0)
   m.a.immediate(COMPARE_BYTE, 0, 8, PLAIN_ARRAY)
   m.a.branch(.NotEqual, exit)
-  m.check_barrier(object, exit)
-  m.a.immediate(LOAD, 8, object, OBJECT_PROTOTYPE)
+  m.a.immediate(LOAD, 8, 28, OBJECT_PROTOTYPE)
   m.a.immediate(LOAD, 16, CONTEXT, CONTEXT_ARRAY)
   m.a.three(COMPARE, 0, 8, 16)
   m.a.branch(.NotEqual, exit)
   m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_ELEMENTAL)
   m.a.branch_zero(8, exit)
-  m.a.immediate(LOAD_BYTE, 16, object, OBJECT_SPAN)
-  m.a.branch_zero(16, exit)
-  m.a.immediate(LOAD_WORD, 1, object, OBJECT_LENGTH)
+}
+
+pub fn Builder.missing_routine(mut m: Builder, fail_label: ichor.jit.Label) {
+  let absent = m.a.label()
+  m.require_plain(fail_label)
+  m.a.three(MOVE_WORD, 1, 0, 1)
+  m.a.three(COMPARE_WORD, 0, 1, ichor.jit.ZERO)
+  m.a.branch(.Less, fail_label)
+  m.a.immediate(LOAD_WORD, 16, 28, OBJECT_LENGTH)
+  m.a.three(COMPARE_WORD, 0, 1, 16)
+  m.a.branch(.HigherSame, absent)
+  m.a.immediate(LOAD_WORD, 16, 28, OBJECT_ELEMENTS)
+  m.a.three(ADD_WORD, 16, 16, 1)
+  m.a.three(LOAD_INDEXED, 8, SLOTS, 16)
+  m.a.three(COMPARE, 0, 8, HOLES)
+  m.a.branch(.NotEqual, fail_label)
+  m.a.bind(absent)
+  m.a.three(COMBINE, 8, ichor.jit.ZERO, SPECIAL_BITS)
+  m.finish_routine()
+}
+
+pub fn Builder.store_routine(mut m: Builder, fail_label: ichor.jit.Label) {
+  let refuse = m.a.label()
+  let clean = m.a.label()
+  let entry = m.a.label()
+  let whole = m.a.label()
+  let inside = m.a.label()
+  let fit = m.a.label()
+  let grow = m.a.label()
+  let fits = m.a.label()
+  let next = m.a.label()
+  let filled = m.a.label()
+  let store = m.a.label()
+  m.a.immediate(STORE, 3, CONTEXT, CONTEXT_PUSHED)
+  m.a.three(MOVE_WORD, 1, 0, 1)
+  m.a.immediate(STORE, 1, CONTEXT, CONTEXT_INDEX)
+  m.require_plain(refuse)
+  m.a.immediate(LOAD, 1, CONTEXT, CONTEXT_VALUE)
+  m.guard_value(28, clean, refuse)
+  m.a.immediate(LOAD_WORD, 1, 28, OBJECT_LENGTH)
+  m.a.immediate(COMPARE_BYTE, 0, 1, SMALL_LIST)
+  m.a.branch(.Lower, whole)
+  m.a.immediate(LOAD, 1, CONTEXT, CONTEXT_INDEX)
+  m.a.immediate(ADD_IMMEDIATE, 1, 1, 1)
+  m.a.jump(entry)
+  m.a.bind(whole)
+  m.mark(28, entry)
+  m.a.bind(clean)
+  m.a.immediate(LOAD, 1, CONTEXT, CONTEXT_INDEX)
+  m.a.immediate(LOAD_WORD, 16, 28, OBJECT_LENGTH)
+  m.a.three(COMPARE_WORD, 0, 1, 16)
+  m.a.branch(.Lower, inside)
+  m.a.three(0x4b00_0000, 8, 1, 16)
+  m.a.immediate(COMPARE_BYTE, 0, 8, LARGEST_GAP)
+  m.a.branch(.HigherSame, refuse)
+  m.a.bind(fit)
+  m.a.immediate(LOAD_BYTE, 16, 28, OBJECT_SPAN)
+  m.a.branch_zero(16, grow)
   m.a.three(0x1ac0_2400, 8, 1, 16)
-  m.a.branch_nonzero(8, exit)
+  m.a.branch_zero(8, fits)
+  m.a.bind(grow)
+  m.a.immediate(LOAD, 16, CONTEXT, CONTEXT_GROW_ELEMENTS)
+  m.visit(refuse)
+  m.a.immediate(LOAD, 1, CONTEXT, CONTEXT_INDEX)
+  m.a.jump(fit)
+  m.a.bind(fits)
+  m.a.immediate(LOAD_WORD, 17, 28, OBJECT_LENGTH)
+  m.a.immediate(LOAD_WORD, 16, 28, OBJECT_ELEMENTS)
+  m.a.bind(next)
+  m.a.three(COMPARE_WORD, 0, 17, 1)
+  m.a.branch(.Equal, filled)
+  m.a.three(ADD_WORD, 8, 16, 17)
+  m.a.three(STORE_INDEXED, HOLES, SLOTS, 8)
+  m.a.immediate(0x1100_0000, 17, 17, 1)
+  m.a.jump(next)
+  m.a.bind(filled)
+  m.a.immediate(0x1100_0000, 17, 1, 1)
+  m.a.immediate(STORE_WORD, 17, 28, OBJECT_LENGTH)
+  m.a.three(ADD_WORD, 16, 16, 1)
+  m.a.jump(store)
+  m.a.bind(inside)
+  m.a.immediate(LOAD_WORD, 16, 28, OBJECT_ELEMENTS)
+  m.a.three(ADD_WORD, 16, 16, 1)
+  m.a.three(LOAD_INDEXED, 8, SLOTS, 16)
+  m.a.three(COMPARE, 0, 8, HOLES)
+  m.a.branch(.NotEqual, refuse)
+  m.a.bind(store)
+  m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_VALUE)
+  m.a.three(STORE_INDEXED, 8, SLOTS, 16)
+  m.a.load(8, 0)
+  m.a.immediate(LOAD, 3, CONTEXT, CONTEXT_PUSHED)
+  m.finish_routine()
+  m.a.bind(refuse)
+  m.a.immediate(LOAD, 3, CONTEXT, CONTEXT_PUSHED)
+  m.a.jump(fail_label)
+}
+
+pub fn Builder.add_element(mut m: Builder, exit: ichor.jit.Label) {
+  let grow = m.a.label()
+  let ready = m.a.label()
+  m.guard_element(28, 0, exit)
+  m.a.immediate(LOAD_BYTE, 16, 28, OBJECT_SPAN)
+  m.a.immediate(LOAD_WORD, 1, 28, OBJECT_LENGTH)
+  m.a.branch_zero(16, grow)
+  m.a.three(0x1ac0_2400, 8, 1, 16)
+  m.a.branch_zero(8, ready)
+  m.a.bind(grow)
+  m.a.immediate(LOAD, 16, CONTEXT, CONTEXT_GROW_ELEMENTS)
+  m.visit(exit)
+  m.a.immediate(LOAD_WORD, 1, 28, OBJECT_LENGTH)
+  m.a.bind(ready)
   m.a.immediate(0x1100_0000, 16, 1, 1)
-  m.a.immediate(STORE_WORD, 16, object, OBJECT_LENGTH)
-  m.a.immediate(LOAD_WORD, 8, object, OBJECT_ELEMENTS)
+  m.a.immediate(STORE_WORD, 16, 28, OBJECT_LENGTH)
+  m.a.immediate(LOAD_WORD, 8, 28, OBJECT_ELEMENTS)
   m.a.three(ADD_WORD, 8, 8, 1)
+}
+
+pub fn Builder.grow_routine(mut m: Builder, room: u32, start: u32, count: u32) {
+  let first = m.a.label()
+  let next = m.a.label()
+  let copied = m.a.label()
+  let finished = m.a.label()
+  let refuse = m.a.label()
+  m.a.immediate(STORE, 17, CONTEXT, CONTEXT_HELD)
+  m.a.immediate(STORE, 3, CONTEXT, CONTEXT_KEPT)
+  m.a.immediate(LOAD_BYTE, 1, 28, room)
+  m.a.immediate(COMPARE_BYTE, 0, 1, LARGEST_SPARE)
+  m.a.branch(.HigherSame, refuse)
+  m.a.three(ADD | 3 << 10, 17, CONTEXT, 1)
+  m.a.branch_zero(1, first)
+  m.a.immediate(LOAD, 8, 17, CONTEXT_SPARE + 1)
+  m.a.immediate(COMPARE_SMALL, 0, 8, SPARE_BLOCKS)
+  m.a.branch(.HigherSame, refuse)
+  m.a.bind(first)
+  m.a.immediate(LOAD, 8, 17, CONTEXT_SPARE + 2)
+  m.a.branch_zero(8, refuse)
+  m.a.immediate(0x1100_0000, 1, 1, 1)
+  m.take_block(16, 1)
+  m.a.immediate(STORE_BYTE, 1, 28, room)
+  m.a.immediate(LOAD_WORD, 17, 28, count)
+  m.a.bind(next)
+  m.a.branch_zero(17, copied)
+  m.a.immediate(0x5100_0000, 17, 17, 1)
+  m.a.immediate(LOAD_WORD, 8, 28, start)
+  m.a.three(ADD_WORD, 8, 8, 17)
+  m.a.three(LOAD_INDEXED, 8, SLOTS, 8)
+  m.a.three(ADD_WORD, 3, 16, 17)
+  m.a.three(STORE_INDEXED, 8, SLOTS, 3)
+  m.a.jump(next)
+  m.a.bind(copied)
+  m.a.immediate(LOAD_WORD, 8, 28, start)
+  m.a.immediate(STORE_WORD, 16, 28, start)
+  m.a.immediate(0x5100_0000, 1, 1, 1)
+  m.a.branch_zero(1, finished)
+  m.a.three(ADD | 3 << 10, 17, CONTEXT, 1)
+  m.a.immediate(LOAD, 16, 17, CONTEXT_SPARE + 1)
+  m.a.immediate(ADD_IMMEDIATE, 3, 16, 1)
+  m.a.immediate(STORE, 3, 17, CONTEXT_SPARE + 1)
+  m.a.three(ADD | 8 << 10, 16, 16, 1)
+  m.a.immediate(ADD_IMMEDIATE, 16, 16, SPARE_START)
+  m.a.immediate(LOAD, 17, CONTEXT, TABLE_SPARE)
+  m.a.three(STORE_WORD_INDEXED, 8, 17, 16)
+  m.a.bind(finished)
+  m.a.load(8, 0)
+  m.a.immediate(LOAD, 17, CONTEXT, CONTEXT_HELD)
+  m.a.immediate(LOAD, 3, CONTEXT, CONTEXT_KEPT)
+  m.finish_routine()
+  m.a.bind(refuse)
+  m.a.three(COMBINE, 8, ichor.jit.ZERO, HOLES)
+  m.a.immediate(LOAD, 17, CONTEXT, CONTEXT_HELD)
+  m.finish_routine()
+}
+
+pub fn Builder.pop_routine(mut m: Builder, fail_label: ichor.jit.Label) {
+  let empty = m.a.label()
+  m.a.immediate(LOAD, 1, 17, 0)
+  m.object(28, 1, fail_label)
+  m.a.immediate(LOAD_WORD, 8, 28, 0)
+  m.a.immediate(COMPARE_BYTE, 0, 8, PLAIN_ARRAY)
+  m.a.branch(.NotEqual, fail_label)
+  m.a.immediate(LOAD_WORD, 1, 28, OBJECT_LENGTH)
+  m.a.branch_zero(1, empty)
+  m.a.immediate(0x5100_0000, 1, 1, 1)
+  m.a.immediate(LOAD_WORD, 16, 28, OBJECT_ELEMENTS)
+  m.a.three(ADD_WORD, 16, 16, 1)
+  m.a.three(LOAD_INDEXED, 8, SLOTS, 16)
+  m.a.three(COMPARE, 0, 8, HOLES)
+  m.a.branch(.Equal, fail_label)
+  m.a.two(TAG_OF, 16, 8)
+  m.a.three(COMPARE_WORD, 0, 16, CELL_TAG)
+  m.a.branch(.Equal, fail_label)
+  m.a.immediate(STORE_WORD, 1, 28, OBJECT_LENGTH)
+  m.finish_routine()
+  m.a.bind(empty)
+  m.a.three(COMBINE, 8, ichor.jit.ZERO, SPECIAL_BITS)
+  m.finish_routine()
+}
+
+pub fn Builder.parse_routine(mut m: Builder, fail_label: ichor.jit.Label) {
+  let ready = m.a.label()
+  let double = m.a.label()
+  m.a.branch_zero(28, fail_label)
+  m.a.immediate(COMPARE_BYTE, 0, 28, 1)
+  m.a.branch(.Equal, ready)
+  m.a.immediate(LOAD, 8, 17, 2)
+  m.a.load(16, Value.integer(10).bits)
+  m.a.three(COMPARE, 0, 8, 16)
+  m.a.branch(.NotEqual, fail_label)
+  m.a.bind(ready)
+  m.a.immediate(LOAD, 8, 17, 1)
+  m.require_integer(8, double)
+  m.finish_routine()
+  m.a.bind(double)
+  m.a.branch(.Higher, fail_label)
+  m.a.two(DOUBLE_FROM_BITS, 0, 8)
+  m.a.two(0x1e65_c000, 1, 0)
+  m.a.two(TO_WORD, 8, 0)
+  m.a.two(TO_DOUBLE, 2, 8)
+  m.a.three(COMPARE_DOUBLE, 0, 1, 2)
+  m.a.branch(.NotEqual, fail_label)
+  m.a.branch_zero(8, fail_label)
+  m.a.three(COMBINE, 8, 8, INTEGER_BITS)
+  m.finish_routine()
+}
+
+pub fn Builder.compute_routine(mut m: Builder, magic: u32, address: u64, fail_label: ichor.jit.Label) {
+  if address == 0 {
+    m.a.jump(fail_label)
+    return
+  }
+  let count: u32 = if magic >= 28 { 2 } else { 1 }
+  m.a.immediate(COMPARE_BYTE, 0, 28, count)
+  m.a.branch(.Lower, fail_label)
+  m.a.immediate(LOAD, 8, 17, 1)
+  m.to_double(0, 8, fail_label)
+  if count == 2 {
+    m.a.immediate(LOAD, 8, 17, 2)
+    m.to_double(1, 8, fail_label)
+  }
+  let pairs: [(u32, u32); 8] = [(0, 2), (3, 4), (5, 6), (7, 9), (10, 11), (12, 13), (14, 15), (30, 31)]
+  m.a.emit(0xd102_03ff)
+  for i in 0..pairs.len() { m.a.emit(0xa900_0000 | (i * 2).to_u32() << 15 | pairs[i].1 << 10 | 31 << 5 | pairs[i].0) }
+  m.a.load(0, magic.to_u64())
+  m.a.load(16, address)
+  m.a.two(0xd63f_0000, 0, 16)
+  for i in 0..pairs.len() { m.a.emit(0xa940_0000 | (i * 2).to_u32() << 15 | pairs[i].1 << 10 | 31 << 5 | pairs[i].0) }
+  m.a.emit(0x9102_03ff)
+  m.box_double()
+  m.finish_routine()
+}
+
+pub fn Builder.fill_shape(mut m: Builder, exit: ichor.jit.Label) {
+  let ready = m.a.label()
+  m.a.immediate(LOAD_WORD, 16, 3, OBJECT_SHAPE)
+  m.a.immediate(LOAD_WORD, 8, CONTEXT, CONTEXT_CONSTRUCTOR * 2)
+  m.a.three(COMPARE_WORD, 0, 16, 8)
+  m.a.branch(.Equal, ready)
+  m.cache()
+  m.a.immediate(LOAD_WORD, 8, 17, CACHE_SHAPE / 4)
+  m.a.three(COMPARE_WORD, 0, 16, 8)
+  m.a.branch(.NotEqual, exit)
+  m.a.bind(ready)
+}
+
+pub fn Builder.make_function(mut m: Builder, program: Program, i: Instruction) {
+  let code = program.codes[m.code.to_u64()].functions[i.b.to_u64()]
+  let source: view Code = program.codes[code.to_u64()]
+  let count = source.captures.len()
+  let class: u32 = if count == 0 { 0 } else { room_for(count).to_u32() }
+  if source.generator || source.asynchronous || class > LARGEST_SPARE {
+    m.leave(m.pc.to_u32())
+    return
+  }
+  let constructs = source.kind == .Normal
+  let room: u32 = if constructs { 2 } else { 1 }
+  let exit = m.exit()
+  m.require_spare(0, 1, exit)
+  m.require_spare(POOL_CLOSURES, 1, exit)
+  m.require_spare(room + 1, 2, exit)
+  if class > 0 { m.require_spare(class + 1, 1, exit) }
+  m.take_object(KIND_CLOSURE, CONTEXT_FUNCTION)
+  m.a.immediate(LOAD, 8, CONTEXT, if constructs { CONTEXT_LAZY_SHAPE } else { CONTEXT_FUNCTION_SHAPE })
+  m.a.immediate(STORE_WORD, 8, 3, OBJECT_SHAPE)
+  m.a.load(1, room.to_u64())
+  m.a.immediate(STORE_BYTE, 1, 3, OBJECT_ROOM)
+  m.take_block(16, 1)
+  m.a.immediate(STORE_WORD, 16, 3, OBJECT_START)
+  m.a.load(8, if constructs { 3 } else { 2 })
+  m.a.immediate(STORE_WORD, 8, 3, OBJECT_COUNT)
+  m.a.three(ADD | 3 << 10, 17, SLOTS, 16)
+  m.a.load(8, Value.count(source.length.to_u64()).bits)
+  m.a.immediate(STORE, 8, 17, 0)
+  m.a.load(8, source.name.bits)
+  m.a.immediate(STORE, 8, 17, 1)
+  if constructs {
+    m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_PLAIN)
+    m.a.immediate(STORE, 8, 17, 2)
+  }
+  m.take_spare(16, POOL_CLOSURES, CLOSURES_START)
+  m.a.immediate(STORE, 16, 3, OBJECT_DATA)
+  m.a.three(ADD | 1 << 10, 16, 16, 16)
+  m.a.three(ADD | 3 << 10, 3, CLOSURES, 16)
+  m.a.load(8, code.to_u64())
+  m.a.immediate(STORE, 8, 3, 0)
+  m.a.load(8, count | class.to_u64() << 32)
+  m.a.immediate(STORE, 8, 3, 1)
+  m.a.immediate(STORE, SPECIAL_BITS, 3, 2)
+  if class > 0 {
+    m.a.load(1, class.to_u64())
+    m.take_block(16, 1)
+    m.a.immediate(STORE_WORD, 16, 3, CLOSURE_START)
+    m.a.three(ADD | 3 << 10, 1, SLOTS, 16)
+    let nested = false
+    for capture in source.captures { if !capture.local { nested = true } }
+    if nested {
+      m.a.immediate(LOAD, 17, RECORD, RECORD_CALLEE)
+      m.locate(17, 17)
+      m.closure(17, 17)
+      m.a.immediate(LOAD_WORD, 17, 17, CLOSURE_START)
+      m.a.three(ADD | 3 << 10, 17, SLOTS, 17)
+    }
+    for k in 0..count {
+      if source.captures[k].local { m.read(8, source.captures[k].index) } else { m.a.immediate(LOAD, 8, 17, source.captures[k].index.to_u32()) }
+      m.a.immediate(STORE, 8, 1, k.to_u32())
+    }
+  }
+  m.write_object(i.a)
+}
+
+pub fn Builder.new_list(mut m: Builder, i: Instruction, exit: ichor.jit.Label) {
+  m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_MAKER)
+  m.a.three(COMPARE, 0, 1, 8)
+  m.a.branch(.NotEqual, exit)
+  m.require_spare(0, 1, exit)
+  m.take_object(KIND_ARRAY, CONTEXT_ARRAY)
+  m.write_object(i.a)
+  m.a.jump(m.at(m.pc + 1))
 }
 
 pub fn Builder.finish_routine(mut m: Builder) { m.a.two(JUMP_REGISTER, 0, 3) }
@@ -1439,7 +2053,7 @@ pub fn Builder.apply_list(mut m: Builder, i: Instruction, exit: ichor.jit.Label)
   m.finish_record(i.a, false)
 }
 
-pub fn Builder.routine(mut m: Builder, routine: u64, fail_label: ichor.jit.Label) {
+pub fn Builder.routine(mut m: Builder, routine: u64, compute: u64, fail_label: ichor.jit.Label) {
   if routine == ROUTINE_CHAR_AT || routine == ROUTINE_CODE_AT {
     let outside = m.a.label()
     m.a.branch_zero(28, fail_label)
@@ -1465,15 +2079,23 @@ pub fn Builder.routine(mut m: Builder, routine: u64, fail_label: ichor.jit.Label
     m.finish_single(fail_label)
   } else if routine == ROUTINE_PUSH {
     m.require_count(1, fail_label)
+    let refuse = m.a.label()
+    m.a.immediate(STORE, 3, CONTEXT, CONTEXT_PUSHED)
     m.a.immediate(LOAD, 1, 17, 0)
     m.object(28, 1, fail_label)
-    m.append(28, fail_label)
+    m.a.immediate(LOAD, 1, 17, 1)
+    m.require_plain(refuse)
+    m.add_element(refuse)
+    m.a.immediate(LOAD, 3, CONTEXT, CONTEXT_PUSHED)
     m.a.immediate(LOAD, 16, 17, 1)
     m.a.three(STORE_INDEXED, 16, SLOTS, 8)
     m.a.immediate(0x1100_0000, 8, 1, 1)
     m.a.three(COMBINE, 8, 8, INTEGER_BITS)
     m.finish_routine()
-  } else if routine == ROUTINE_IMUL {
+    m.a.bind(refuse)
+    m.a.immediate(LOAD, 3, CONTEXT, CONTEXT_PUSHED)
+    m.a.jump(fail_label)
+  } else if routine == ROUTINE_GROW_ELEMENTS { m.grow_routine(OBJECT_SPAN, OBJECT_ELEMENTS, OBJECT_LENGTH) } else if routine == ROUTINE_GROW_SLOTS { m.grow_routine(OBJECT_ROOM, OBJECT_START, OBJECT_COUNT) } else if routine == ROUTINE_POP { m.pop_routine(fail_label) } else if routine == ROUTINE_PARSE_INT { m.parse_routine(fail_label) } else if routine == ROUTINE_STORE_ELEMENT { m.store_routine(fail_label) } else if routine == ROUTINE_MISSING { m.missing_routine(fail_label) } else if routine >= ROUTINE_COMPUTE { m.compute_routine((routine - ROUTINE_COMPUTE).to_u32(), compute, fail_label) } else if routine == ROUTINE_IMUL {
     m.require_count(2, fail_label)
     m.a.immediate(LOAD, 1, 17, 1)
     m.a.immediate(LOAD, 8, 17, 2)
@@ -1494,13 +2116,13 @@ pub fn Builder.routine(mut m: Builder, routine: u64, fail_label: ichor.jit.Label
   } else if routine == ROUTINE_MATCH { m.match_routine(fail_label) } else { m.math_routine(routine, fail_label) }
 }
 
-priv fn build_routines() -> Option<Translation> {
+priv fn build_routines(compute: u64) -> Option<Translation> {
   let m = Builder { first: 0, code: 0, registers: 0, keys: 0, length: Key.name(0), call: Key.name(0), apply: Key.name(0), plain: false }
   let fail_label = m.a.label()
   let entries: Vec<u32> = []
   for routine in 0..ROUTINES {
     entries.push(m.a.words.len().to_u32() * 4)
-    m.routine(routine, fail_label)
+    m.routine(routine, compute, fail_label)
   }
   m.a.bind(fail_label)
   m.a.three(COMBINE, 8, ichor.jit.ZERO, HOLES)
@@ -1513,7 +2135,8 @@ priv fn routine_of(native: NativeFunction) -> u64 {
   match native.id {
     .String => if native.magic == 0 { ROUTINE_CHAR_AT } else if native.magic == 1 { ROUTINE_CODE_AT } else { ROUTINES }
     .StringCodes => if native.magic == 0 { ROUTINE_FROM_CODE } else { ROUTINES }
-    .Array => if native.magic == 0 { ROUTINE_PUSH } else { ROUTINES }
+    .Array => if native.magic == 0 { ROUTINE_PUSH } else if native.magic == 1 { ROUTINE_POP } else { ROUTINES }
+    .ParseInt => ROUTINE_PARSE_INT
     .Math => match native.magic {
       0 => ROUTINE_ABS
       8 => ROUTINE_CEIL
@@ -1524,7 +2147,7 @@ priv fn routine_of(native: NativeFunction) -> u64 {
       30 => ROUTINE_IMUL
       31 => ROUTINE_MAX
       32 => ROUTINE_MIN
-      _ => ROUTINES
+      _ => if native.magic.to_u64() < COMPUTED { ROUTINE_COMPUTE + native.magic.to_u64() } else { ROUTINES }
     }
     _ => ROUTINES
   }
@@ -1612,11 +2235,17 @@ pub fn Builder.construct(mut m: Builder, i: Instruction) {
   let exit = m.exit()
   let empty = m.a.label()
   let ready = m.a.label()
-  m.find_target(i.b, exit)
-  m.a.immediate(LOAD_WORD, 16, 3, OBJECT_SHAPE)
-  m.a.immediate(LOAD_WORD, 8, CONTEXT, CONTEXT_CONSTRUCTOR * 2)
-  m.a.three(COMPARE_WORD, 0, 16, 8)
-  m.a.branch(.NotEqual, exit)
+  let closure = m.a.label()
+  m.read(1, i.b)
+  m.object(3, 1, exit)
+  m.a.immediate(LOAD_BYTE, 16, 3, OBJECT_KIND)
+  m.a.immediate(COMPARE_BYTE, 0, 16, KIND_CLOSURE)
+  m.a.branch(.Equal, closure)
+  if i.c == 0 { m.new_list(i, exit) } else { m.a.jump(exit) }
+  m.a.bind(closure)
+  m.fill_shape(exit)
+  m.closure(17, 3)
+  m.a.immediate(LOAD_WORD, 17, 17, CLOSURE_CODE)
   m.a.immediate(LOAD_WORD, 16, 3, OBJECT_START)
   m.a.immediate(0x1100_0000, 16, 16, PROTOTYPE_SLOT)
   m.a.three(LOAD_INDEXED, 1, SLOTS, 16)
@@ -1740,19 +2369,11 @@ pub fn Builder.new_cell(mut m: Builder, i: Instruction) {
 pub fn Builder.push_element(mut m: Builder, i: Instruction) {
   let exit = m.exit()
   m.read(1, i.a)
-  m.object(3, 1, exit)
-  m.check_barrier(3, exit)
-  m.a.immediate(LOAD_BYTE, 16, 3, OBJECT_SPAN)
-  m.a.branch_zero(16, exit)
-  m.a.immediate(LOAD_WORD, 1, 3, OBJECT_LENGTH)
-  m.a.three(0x1ac0_2400, 8, 1, 16)
-  m.a.branch_nonzero(8, exit)
-  m.a.immediate(0x1100_0000, 16, 1, 1)
-  m.a.immediate(STORE_WORD, 16, 3, OBJECT_LENGTH)
-  m.a.immediate(LOAD_WORD, 16, 3, OBJECT_ELEMENTS)
-  m.a.three(ADD_WORD, 16, 1, 16)
-  m.read(8, i.b)
-  m.a.three(STORE_INDEXED, 8, SLOTS, 16)
+  m.object(28, 1, exit)
+  m.read(1, i.b)
+  m.add_element(exit)
+  m.read(1, i.b)
+  m.a.three(STORE_INDEXED, 1, SLOTS, 8)
 }
 
 pub fn Builder.define_property(mut m: Builder, i: Instruction) {
@@ -1764,7 +2385,8 @@ pub fn Builder.define_property(mut m: Builder, i: Instruction) {
   m.a.immediate(LOAD_WORD, 8, 17, CACHE_SHAPE / 4)
   m.a.three(COMPARE_WORD, 0, 16, 8)
   m.a.branch(.NotEqual, exit)
-  m.check_barrier(3, exit)
+  m.read(1, i.c)
+  m.guard_object(3, exit)
   m.append_slot(exit)
   m.a.immediate(LOAD_WORD, 16, 17, CACHE_SLOT / 4)
   m.a.immediate(STORE_WORD, 16, 3, OBJECT_SHAPE)
@@ -1782,10 +2404,7 @@ pub fn Builder.instance_of(mut m: Builder, i: Instruction) {
   m.a.immediate(LOAD_BYTE, 16, 3, OBJECT_KIND)
   m.a.immediate(COMPARE_BYTE, 0, 16, KIND_CLOSURE)
   m.a.branch(.NotEqual, exit)
-  m.a.immediate(LOAD_WORD, 16, 3, OBJECT_SHAPE)
-  m.a.immediate(LOAD_WORD, 8, CONTEXT, CONTEXT_CONSTRUCTOR * 2)
-  m.a.three(COMPARE_WORD, 0, 16, 8)
-  m.a.branch(.NotEqual, exit)
+  m.fill_shape(exit)
   m.a.immediate(LOAD, 16, 3, OBJECT_PROTOTYPE)
   m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_FUNCTION)
   m.a.three(COMPARE, 0, 16, 8)
@@ -1957,20 +2576,8 @@ priv fn translate(mut m: Builder, program: Program, i: Instruction) {
       m.require_integer(1, exit)
       m.arithmetic(plain_op(i.op), i.a)
     }
-    .Remainder => {
-      let exit = m.exit()
-      m.read(1, i.b)
-      m.read(3, i.c)
-      m.require_integer(1, exit)
-      m.require_integer(3, exit)
-      m.a.three(COMPARE_WORD, 0, 1, ichor.jit.ZERO)
-      m.a.branch(.Less, exit)
-      m.a.three(COMPARE_WORD, 0, 3, ichor.jit.ZERO)
-      m.a.branch(.LessEqual, exit)
-      m.a.three(0x1ac0_0800, 16, 1, 3)
-      m.a.emit(0x1b00_8000 | 3 << 16 | 1 << 10 | 16 << 5 | 8)
-      m.write_integer(8, i.a)
-    }
+    .Remainder => m.remainder(i)
+    .Closure => m.make_function(program, i)
     .BitAnd | .BitOr | .BitXor | .ShiftLeft | .ShiftRight | .ShiftRightUnsigned => {
       m.read(1, i.b)
       m.read(3, i.c)

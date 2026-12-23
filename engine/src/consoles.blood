@@ -60,7 +60,7 @@ priv fn log_after(mut vm: Vm, level: Level, prefix: str, call: Call) {
   for i in 1..std.num.max(call.count, 1) {
     shown.add(.Plain, " ")
     let value = argument(vm, call, i)
-    if value.is_string() { shown.add(.Plain, std.text.from_utf8_lossy(vm.heap.text(value))) } else { shown.append(inspect(mut vm, value, 4, 0)) }
+    if value.is_string() { shown.add(.Plain, vm.heap.readable(value)) } else { shown.append(inspect(mut vm, value, 4, 0)) }
   }
   write_line(mut vm, level, move shown)
 }
@@ -79,7 +79,7 @@ priv fn own_entries(mut vm: Vm, object: Value) -> Vec<(str, Value)> fails { Thro
     if key.is_symbol() { continue }
     if raw_slot(mut vm, object.id(), key) is .Some(slot) && slot.flags & ENUMERABLE != 0 {
       let name = vm.heap.key_text(key)
-      entries.push((std.text.from_utf8_lossy(vm.heap.text(name)), read_slot(mut vm, slot, object)?))
+      entries.push((vm.heap.readable(name), read_slot(mut vm, slot, object)?))
     }
   }
   entries

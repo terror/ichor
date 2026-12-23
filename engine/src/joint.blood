@@ -116,7 +116,7 @@ priv fn joint_mode(mut vm: Vm, options: Value) -> i32 fails { Throw } {
   let mode = get(mut vm, options, vm.heap.name("mode"))?
   if mode == UNDEFINED { return 0 }
   if mode.is_string() {
-    let text = std.text.from_utf8_lossy(vm.heap.text(mode))
+    let text = vm.heap.readable(mode)
     if text == "shortest" { return 0 }
     if text == "longest" { return 1 }
     if text == "strict" { return 2 }
@@ -283,7 +283,7 @@ priv fn chunk_size(mut vm: Vm, call: Call) -> f64 fails { Throw } {
 priv fn allows_partial(mut vm: Vm, value: Value) -> bool fails { Throw } {
   if value == UNDEFINED { return false }
   if value.is_string() {
-    let text = std.text.from_utf8_lossy(vm.heap.text(value))
+    let text = vm.heap.readable(value)
     if text == "only-full" { return false }
     if text == "allow-partial" { return true }
   }

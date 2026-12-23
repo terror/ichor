@@ -303,7 +303,7 @@ priv fn regexp_flag(mut vm: Vm, call: Call) -> Value fails { Throw } {
 
 priv fn regexp_text(mut vm: Vm, value: Value) -> str {
   let index = vm.heap.objects[value.id().to_u64()].data
-  let source = std.text.from_utf8_lossy(vm.heap.text(vm.patterns[index].source))
-  let flags = std.text.from_utf8_lossy(vm.heap.text(vm.patterns[index].flags))
+  let source = vm.heap.readable(vm.patterns[index].source)
+  let flags = vm.heap.readable(vm.patterns[index].flags)
   if source.is_empty() { "/(?:)/$flags" } else { "/$source/$flags" }
 }

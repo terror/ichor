@@ -349,7 +349,7 @@ priv fn import_options(mut vm: Vm, options: Value) -> ModuleType fails { Throw }
       let value = get(mut vm, attributes, key)?
       if !value.is_string() { fail type_error(mut vm, "Import attribute values must be strings") }
       let name = key_display(mut vm, key)
-      let text = std.text.from_utf8_lossy(vm.heap.text(value))
+      let text = vm.heap.readable(value)
       if name == "type" { kind = module_type(text) }
       if name != "type" { unknown = name } else if kind == .Script { unknown = text }
     }
@@ -891,6 +891,10 @@ priv fn module_settled(mut vm: Vm, base: u64) -> Step {
   for i in counter(vm, base + INDEX)..vm.heap.element_count(list) {
     let module = vm.heap.element(list, i).to_integer().to_u32()
     if vm.modules[module.to_u64()].state == .Evaluated { continue }
+    if vm.modules[module.to_u64()].synthetic {
+      complete_module(mut vm, module)
+      continue
+    }
     vm.stack[base + INDEX] = Value.count(i)
     return stage_module(mut vm, base, module)
   }

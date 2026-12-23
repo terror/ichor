@@ -4,8 +4,6 @@ pub struct Text {
   pub length: u32
   priv bytes: Vec<u8>
   priv units: Vec<u16>
-  priv left: u32 = 0
-  priv right: u32 = 0
   priv next: u32 = 0
   priv hash: u64 = 0
   pub interned: bool = false
@@ -28,7 +26,7 @@ pub fn Text.unit(text: Text, index: u64) -> u32 {
   if text.units.is_empty() { text.bytes[index].to_u32() } else { text.units[index].to_u32() }
 }
 
-priv fn is_rope(text: Text) -> bool { text.left != 0 }
+pub fn Heap.is_rope(heap: Heap, id: u64) -> bool { heap.halves[id] != 0 }
 
 pub fn utf16_units(source: [u8]) -> Vec<u16> {
   let units = Vec.with_capacity<u16>(source.len())
@@ -51,6 +49,8 @@ pub fn Heap.add_text(mut heap: Heap, move text: Text) -> u32 {
   if heap.free_strings.try_pop() is .Some(id) {
     heap.lengths[id.to_u64()] = text.length
     heap.places[id.to_u64()] = 0
+    heap.halves[id.to_u64()] = 0
+    heap.aliases[id.to_u64()] = 0
     heap.strings[id.to_u64()] = text
     heap.young_strings.push(id)
     return id
@@ -58,6 +58,8 @@ pub fn Heap.add_text(mut heap: Heap, move text: Text) -> u32 {
   let id = heap.strings.len().to_u32()
   heap.lengths.push(text.length)
   heap.places.push(0)
+  heap.halves.push(0)
+  heap.aliases.push(0)
   heap.strings.push(text)
   heap.young_strings.push(id)
   id
@@ -115,18 +117,18 @@ pub fn Heap.build_text(mut heap: Heap, move b: TextBuilder) -> Value {
   Value.string(heap.add_text(Text { length: bytes.len().to_u32(), bytes, units: [] }))
 }
 
-pub fn Heap.length_of(heap: Heap, string: Value) -> u32 { heap.strings[string.id().to_u64()].length }
+pub fn Heap.length_of(heap: Heap, string: Value) -> u32 { heap.lengths[string.id().to_u64()] }
 
 pub fn Heap.flatten(mut heap: Heap, string: Value) {
   let id = string.id().to_u64()
-  if !is_rope(heap.strings[id]) { return }
+  if !heap.is_rope(id) { return }
   let built = TextBuilder {}
   let pending: Vec<u32> = [string.id()]
   while pending.try_pop() is .Some(id) {
     let part = id.to_u64()
-    if is_rope(heap.strings[part]) {
-      pending.push(heap.strings[part].right)
-      pending.push(heap.strings[part].left)
+    if heap.is_rope(part) {
+      pending.push((heap.halves[part] >> 32).to_u32())
+      pending.push((heap.halves[part] & 0xffff_ffff).to_u32())
     } else {
       let length = heap.strings[part].length.to_u64()
       built.push(heap.strings[part], 0, length)
@@ -135,8 +137,8 @@ pub fn Heap.flatten(mut heap: Heap, string: Value) {
   let TextBuilder { bytes, units, .. } = move built
   heap.strings[id].bytes = bytes
   heap.strings[id].units = units
-  heap.strings[id].left = 0
-  heap.strings[id].right = 0
+  heap.strings[id].length = heap.lengths[id]
+  heap.halves[id] = 0
 }
 
 pub fn Heap.unit_at(mut heap: Heap, string: Value, index: u64) -> u32 {
@@ -151,6 +153,18 @@ pub fn Heap.units(mut heap: Heap, string: Value) -> Vec<u16> {
   let units = Vec.with_capacity<u16>(length)
   for i in 0..length { units.push(heap.strings[id].unit(i).to_u16()) }
   units
+}
+
+pub fn Heap.readable(mut heap: Heap, string: Value) -> str {
+  let bytes = heap.text(string)
+  for i in 0..bytes.len() {
+    if bytes[i] == 0xed && bytes[i + 1] >= 0xa0 {
+      bytes[i] = 0xef
+      bytes[i + 1] = 0xbf
+      bytes[i + 2] = 0xbd
+    }
+  }
+  std.text.from_utf8_lossy(bytes)
 }
 
 pub fn Heap.text(mut heap: Heap, string: Value) -> Vec<u8> {
@@ -173,7 +187,9 @@ pub fn Heap.concat(mut heap: Heap, left: Value, right: Value) -> Value {
   if b == 0 { return left }
   let length = a + b
   if length >= ROPE_MINIMUM {
-    return Value.string(heap.add_text(Text { length, bytes: [], units: [], left: left.id(), right: right.id() }))
+    let id = heap.add_text(Text { length, bytes: [], units: [] })
+    heap.halves[id.to_u64()] = left.id().to_u64() | right.id().to_u64() << 32
+    return Value.string(id)
   }
   heap.flatten(left)
   heap.flatten(right)
@@ -203,7 +219,7 @@ pub fn Heap.same_text(mut heap: Heap, left: Value, right: Value) -> bool {
   if left == right { return true }
   let a = left.id().to_u64()
   let b = right.id().to_u64()
-  if heap.strings[a].length != heap.strings[b].length || heap.strings[a].interned && heap.strings[b].interned { return false }
+  if heap.lengths[a] != heap.lengths[b] || heap.strings[a].interned && heap.strings[b].interned { return false }
   heap.flatten(left)
   heap.flatten(right)
   if heap.strings[a].units.is_empty() && heap.strings[b].units.is_empty() { return heap.strings[a].bytes[..] == heap.strings[b].bytes[..] }

@@ -31,7 +31,7 @@ priv fn new_error(mut vm: Vm, prototype: Value, message: Value) -> Value {
 priv fn error_stack(mut vm: Vm, value: Value) -> str {
   let own = plain_text(mut vm, value, vm.names.stack)
   if !own.is_empty() || kind_of(vm, value) != .Error { return own }
-  std.text.from_utf8_lossy(vm.heap.text(vm.heap.objects[value.id().to_u64()].inner))
+  vm.heap.readable(vm.heap.objects[value.id().to_u64()].inner)
 }
 
 priv fn stack_accessor(mut vm: Vm, call: Call) -> Value fails { Throw } {
@@ -138,7 +138,7 @@ priv fn stack_trace(mut vm: Vm, skipped: u64) -> str {
     let source = vm.program.codes[code].source.to_u64()
     if vm.program.sources[source].hidden { continue }
     let place = line_and_column(vm.program.sources[source].text, vm.program.positions[pc].to_u64())
-    let name = std.text.from_utf8_lossy(vm.heap.text(vm.program.codes[code].name))
+    let name = vm.heap.readable(vm.program.codes[code].name)
     if shown > 0 { text.push("\n") }
     shown += 1
     let file = if vm.program.sources[source].module > 1 { "${vm.program.sources[source].name}:" } else { "" }

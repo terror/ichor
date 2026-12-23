@@ -15,6 +15,7 @@ pub shareable service Machine {
   fn words_at(words: [u32]) -> u64
   fn stubs_at(stubs: [Stub]) -> u64
   fn windows_at(windows: [Window]) -> u64
+  fn compute_at() -> u64
   fn run(address: u64, mut context: Context, mut stack: [Value], mut slots: [Value], mut frames: [Frame], mut cells: [Value])
 }
 
@@ -33,6 +34,7 @@ pub layer Interpreted: Machine {
   fn words_at(words: [u32]) -> u64 { 0 }
   fn stubs_at(stubs: [Stub]) -> u64 { 0 }
   fn windows_at(windows: [Window]) -> u64 { 0 }
+  fn compute_at() -> u64 { 0 }
   fn run(address: u64, mut context: Context, mut stack: [Value], mut slots: [Value], mut frames: [Frame], mut cells: [Value]) {}
 }
 
@@ -72,11 +74,12 @@ priv fn observe(mut vm: Vm) -> Signal needs { Machine } fails { Throw } {
   prepare_sights(mut vm)
   let index = vm.frames.len() - 1
   let old = vm.sights[vm.frames.list[index].pc.to_u64()]
+  let variety = count_variants(vm, vm.frames.list[index].pc.to_u64())
   let pc = note(mut vm)
   let signal = execute(mut vm, 1)?
   if signal == .Stepped {
     note_result(mut vm, pc, index)
-    if struck && blamed && same_sight(old, vm.sights[pc]) { vm.sights[pc].site = SITE_MIXED }
+    if struck && blamed && same_sight(old, vm.sights[pc]) && variety == count_variants(vm, pc) { vm.sights[pc].site = SITE_MIXED }
   }
   signal
 }
@@ -98,7 +101,8 @@ priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
   }
   ensure(mut vm, vm.frames.list[index].base.to_u64() + vm.program.codes[vm.frames.list[index].code.to_u64()].registers.to_u64() + INLINE_SLOTS + 16)
   vm.context.base = vm.frames.list[index].base.to_u64()
-  let ration = std.num.min(vm.fuel, if vm.eager { 16 } else { SAMPLE })
+  if vm.ration <= 1 { vm.ration = if vm.eager { 16 } else { SAMPLE } }
+  let ration = std.num.min(vm.fuel, vm.ration)
   vm.context.fuel = ration
   vm.context.epoch = vm.heap.epoch
   vm.context.color = vm.heap.color.to_u64()
@@ -114,6 +118,9 @@ priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
   vm.context.arguments = vm.arguments_shape.to_u64()
   vm.context.values = vm.realm.array_values
   vm.context.string = vm.realm.string
+  vm.context.maker = vm.realm.array_constructor
+  vm.context.function_shape = vm.realm.function_shape.to_u64()
+  vm.context.lazy_shape = vm.heap.lazy_shape.to_u64()
   vm.context.elemental = if has_plain_elements(vm) { 1 } else { 0 }
   while vm.windows.len() < vm.views.len() { vm.windows.push(Window {}) }
   while vm.routes.len() < vm.natives.len() {
@@ -128,6 +135,7 @@ priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
     locate_tables(mut vm)
   }
   Machine.run(vm.code_start, mut vm.context, mut vm.stack, mut vm.heap.slots, mut vm.frames.list, mut vm.heap.cells)
+  if vm.context.marks > 0 { drain_marks(mut vm) }
   let index = vm.context.record
   vm.frames.count = index + 1
   let struck = vm.context.pc & (STRUCK | TURNED) != 0
@@ -136,13 +144,14 @@ priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
   vm.context.pc = vm.context.pc & EXIT_PC
   vm.frames.list[index].pc = vm.context.pc.to_u32()
   vm.fuel -= ration - vm.context.fuel
+  vm.ration -= ration - vm.context.fuel
   let i = vm.program.instructions[vm.context.pc]
   let code = vm.frames.list[index].code.to_u64()
   if struck {
     vm.struck = true
     strike(mut vm, host)
   } else if vm.context.fuel <= 1 && vm.fuel > 1 { sample(mut vm, code) }
-  if i.op == .New || i.op == .NewObject || i.op == .NewArray || i.op == .NewCell || i.op == .WrapCell || i.op == .CopyCell || i.op == .Arguments { restock(mut vm) }
+  if i.op == .New || i.op == .NewObject || i.op == .NewArray || i.op == .NewCell || i.op == .WrapCell || i.op == .CopyCell || i.op == .Arguments || i.op == .Closure || i.op == .Add || i.op == .Call || i.op == .SetIndex || i.op == .SetProperty || i.op == .ArrayPush || i.op == .DefineProperty { restock(mut vm) }
   if i.op == .Call || i.op == .GetIndex { place_text(mut vm, vm.stack[vm.frames.list[index].base.to_u64() + i.b.to_u64() + (if i.op == .Call { 1 } else { 0 })]) }
   if i.op == .StrictEqual || i.op == .StrictNotEqual || i.op == .Equal || i.op == .NotEqual || i.op == .TestEqual || i.op == .TestStrictEqual {
     let base = vm.frames.list[index].base.to_u64()
@@ -163,6 +172,8 @@ priv fn locate_tables(mut vm: Vm) needs { Machine } {
   vm.context.targets = Machine.targets_at(vm.targets)
   vm.context.addresses = Machine.addresses_at(vm.addresses)
   vm.context.lengths = Machine.words_at(vm.heap.lengths)
+  vm.context.halves = Machine.addresses_at(vm.heap.halves)
+  vm.context.aliases = Machine.words_at(vm.heap.aliases)
   vm.context.places = Machine.addresses_at(vm.heap.places)
   vm.context.types = Machine.values_at(vm.realm.types)
   vm.context.routes = Machine.addresses_at(vm.routes)
@@ -175,8 +186,20 @@ priv fn close_windows(mut vm: Vm) {
   for window in mut vm.windows { window = Window {} }
 }
 
+priv fn drain_marks(mut vm: Vm) {
+  for i in 0..vm.context.marks {
+    let object = vm.spare[MARKS_START.to_u64() + i * 2]
+    let index = vm.spare[MARKS_START.to_u64() + i * 2 + 1]
+    if index == 0 { vm.heap.recorded.push(object) } else {
+      vm.heap.recorded_elements.push(RecordedElement { object, index: index - 1 })
+      vm.heap.allocated += 8
+    }
+  }
+  vm.context.marks = 0
+}
+
 priv fn restock(mut vm: Vm) {
-  while vm.spare.len() < (SPARE_START + SPARE_BLOCKS * (LARGEST_SPARE + 1)).to_u64() { vm.spare.push(0) }
+  if vm.spare.is_empty() { vm.spare = Vec.filled(SPARE_WORDS, 0) }
   let share: u64 = if vm.stress { 64 } else { 1 }
   if vm.context.spare_objects == 0 {
     vm.context.spare_objects = SPARE_OBJECTS.to_u64() / share
@@ -186,23 +209,35 @@ priv fn restock(mut vm: Vm) {
     vm.context.spare_cells = SPARE_CELLS.to_u64() / share
     for i in 0..vm.context.spare_cells { vm.spare[SPARE_OBJECTS.to_u64() + i] = vm.heap.add_cell(UNDEFINED).id() }
   }
+  if vm.context.spare_strings == 0 {
+    vm.context.spare_strings = SPARE_STRINGS.to_u64() / share
+    for i in 0..vm.context.spare_strings { vm.spare[STRINGS_START.to_u64() + i] = vm.heap.add_text(Text { length: 0, bytes: [], units: [] }) }
+  }
+  if vm.context.spare_closures == 0 {
+    vm.context.spare_closures = SPARE_CLOSURES.to_u64() / share
+    for i in 0..vm.context.spare_closures { vm.spare[CLOSURES_START.to_u64() + i] = add_closure(mut vm, 0, 0).to_u32() }
+  }
   vm.context.spare_pairs = restock_blocks(mut vm, 1, vm.context.spare_pairs)
   vm.context.spare_fours = restock_blocks(mut vm, 2, vm.context.spare_fours)
   vm.context.spare_eights = restock_blocks(mut vm, 3, vm.context.spare_eights)
   vm.context.spare_sixteens = restock_blocks(mut vm, 4, vm.context.spare_sixteens)
+  vm.context.spare_thirties = restock_blocks(mut vm, 5, vm.context.spare_thirties)
+  vm.context.spare_sixties = restock_blocks(mut vm, 6, vm.context.spare_sixties)
 }
 
 priv fn restock_blocks(mut vm: Vm, class: u8, left: u64) -> u64 {
   if left > 1 { return left }
   let start = SPARE_START.to_u64() + class.to_u64() * SPARE_BLOCKS.to_u64()
-  for i in left..SPARE_BLOCKS.to_u64() { vm.spare[start + i] = vm.heap.take_slots(class) }
-  SPARE_BLOCKS.to_u64()
+  let filled = (SPARE_BLOCKS / 4 * 3).to_u64()
+  for i in left..filled { vm.spare[start + i] = vm.heap.take_slots(class) }
+  filled
 }
 
 priv fn place_text(mut vm: Vm, value: Value) needs { Machine } {
   if !value.is_string() { return }
   let id = value.id().to_u64()
-  if vm.heap.places[id] != 0 || vm.heap.lengths[id] == 0 || vm.heap.strings[id].left != 0 { return }
+  if vm.heap.places[id] != 0 || vm.heap.lengths[id] == 0 { return }
+  vm.heap.flatten(value)
   vm.heap.places[id] = if vm.heap.strings[id].units.is_empty() { Machine.bytes_at(vm.heap.strings[id].bytes) } else { Machine.units_at(vm.heap.strings[id].units) | 1 << 63 }
 }
 
@@ -229,13 +264,17 @@ priv fn install_machine_code(mut vm: Vm, code: u64) needs { Machine } {
     let bytes = trampoline()
     Machine.install(vm.code_start, bytes)
     vm.code_used = bytes.len()
-    if build_routines() is .Some(routines) {
+    if build_routines(Machine.compute_at()) is .Some(routines) {
       let start = vm.code_start + vm.code_used
       Machine.install(start, routines.code)
       vm.code_used += routines.code.len()
       for entry in routines.entries { vm.routines.push(start + entry.to_u64()) }
       vm.context.character = vm.routines[ROUTINE_CHARACTER]
       vm.context.match_text = vm.routines[ROUTINE_MATCH]
+      vm.context.grow_elements = vm.routines[ROUTINE_GROW_ELEMENTS]
+      vm.context.grow_slots = vm.routines[ROUTINE_GROW_SLOTS]
+      vm.context.store_element = vm.routines[ROUTINE_STORE_ELEMENT]
+      vm.context.missing = vm.routines[ROUTINE_MISSING]
     }
   }
   if build_machine_code(vm.program, code, vm.names.length, vm.names.call, vm.names.apply) is .Some(translation) {

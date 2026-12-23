@@ -46,7 +46,12 @@ priv fn math_function(mut vm: Vm, call: Call) -> Value fails { Throw } {
   if call.magic == 30 { return Value.integer(to_int32(mut vm, first)?.wrapping_mul(to_int32(mut vm, argument(vm, call, 1))?)) }
   if first.is_integer() && (call.magic == 14 || call.magic == 8 || call.magic == 20 || call.magic == 27) { return first }
   let x = to_number(mut vm, first)?
-  Value.number(match call.magic {
+  let y = if call.magic == 28 || call.magic == 29 { to_number(mut vm, argument(vm, call, 1))? } else { 0.0 }
+  Value.number(compute(call.magic.to_u64(), x, y))
+}
+
+pub fn compute(magic: u64, x: f64, y: f64) -> f64 {
+  match magic {
     0 => std.f64.abs(x)
     1 => std.f64.acos(x)
     2 => inverse_cosh(x)
@@ -82,10 +87,10 @@ priv fn math_function(mut vm: Vm, call: Call) -> Value fails { Throw } {
     25 => std.f64.tan(x)
     26 => std.f64.tanh(x)
     27 => std.f64.trunc(x)
-    28 => std.f64.atan2(x, to_number(mut vm, argument(vm, call, 1))?)
-    29 => power(x, to_number(mut vm, argument(vm, call, 1))?)
+    28 => std.f64.atan2(x, y)
+    29 => power(x, y)
     _ => x.to_f16().to_f64()
-  })
+  }
 }
 
 priv fn inverse_tanh(x: f64) -> f64 {
@@ -201,6 +206,19 @@ priv fn number_check(mut vm: Vm, call: Call) -> Value fails { Throw } {
   })
 }
 
+priv fn parse_binary(digits: [u8], width: u32) -> f64 {
+  let value: u64 = 0
+  let sticky: u64 = 0
+  let dropped: u64 = 0
+  for digit in digits {
+    if value < 1 << 58 { value = value << width.to_u64() | digit_of(digit).to_u64() } else {
+      dropped += width.to_u64()
+      if digit != '0' { sticky = 1 }
+    }
+  }
+  (value | sticky).to_f64() * std.f64.pow(2.0, dropped.to_f64())
+}
+
 priv fn parse_int(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let source = to_utf8(mut vm, argument(vm, call, 0))?
   let radix = to_int32(mut vm, argument(vm, call, 1))?
@@ -221,7 +239,7 @@ priv fn parse_int(mut vm: Vm, call: Call) -> Value fails { Throw } {
     at += 1
   }
   if at == start { return NAN }
-  let value = if radix == 10 && at - start > 15 { ichor.syntax.parse_decimal(text[start..at]) } else { value }
+  let value = if radix == 10 && at - start > 15 { ichor.syntax.parse_decimal(text[start..at]) } else if value >= 9007199254740992.0 && radix.popcount() == 1 { parse_binary(text[start..at], radix.trailing_zeros()) } else { value }
   Value.number(if negative { -value } else { value })
 }
 

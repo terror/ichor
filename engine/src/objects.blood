@@ -180,7 +180,7 @@ priv fn get(mut vm: Vm, value: Value, key: Key) -> Value fails { Throw } {
 
 priv fn key_display(mut vm: Vm, key: Key) -> str {
   let text = vm.heap.key_text(key)
-  let text = if text == UNDEFINED { "" } else { std.text.from_utf8_lossy(vm.heap.text(text)) }
+  let text = if text == UNDEFINED { "" } else { vm.heap.readable(text) }
   if key.is_symbol() && !vm.heap.symbols[key.id().to_u64()].private { "Symbol($text)" } else { text }
 }
 

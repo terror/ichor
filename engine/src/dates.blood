@@ -441,7 +441,7 @@ priv fn parse_date(source: [u8], zone: f64) -> f64 {
 priv fn date_primitive(mut vm: Vm, call: Call) -> Value fails { Throw } {
   require_object(mut vm, call.receiver, "Date.prototype[Symbol.toPrimitive]")?
   let hint = argument(vm, call, 0)
-  let name = if hint.is_string() { std.text.from_utf8_lossy(vm.heap.text(hint)) } else { display(mut vm, hint) }
+  let name = if hint.is_string() { vm.heap.readable(hint) } else { display(mut vm, hint) }
   if !hint.is_string() || name != "string" && name != "default" && name != "number" { fail type_error(mut vm, "Invalid hint: $name") }
   ordinary_primitive(mut vm, call.receiver, name != "number")?
 }

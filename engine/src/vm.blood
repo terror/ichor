@@ -310,6 +310,9 @@ pub linear struct Vm {
   priv originals: Vec<Vec<u64>> = []
   priv subject: u64 = 0
   priv watching: u32 = 0
+  priv ration: u64 = 0
+  priv viewed: u32 = 0
+  priv variants: Map<u32, Vec<Cache>> = Map.new()
   priv struck: bool = false
   priv blamed: bool = false
   priv absent: u32 = 0
@@ -538,7 +541,7 @@ priv fn enter_closure(mut vm: Vm, call: Call, landing: Landing) -> bool fails { 
   let realm = vm.program.codes[code].realm
   enter_realm(mut vm, realm)
   if !constructs && (kind == .Class || kind == .DerivedClass) {
-    let name = std.text.from_utf8_lossy(vm.heap.text(vm.program.codes[code].name))
+    let name = vm.heap.readable(vm.program.codes[code].name)
     fail type_error(mut vm, "Class constructor $name cannot be invoked without 'new'")
   }
   if vm.frames.len() >= MAX_FRAMES { fail range_error(mut vm, "Maximum call stack size exceeded") }
