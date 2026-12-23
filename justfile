@@ -27,11 +27,11 @@ conformance-update: fetch-test262
   blood build ichor.test262.main -o vendor/ichor-test262
   -./vendor/ichor-test262 run vendor/test262 /dev/null language built-ins annexB > vendor/failures.txt
   sed -n 's/^\([^:]*\.js\): .*/\1/p' vendor/failures.txt > test262/failures.txt
-  node tools/score.mjs vendor/failures.txt test262/score.json
+  node bin/score.mjs vendor/failures.txt test262/score.json
 
 [group: 'test']
 estree: build fetch-packages
-  node --stack-size=8000 tools/estree.mjs vendor/ichor \
+  node --stack-size=8000 bin/estree.mjs vendor/ichor \
     vendor/packages/node_modules/acorn/dist/acorn.mjs \
     vendor/packages/node_modules/@babel/standalone/babel.js \
     vendor/packages/node_modules/d3/dist/d3.js \
@@ -65,9 +65,9 @@ fetch-test262:
 
 [group: 'dev']
 generate: fetch-test262
-  node tools/properties.mjs vendor/test262 syntax/src/regex_properties.blood engine/src/property_tables.blood
-  node tools/characters.mjs engine/src/character_tables.blood
-  node tools/unicode.mjs syntax/src/unicode_tables.blood
+  node bin/properties.mjs vendor/test262 syntax/src/regex_properties.blood engine/src/property_tables.blood
+  node bin/characters.mjs engine/src/character_tables.blood
+  node bin/unicode.mjs syntax/src/unicode_tables.blood
 
 [group: 'check']
 generate-check: generate
@@ -82,7 +82,7 @@ test:
   blood test
 
 [group: 'dev']
-wasm $BLOOD_WASM_LD=(justfile_directory() / 'tools/wasm-ld'):
+wasm $BLOOD_WASM_LD=(justfile_directory() / 'bin/wasm-ld'):
   blood build ichor-wasm --target wasm32-unknown-unknown --emit cdylib --opt s -o www/public/ichor.wasm
 
 [group: 'dev']
