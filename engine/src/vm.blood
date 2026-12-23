@@ -216,6 +216,8 @@ priv enum Signal { Done, Paused }
 priv const MAX_FRAMES: u64 = 10000
 priv const MAX_DEPTH: u32 = 120
 priv const STEP_CODE: u32 = 0
+priv const CATCH_CODE: u32 = 1
+priv const AWAIT_CODE: u32 = 2
 priv const FIRST_LIMIT: u64 = 64_000_000
 priv const NO_REGISTER: u16 = 0xffff
 
@@ -297,9 +299,6 @@ priv fn begin_call(mut vm: Vm, first: Call, landing: Landing) -> bool fails { Th
           let list = argument(vm, call, shift + 1)
           if !is_callable(vm, callee) { fail not_callable(mut vm, Call { callee, receiver, start: 0, count: 0 }) }
           call = spread_call(mut vm, callee, receiver, list, UNDEFINED)?
-        } else if native == .Invoke {
-          let shift = std.num.min(call.count, 2)
-          call = Call { callee: argument(vm, call, 0), receiver: argument(vm, call, 1), start: call.start + shift, count: call.count - shift }
         } else if native == .GeneratorNext || native == .GeneratorReturn || native == .GeneratorThrow {
           let mode: u8 = if native == .GeneratorNext { 0 } else if native == .GeneratorThrow { 1 } else { 2 }
           return resume_generator(mut vm, call.receiver, mode, argument(vm, call, 0), landing)?
@@ -474,7 +473,7 @@ priv fn unwind(mut vm: Vm, floor: u64) -> bool fails { Throw } {
         }
       }
     }
-    if vm.frames[index].code == STEP_CODE && !vm.halted { abandon_step(mut vm, vm.frames[index].base.to_u64()) }
+    if vm.frames[index].code <= AWAIT_CODE + 1 && !vm.halted { abandon_step(mut vm, vm.frames[index].base.to_u64()) }
     if vm.frames.try_pop() is .Some(frame) {
       vm.top = frame.base.to_u64()
       let landing = frame.landing

@@ -11,7 +11,6 @@ priv enum Native {
   FunctionConstructor
   Nothing
   Thrower
-  Invoke
   ReflectApply
   ReflectConstruct
   Reflect
@@ -35,6 +34,21 @@ priv enum Native {
   Algebra
   LegacyAccessor
   Replace
+  Combine
+  PromiseTry
+  PromiseFinally
+  PromiseElement
+  PromiseExtra
+  AsyncFromSync
+  AsyncUnwrap
+  FromAsync
+  IteratorHelper
+  HelperNext
+  HelperReturn
+  WrapperMethod
+  IteratorFrom
+  IteratorConstructor
+  IteratorAccessor
   RegExpMethod
   MatchNext
   TextMatcher
@@ -88,7 +102,6 @@ priv enum Native {
   Microtask
   Eval
   Now
-  Helper
 }
 
 priv struct Realm {
@@ -128,6 +141,13 @@ priv struct Realm {
   promise_executor: Value = UNDEFINED
   async_generator_settle: Value = UNDEFINED
   async_from_sync: Value = UNDEFINED
+  async_unwrap: Value = UNDEFINED
+  promise_element: Value = UNDEFINED
+  promise_finally: Value = UNDEFINED
+  promise_constant: Value = UNDEFINED
+  helper: Value = UNDEFINED
+  wrapper: Value = UNDEFINED
+  iterator_constructor: Value = UNDEFINED
   function_shape: u32 = 0
   constructor_shape: u32 = 0
 }
@@ -382,8 +402,7 @@ priv fn build_realm(mut vm: Vm) {
   build_library(mut vm)
   build_walks(mut vm)
   build_texts(mut vm)
-  collect_roots(mut vm)
-  run_prelude(mut vm)
+  build_helpers(mut vm)
   collect_roots(mut vm)
 }
 
@@ -446,6 +465,50 @@ priv fn build_texts(mut vm: Vm) {
   }
 }
 
+priv fn build_helpers(mut vm: Vm) {
+  let constructor_function = vm.realm.promise_constructor
+  methods(mut vm, constructor_function, COMBINATORS, .Combine)
+  method(mut vm, constructor_function, "try", 1, .PromiseTry, 0)
+  method(mut vm, constructor_function, "withResolvers", 0, .PromiseExtra, 0)
+  let promise = vm.realm.promise
+  method(mut vm, promise, "catch", 1, .PromiseExtra, 1)
+  method(mut vm, promise, "finally", 1, .PromiseExtra, 2)
+  vm.realm.promise_element = native(mut vm, "", 1, .PromiseElement, 0, false)
+  vm.realm.promise_finally = native(mut vm, "", 1, .PromiseFinally, 0, false)
+  vm.realm.promise_constant = native(mut vm, "", 0, .PromiseExtra, 3, false)
+  vm.realm.async_unwrap = native(mut vm, "", 1, .AsyncUnwrap, 0, false)
+  let object = vm.realm.object
+  vm.realm.async_from_sync = new_object(mut vm, object)
+  let wrapper = vm.realm.async_from_sync
+  methods(mut vm, wrapper, [("next", 1), ("return", 1), ("throw", 1)], .AsyncFromSync)
+  let array = vm.realm.array_constructor
+  method(mut vm, array, "fromAsync", 1, .FromAsync, 0)
+  let iterator = vm.realm.iterator
+  methods(mut vm, iterator, HELPERS, .IteratorHelper)
+  vm.realm.helper = new_object(mut vm, iterator)
+  let helper = vm.realm.helper
+  method(mut vm, helper, "next", 0, .HelperNext, 0)
+  method(mut vm, helper, "return", 0, .HelperReturn, 0)
+  tag(mut vm, helper, "Iterator Helper")
+  vm.realm.wrapper = new_object(mut vm, iterator)
+  let wrapper = vm.realm.wrapper
+  methods(mut vm, wrapper, [("next", 0), ("return", 0)], .WrapperMethod)
+  let function = native(mut vm, "Iterator", 0, .IteratorConstructor, 0, true)
+  vm.realm.iterator_constructor = function
+  vm.heap.define(function.id(), vm.names.prototype, iterator, 0)
+  let global = vm.realm.global
+  hidden(mut vm, global, "Iterator", function)
+  method(mut vm, function, "from", 1, .IteratorFrom, 0)
+  for i in 0u8..2u8 {
+    let name = if i == 0 { "constructor" } else { "[Symbol.toStringTag]" }
+    let read = native(mut vm, "get $name", 0, .IteratorAccessor, i * 2, false)
+    let write = native(mut vm, "set $name", 1, .IteratorAccessor, i * 2 + 1, false)
+    let pair = accessor_pair(mut vm, read, write)
+    let key = if i == 0 { vm.names.constructor } else { Key.symbol(SYMBOL_TO_STRING_TAG) }
+    vm.heap.define(iterator.id(), key, pair, CONFIGURABLE | ACCESSOR)
+  }
+}
+
 priv fn collect_roots(mut vm: Vm) {
   let r = view_realm(vm)
   vm.roots = r
@@ -494,6 +557,13 @@ priv fn view_realm(vm: Vm) -> Vec<Value> {
     vm.realm.promise_executor,
     vm.realm.async_generator_settle,
     vm.realm.async_from_sync,
+    vm.realm.async_unwrap,
+    vm.realm.promise_element,
+    vm.realm.promise_finally,
+    vm.realm.promise_constant,
+    vm.realm.helper,
+    vm.realm.wrapper,
+    vm.realm.iterator_constructor,
   ]
   for value in vm.realm.collections { values.push(value) }
   for value in vm.realm.errors { values.push(value) }
@@ -788,30 +858,3 @@ priv fn build_library(mut vm: Vm) {
   method(mut vm, global, "eval", 1, .Eval, 0)
 }
 
-priv fn run_prelude(mut vm: Vm) {
-  let helpers = plain_object(mut vm)
-  methods(mut vm, helpers, HELPERS, .Helper)
-  method(mut vm, helpers, "call", 2, .Invoke, 0)
-  let prototypes: [(str, Value); 7] = [
-    ("iterator", vm.realm.iterator),
-    ("asyncIterator", vm.realm.async_iterator),
-    ("arrayIterator", vm.realm.array_iterator),
-    ("asyncGenerator", vm.realm.async_generator),
-    ("generator", vm.realm.generator),
-    ("arrayValues", vm.realm.array_values),
-    ("global", vm.realm.global),
-  ]
-  for entry in prototypes { hidden(mut vm, helpers, entry.0, entry.1) }
-  let failed = try {
-    let function = evaluate(mut vm, PRELUDE, true)?
-    vm.realm.async_from_sync = invoke(mut vm, function, UNDEFINED, [helpers])?
-    false
-  } catch {
-    Throw {} => true
-  }
-  if failed {
-    let error = vm.thrown
-    let shown = inspect(mut vm, error, 2, 0)
-    write_line(mut vm, .Error, move shown)
-  }
-}

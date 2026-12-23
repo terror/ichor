@@ -1,6 +1,6 @@
 namespace ichor
 
-priv const STEP_REGISTERS: u32 = 26
+priv const STEP_REGISTERS: u32 = 28
 
 priv const RESULT: u64 = 0
 priv const SELF: u64 = 1
@@ -27,17 +27,26 @@ priv const ITERATOR: u64 = 21
 priv const NEXT: u64 = 22
 priv const CALLBACK: u64 = 23
 priv const BOUND: u64 = 24
+priv const THROWN: u64 = 25
 
 priv const PATIENCE: u64 = 1000
 
 @repr(u8)
 @derive(Copy, Eq)
-priv enum Step { Finish, Call, Next, Again }
+priv enum Step { Finish, Call, Next, Await, Again }
 
 priv fn is_step(native: Native) -> bool {
   match native {
-    .ArrayEach | .ArraySort | .Walk | .Algebra | .Replace => true
+    .ArrayEach | .ArraySort | .Walk | .Algebra | .Replace | .Combine | .PromiseTry | .PromiseFinally | .AsyncFromSync | .FromAsync | .HelperNext | .WrapperMethod => true
     _ => false
+  }
+}
+
+priv fn step_code(native: Native) -> u32 {
+  match native {
+    .Combine | .PromiseTry | .AsyncFromSync | .HelperNext => CATCH_CODE
+    .FromAsync => AWAIT_CODE
+    _ => STEP_CODE
   }
 }
 
@@ -49,7 +58,10 @@ priv fn build_steps(mut vm: Vm) {
     vm.program.positions.push(0)
     vm.caches.push(Cache { shape: 0, slot: 0 })
   }
-  vm.program.codes.push(Code { name: Value.string(EMPTY_STRING), kind: .Method, strict: true, registers: STEP_REGISTERS })
+  for i in 0..4 {
+    let handlers: Vec<Handler> = if i == 1 || i == 2 { [Handler { start: 0, end: 2, target: 0, register: THROWN.to_u16() }] } else { [] }
+    vm.program.codes.push(Code { name: Value.string(EMPTY_STRING), kind: .Method, strict: true, asynchronous: i >= 2, registers: STEP_REGISTERS, handlers })
+  }
 }
 
 priv fn enter_step(mut vm: Vm, call: Call, landing: Landing) -> bool fails { Throw } {
@@ -67,32 +79,66 @@ priv fn enter_step(mut vm: Vm, call: Call, landing: Landing) -> bool fails { Thr
   vm.stack[base + THIRD] = third
   vm.stack[base + COUNT] = Value.count(call.count)
   vm.stack[base + STAGE] = Value.integer(0)
+  vm.stack[base + THROWN] = HOLE
   vm.top = base + registers
-  vm.frames.push(Frame { code: STEP_CODE, pc: 0, base: base.to_u32(), landing, callee: call.callee, target: call.target })
+  let native = vm.natives[vm.heap.objects[call.callee.id().to_u64()].data].id
+  let extra: Vec<Value> = []
+  if native == .PromiseTry {
+    for i in 0..call.count { extra.push(vm.stack[call.start + i]) }
+  }
+  let coroutine: u32 = if native == .FromAsync {
+    let promise = new_promise(mut vm)
+    add_coroutine(mut vm, Coroutine { state: .Running, promise })
+  } else {
+    0
+  }
+  vm.frames.push(Frame { code: step_code(native), pc: 0, base: base.to_u32(), landing, callee: call.callee, target: call.target, coroutine, extra })
   true
 }
 
 priv fn step(mut vm: Vm, base: u64) -> Step fails { Throw } {
   let callee = vm.frames[vm.frames.len() - 1].callee
   let native = vm.natives[vm.heap.objects[callee.id().to_u64()].data]
+  let thrown = vm.stack[base + THROWN]
+  if thrown != HOLE {
+    vm.stack[base + THROWN] = HOLE
+    return recover(mut vm, base, native.id, thrown)?
+  }
   match native.id {
     .ArrayEach => array_each(mut vm, base, native.magic)?
     .ArraySort => array_sort(mut vm, base, native.magic == 1)?
     .Walk => walk(mut vm, base, native.magic)?
     .Algebra => algebra(mut vm, base, native.magic)?
     .Replace => replace(mut vm, base, native.magic)?
+    .Combine => combine(mut vm, base, native.magic)?
+    .PromiseTry => promise_try(mut vm, base)?
+    .PromiseFinally => promise_finally(mut vm, base)?
+    .AsyncFromSync => async_from_sync(mut vm, base, native.magic)?
+    .FromAsync => from_async(mut vm, base)?
+    .HelperNext => helper_next(mut vm, base)?
+    .WrapperMethod => wrapper_method(mut vm, base, native.magic == 1)?
     _ => .Finish
   }
+}
+
+priv fn recover(mut vm: Vm, base: u64, native: Native, thrown: Value) -> Step fails { Throw } {
+  if native == .FromAsync { return recover_from_async(mut vm, base, thrown)? }
+  let frame = vm.frames.len() - 1
+  vm.frames[frame].code = STEP_CODE
+  abandon_step(mut vm, base)
+  if native == .HelperNext && kind_of(vm, vm.stack[base + SELF]) == .IteratorHelper && vm.stack[base + LIST] != UNDEFINED { set_helper_state(mut vm, vm.stack[base + SELF], HELPER_DONE) }
+  let promise = vm.stack[base + OUTPUT]
+  if native == .HelperNext || promise == UNDEFINED { fail throw_value(mut vm, thrown) }
+  if native == .AsyncFromSync { reject_promise(mut vm, promise, thrown) } else { settle(mut vm, capability_at(vm, base), thrown, true)? }
+  finish(mut vm, promise)
 }
 
 priv fn abandon_step(mut vm: Vm, base: u64) {
   let iterator = vm.stack[base + OPEN]
   if !iterator.is_object() { return }
   vm.stack[base + OPEN] = UNDEFINED
-  let thrown = vm.thrown
   vm.top = base + STEP_REGISTERS.to_u64()
-  let _ = close_iterator_now(mut vm, iterator) ?? UNDEFINED
-  vm.thrown = thrown
+  close_quietly(mut vm, iterator)
 }
 
 priv fn finish(mut vm: Vm, value: Value) -> Step {

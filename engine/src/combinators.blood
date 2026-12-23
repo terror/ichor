@@ -1,0 +1,346 @@
+namespace ichor
+
+priv const COMBINATORS: [(str, u32); 4] = [("all", 1), ("allSettled", 1), ("any", 1), ("race", 1)]
+
+priv fn full_capability(mut vm: Vm, constructor: Value) -> Capability fails { Throw } {
+  let capability = new_capability(mut vm, constructor)?
+  if capability.resolve != UNDEFINED { return capability }
+  let (resolve, reject) = resolving_functions(mut vm, capability.promise)
+  Capability { promise: capability.promise, resolve, reject }
+}
+
+priv fn capability_at(vm: Vm, base: u64) -> Capability {
+  Capability { promise: vm.stack[base + OUTPUT], resolve: vm.stack[base + LEFT], reject: vm.stack[base + RIGHT] }
+}
+
+priv fn hold_capability(mut vm: Vm, base: u64, constructor: Value) fails { Throw } {
+  let capability = full_capability(mut vm, constructor)?
+  vm.stack[base + LEFT] = capability.resolve
+  vm.stack[base + RIGHT] = capability.reject
+  vm.stack[base + OUTPUT] = capability.promise
+}
+
+priv fn call_method(mut vm: Vm, object: Value, key: Key, arguments: [Value]) -> Value fails { Throw } {
+  let method = get(mut vm, object, key)?
+  check_callable(mut vm, method)?
+  invoke(mut vm, method, object, arguments)?
+}
+
+priv fn combine(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
+  let this = vm.stack[base + SELF]
+  if vm.stack[base + STAGE] == Value.integer(0) {
+    hold_capability(mut vm, base, this)?
+    let resolve = get(mut vm, this, vm.heap.name("resolve"))?
+    check_callable(mut vm, resolve)?
+    vm.stack[base + CALLBACK] = resolve
+    let values = new_array(mut vm, [])
+    vm.stack[base + LIST] = new_array(mut vm, [values, Value.integer(1), vm.stack[base + LEFT], vm.stack[base + RIGHT]])
+    open_iterable(mut vm, base, vm.stack[base + FIRST])?
+    vm.stack[base + INDEX] = Value.integer(0)
+    vm.stack[base + STAGE] = Value.integer(1)
+  }
+  let state = vm.stack[base + LIST]
+  let patience = PATIENCE
+  while true {
+    if vm.stack[base + STAGE] == Value.integer(1) {
+      if patience == 0 { return .Again }
+      patience -= 1
+      vm.stack[base + OPEN] = UNDEFINED
+      vm.stack[base + STAGE] = Value.integer(2)
+      if !next_natively(mut vm, base)? { return .Next }
+    }
+    if vm.stack[base + DONE] == TRUE {
+      if kind < 3 { count_down(mut vm, state, kind == 2)? }
+      return finish(mut vm, vm.stack[base + OUTPUT])
+    }
+    vm.stack[base + OPEN] = vm.stack[base + ITERATOR]
+    let index = counter(vm, base + INDEX)
+    vm.stack[base + INDEX] = Value.count(index + 1)
+    let next = invoke(mut vm, vm.stack[base + CALLBACK], this, [vm.stack[base + RESULT]])?
+    let id = state.id().to_u64()
+    if kind < 3 {
+      push_element(mut vm, vm.heap.objects[id].elements[0], UNDEFINED)
+      vm.heap.objects[id].elements[1] = Value.integer(vm.heap.objects[id].elements[1].to_integer() + 1)
+    }
+    let guard = plain_object(mut vm)
+    let native = vm.realm.promise_element
+    let at = Value.count(index)
+    let fulfilled = if kind < 2 { bound_native(mut vm, native, [state, guard, at, Value.integer(kind.to_i32())]) } else { vm.stack[base + LEFT] }
+    let rejected = if kind == 1 || kind == 2 { bound_native(mut vm, native, [state, guard, at, Value.integer(kind.to_i32() + 1)]) } else { vm.stack[base + RIGHT] }
+    let _ = call_method(mut vm, next, vm.names.then, [fulfilled, rejected])?
+    vm.stack[base + STAGE] = Value.integer(1)
+  }
+  .Again
+}
+
+priv fn count_down(mut vm: Vm, state: Value, rejects: bool) fails { Throw } {
+  let id = state.id().to_u64()
+  let remaining = vm.heap.objects[id].elements[1].to_integer() - 1
+  vm.heap.objects[id].elements[1] = Value.integer(remaining)
+  if remaining > 0 { return }
+  let values = vm.heap.objects[id].elements[0]
+  let resolve = vm.heap.objects[id].elements[2]
+  let reject = vm.heap.objects[id].elements[3]
+  if rejects {
+    let _ = throw_error(mut vm, .AggregateError, "All promises were rejected")
+    let error = vm.thrown
+    vm.heap.define(error.id(), vm.names.errors, values, HIDDEN_FLAGS)
+    let _ = invoke(mut vm, reject, UNDEFINED, [error])?
+  } else {
+    let _ = invoke(mut vm, resolve, UNDEFINED, [values])?
+  }
+}
+
+priv fn settle_element(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let guard = argument(vm, call, 0).id().to_u64()
+  if !vm.heap.objects[guard].extensible { return UNDEFINED }
+  vm.heap.objects[guard].extensible = false
+  let kind = argument(vm, call, 2).to_integer()
+  let value = argument(vm, call, 3)
+  let entry = if kind == 1 || kind == 2 {
+    let entry = plain_object(mut vm)
+    let status = vm.heap.string(if kind == 1 { "fulfilled" } else { "rejected" })
+    vm.heap.define(entry.id(), vm.heap.name("status"), status, DEFAULT_FLAGS)
+    vm.heap.define(entry.id(), if kind == 1 { vm.names.value } else { vm.heap.name("reason") }, value, DEFAULT_FLAGS)
+    entry
+  } else {
+    value
+  }
+  let values = vm.heap.objects[call.receiver.id().to_u64()].elements[0].id().to_u64()
+  vm.heap.objects[values].elements[argument(vm, call, 1).to_integer().to_u64()] = entry
+  count_down(mut vm, call.receiver, kind == 3)?
+  UNDEFINED
+}
+
+priv fn promise_try(mut vm: Vm, base: u64) -> Step fails { Throw } {
+  let this = vm.stack[base + SELF]
+  if vm.stack[base + STAGE] == Value.integer(0) {
+    require_object(mut vm, this, "Promise.try")?
+    hold_capability(mut vm, base, this)?
+    vm.stack[base + STAGE] = Value.integer(1)
+    let arguments: Vec<Value> = []
+    let frame = vm.frames.len() - 1
+    for i in 1..std.num.max(vm.frames[frame].extra.len(), 1) { arguments.push(vm.frames[frame].extra[i]) }
+    return stage(mut vm, vm.stack[base + FIRST], UNDEFINED, arguments)
+  }
+  settle(mut vm, capability_at(vm, base), vm.stack[base + RESULT], false)?
+  finish(mut vm, vm.stack[base + OUTPUT])
+}
+
+priv fn promise_extra(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  match call.magic {
+    0 => {
+      let capability = full_capability(mut vm, call.receiver)?
+      let result = plain_object(mut vm)
+      vm.heap.define(result.id(), vm.heap.name("promise"), capability.promise, DEFAULT_FLAGS)
+      vm.heap.define(result.id(), vm.heap.name("resolve"), capability.resolve, DEFAULT_FLAGS)
+      vm.heap.define(result.id(), vm.heap.name("reject"), capability.reject, DEFAULT_FLAGS)
+      result
+    }
+    1 => call_method(mut vm, call.receiver, vm.names.then, [UNDEFINED, argument(vm, call, 0)])?
+    2 => {
+      require_object(mut vm, call.receiver, "Promise.prototype.finally")?
+      let constructor = species(mut vm, call.receiver, vm.realm.promise_constructor)?
+      let callback = argument(vm, call, 0)
+      if !is_callable(vm, callback) { return call_method(mut vm, call.receiver, vm.names.then, [callback, callback])? }
+      let native = vm.realm.promise_finally
+      let fulfilled = bound_native(mut vm, native, [callback, constructor, FALSE])
+      let rejected = bound_native(mut vm, native, [callback, constructor, TRUE])
+      call_method(mut vm, call.receiver, vm.names.then, [fulfilled, rejected])?
+    }
+    _ => if argument(vm, call, 0) == TRUE { fail throw_value(mut vm, call.receiver) } else { call.receiver }
+  }
+}
+
+priv fn promise_finally(mut vm: Vm, base: u64) -> Step fails { Throw } {
+  if vm.stack[base + STAGE] == Value.integer(0) {
+    vm.stack[base + STAGE] = Value.integer(1)
+    return stage(mut vm, vm.stack[base + SELF], UNDEFINED, [])
+  }
+  let promise = promise_resolve(mut vm, vm.stack[base + FIRST], vm.stack[base + RESULT])?
+  let native = vm.realm.promise_constant
+  let constant = bound_native(mut vm, native, [vm.stack[base + THIRD], vm.stack[base + SECOND]])
+  vm.heap.define(constant.id(), vm.names.length, Value.integer(0), CONFIGURABLE)
+  let result = call_method(mut vm, promise, vm.names.then, [constant])?
+  finish(mut vm, result)
+}
+
+priv fn wrap_sync(mut vm: Vm, iterator: Value, next: Value) -> Value {
+  let inner = new_array(mut vm, [iterator, next])
+  let prototype = vm.realm.async_from_sync
+  Value.object(vm.heap.add_object(Object { kind: .SyncWrapper, prototype, inner }))
+}
+
+priv fn async_from_sync(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
+  let inner = vm.heap.objects[vm.stack[base + SELF].id().to_u64()].inner.id().to_u64()
+  let iterator = vm.heap.objects[inner].elements[0]
+  if vm.stack[base + STAGE] == Value.integer(0) {
+    vm.stack[base + OUTPUT] = new_promise(mut vm)
+    vm.stack[base + STAGE] = Value.integer(1)
+    let value = vm.stack[base + FIRST]
+    let given = counter(vm, base + COUNT) > 0
+    let method = match kind {
+      0 => vm.heap.objects[inner].elements[1]
+      1 => get(mut vm, iterator, vm.names.return_key)?
+      _ => get(mut vm, iterator, vm.names.throw_key)?
+    }
+    if kind > 0 && method.is_nullish() {
+      if kind == 1 {
+        let result = step_result(mut vm, value, true)
+        resolve_promise(mut vm, vm.stack[base + OUTPUT], result)?
+        return finish(mut vm, vm.stack[base + OUTPUT])
+      }
+      vm.stack[base + OPEN] = iterator
+      let _ = close_early(mut vm, base, UNDEFINED)?
+      fail type_error(mut vm, "The iterator does not provide a 'throw' method")
+    }
+    return if given { stage(mut vm, method, iterator, [value]) } else { stage(mut vm, method, iterator, []) }
+  }
+  let result = vm.stack[base + RESULT]
+  if !result.is_object() {
+    let text = display(mut vm, result)
+    fail type_error(mut vm, "Iterator result $text is not an object")
+  }
+  let done = get(mut vm, result, vm.names.done)?
+  let done = Value.boolean(to_boolean(vm, done))
+  let value = get(mut vm, result, vm.names.value)?
+  let closes = done == FALSE && kind != 1
+  if closes { vm.stack[base + OPEN] = iterator }
+  let promise = to_promise(mut vm, value)?
+  vm.stack[base + OPEN] = UNDEFINED
+  let native = vm.realm.async_unwrap
+  let fulfilled = bound_native(mut vm, native, [done, FALSE])
+  let rejected = if closes { bound_native(mut vm, native, [iterator, TRUE]) } else { UNDEFINED }
+  add_reaction(mut vm, promise, Reaction { capability: Capability { promise: vm.stack[base + OUTPUT] }, fulfilled, rejected })
+  finish(mut vm, vm.stack[base + OUTPUT])
+}
+
+priv fn async_unwrap(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let value = argument(vm, call, 1)
+  if argument(vm, call, 0) == FALSE { return step_result(mut vm, value, call.receiver == TRUE) }
+  close_quietly(mut vm, call.receiver)
+  fail throw_value(mut vm, value)
+}
+
+priv fn define_next(mut vm: Vm, base: u64, value: Value) fails { Throw } {
+  let index = counter(vm, base + INDEX)
+  let key = index_key(mut vm, index)
+  define_value(mut vm, vm.stack[base + OUTPUT], key, value)?
+  vm.stack[base + INDEX] = Value.count(index + 1)
+  vm.stack[base + STAGE] = Value.integer(1)
+}
+
+priv fn begin_from_async(mut vm: Vm, base: u64) fails { Throw } {
+  let source = vm.stack[base + FIRST]
+  let mapper = vm.stack[base + SECOND]
+  let this = vm.stack[base + SELF]
+  if mapper != UNDEFINED { check_callable(mut vm, mapper)? }
+  vm.stack[base + INDEX] = Value.integer(0)
+  let constructs = is_constructor(vm, this)
+  let asynchronous = get(mut vm, source, Key.symbol(SYMBOL_ASYNC_ITERATOR))?
+  let method = if asynchronous.is_nullish() { get(mut vm, source, Key.symbol(SYMBOL_ITERATOR))? } else { asynchronous }
+  if method.is_nullish() {
+    let list = to_object(mut vm, source)?
+    let length = length_of(mut vm, list)?
+    vm.stack[base + LIST] = list
+    vm.stack[base + LENGTH] = Value.count(length)
+    if !constructs { check_sized(mut vm, length)? }
+    vm.stack[base + OUTPUT] = if constructs { construct_with(mut vm, this, this, [Value.count(length)])? } else { new_array(mut vm, []) }
+    return
+  }
+  check_callable(mut vm, method)?
+  vm.stack[base + OUTPUT] = if constructs { construct_with(mut vm, this, this, [])? } else { new_array(mut vm, []) }
+  open_method(mut vm, base, source, method)?
+  if !asynchronous.is_nullish() { return }
+  let wrapper = wrap_sync(mut vm, vm.stack[base + ITERATOR], vm.stack[base + NEXT])
+  vm.stack[base + ITERATOR] = wrapper
+  vm.stack[base + NEXT] = get(mut vm, wrapper, vm.names.next)?
+}
+
+priv fn from_async(mut vm: Vm, base: u64) -> Step fails { Throw } {
+  if vm.stack[base + STAGE] == Value.integer(0) {
+    begin_from_async(mut vm, base)?
+    vm.stack[base + STAGE] = Value.integer(1)
+  }
+  let listed = vm.stack[base + LIST] != UNDEFINED
+  let mapper = vm.stack[base + SECOND]
+  let index = counter(vm, base + INDEX)
+  match vm.stack[base + STAGE].to_integer() {
+    1 => {
+      vm.stack[base + OPEN] = UNDEFINED
+      if !listed {
+        vm.stack[base + STAGE] = Value.integer(2)
+        return stage(mut vm, vm.stack[base + NEXT], vm.stack[base + ITERATOR], [])
+      }
+      if index >= counter(vm, base + LENGTH) { return end_from_async(mut vm, base)? }
+      vm.stack[base + STAGE] = Value.integer(3)
+      finish_waiting(mut vm, element_at(mut vm, vm.stack[base + LIST], index, false)?)
+    }
+    2 => {
+      vm.stack[base + STAGE] = Value.integer(3)
+      finish_waiting(mut vm, vm.stack[base + RESULT])
+    }
+    3 => {
+      let result = vm.stack[base + RESULT]
+      let value = if listed { result } else {
+        if !result.is_object() {
+          let text = display(mut vm, result)
+          fail type_error(mut vm, "Iterator result $text is not an object")
+        }
+        let done = get(mut vm, result, vm.names.done)?
+        if to_boolean(vm, done) { return end_from_async(mut vm, base)? }
+        let value = get(mut vm, result, vm.names.value)?
+        vm.stack[base + OPEN] = vm.stack[base + ITERATOR]
+        value
+      }
+      if mapper == UNDEFINED {
+        define_next(mut vm, base, value)?
+        return .Again
+      }
+      vm.stack[base + STAGE] = Value.integer(4)
+      stage(mut vm, mapper, vm.stack[base + THIRD], [value, Value.count(index)])
+    }
+    4 => {
+      vm.stack[base + STAGE] = Value.integer(5)
+      finish_waiting(mut vm, vm.stack[base + RESULT])
+    }
+    5 => {
+      define_next(mut vm, base, vm.stack[base + RESULT])?
+      .Again
+    }
+    6 => {
+      vm.stack[base + STAGE] = Value.integer(7)
+      finish_waiting(mut vm, vm.stack[base + RESULT])
+    }
+    _ => fail_from_async(mut vm)?
+  }
+}
+
+priv fn finish_waiting(mut vm: Vm, value: Value) -> Step {
+  vm.result = value
+  .Await
+}
+
+priv fn end_from_async(mut vm: Vm, base: u64) -> Step fails { Throw } {
+  let output = vm.stack[base + OUTPUT]
+  set_length(mut vm, output, counter(vm, base + INDEX))?
+  finish(mut vm, output)
+}
+
+priv fn fail_from_async(mut vm: Vm) -> Step fails { Throw } {
+  let frame = vm.frames.len() - 1
+  vm.frames[frame].code = AWAIT_CODE + 1
+  fail throw_value(mut vm, vm.stack[vm.frames[frame].base.to_u64() + CURRENT])
+}
+
+priv fn recover_from_async(mut vm: Vm, base: u64, thrown: Value) -> Step fails { Throw } {
+  if vm.stack[base + STAGE].to_integer() >= 6 { return fail_from_async(mut vm)? }
+  vm.stack[base + CURRENT] = thrown
+  vm.stack[base + STAGE] = Value.integer(6)
+  let iterator = vm.stack[base + OPEN]
+  vm.stack[base + OPEN] = UNDEFINED
+  if !iterator.is_object() { return fail_from_async(mut vm)? }
+  let method = get(mut vm, iterator, vm.names.return_key)?
+  if method.is_nullish() { return fail_from_async(mut vm)? }
+  stage(mut vm, method, iterator, [])
+}

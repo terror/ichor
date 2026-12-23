@@ -2,7 +2,7 @@ namespace ichor
 
 priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Throw } {
   match native {
-    .FunctionCall | .FunctionApply | .ReflectApply | .GeneratorNext | .GeneratorReturn | .GeneratorThrow | .Invoke | .Nothing | .ArrayEach | .ArraySort | .Walk | .Algebra | .Replace => UNDEFINED
+    .FunctionCall | .FunctionApply | .ReflectApply | .GeneratorNext | .GeneratorReturn | .GeneratorThrow | .Nothing | .ArrayEach | .ArraySort | .Walk | .Algebra | .Replace | .Combine | .PromiseTry | .PromiseFinally | .AsyncFromSync | .FromAsync | .HelperNext | .WrapperMethod => UNDEFINED
     .FunctionBind => function_bind(mut vm, call)?
     .FunctionText => function_text(mut vm, call)?
     .FunctionHasInstance => Value.boolean(ordinary_instance_of(mut vm, argument(vm, call, 0), call.receiver)?)
@@ -99,6 +99,14 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
     .JsonParse => json_parse(mut vm, call)?
     .JsonStringify => json_stringify(mut vm, call)?
     .RegExpConstructor => regexp_constructor(mut vm, call)?
+    .PromiseElement => settle_element(mut vm, call)?
+    .PromiseExtra => promise_extra(mut vm, call)?
+    .AsyncUnwrap => async_unwrap(mut vm, call)?
+    .IteratorHelper => new_helper(mut vm, call)?
+    .HelperReturn => helper_return(mut vm, call)?
+    .IteratorFrom => iterator_from(mut vm, call)?
+    .IteratorConstructor => iterator_constructor(mut vm, call)?
+    .IteratorAccessor => iterator_accessor(mut vm, call)?
     .RegExpMethod => regexp_method(mut vm, call)?
     .MatchNext => next_match(mut vm, call)?
     .TextMatcher => text_matcher(mut vm, call)?
@@ -134,10 +142,9 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
       let source = argument(vm, call, 0)
       if !source.is_string() { return source }
       let text = vm.heap.text(source)
-      evaluate(mut vm, text, false)?
+      evaluate(mut vm, text)?
     }
     .Now => Value.number(vm.now - vm.started)
-    .Helper => helper(mut vm, call)?
   }
 }
 
@@ -205,7 +212,7 @@ priv fn function_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   source.push("\n) {\n")
   if count > 0 { source.push(std.text.from_utf8_lossy(to_utf8(mut vm, argument(vm, call, count - 1))?)) }
   source.push("\n})")
-  evaluate(mut vm, source, false)?
+  evaluate(mut vm, source)?
 }
 
 priv fn reflect_construct(mut vm: Vm, call: Call) -> Value fails { Throw } {
@@ -605,76 +612,4 @@ priv fn timer_function(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let argument = new_array(mut vm, move rest)
   vm.timers.push(Timer { id, at: vm.now + delay, interval: delay, repeats: call.magic == 1, callback, argument })
   Value.count(id.to_u64())
-}
-
-priv const HELPERS: [(str, u32); 15] = [
-  ("install", 2),
-  ("isCallable", 1),
-  ("isConstructor", 1),
-  ("isObject", 1),
-  ("toLength", 1),
-  ("toInteger", 1),
-  ("toObject", 1),
-  ("toKey", 1),
-  ("check", 1),
-  ("species", 2),
-  ("arraySpecies", 2),
-  ("compareText", 2),
-  ("isRegExp", 1),
-  ("define", 3),
-  ("inspect", 1),
-]
-
-priv fn helper(mut vm: Vm, call: Call) -> Value fails { Throw } {
-  let first = argument(vm, call, 0)
-  let second = argument(vm, call, 1)
-  match call.magic {
-    0 => {
-      for key in own_keys(mut vm, second.id()) {
-        if own_slot(mut vm, second.id(), key) is .Some(slot) {
-          let flags = if slot.flags & ACCESSOR != 0 { CONFIGURABLE | ACCESSOR } else { HIDDEN_FLAGS }
-          vm.heap.define(first.id(), key, slot.value, flags)
-        }
-      }
-      first
-    }
-    1 => Value.boolean(is_callable(vm, first))
-    2 => Value.boolean(is_constructor(vm, first))
-    3 => Value.boolean(first.is_object())
-    4 => Value.count(to_length(mut vm, first)?)
-    5 => Value.number(to_integer_or_infinity(mut vm, first)?)
-    6 => to_object(mut vm, first)?
-    7 => {
-      let key = to_key(mut vm, first)?
-      key_value(mut vm, key)
-    }
-    8 => {
-      if !is_callable(vm, first) {
-        let text = display(mut vm, first)
-        fail type_error(mut vm, "$text is not a function")
-      }
-      first
-    }
-    9 => species(mut vm, first, second)?
-    10 => {
-      let length = to_length(mut vm, second)?
-      array_species(mut vm, first, length)?
-    }
-    11 => {
-      let order = vm.heap.compare_text(first, second)
-      Value.integer(if order == .Less { -1 } else if order == .Greater { 1 } else { 0 })
-    }
-    12 => Value.boolean(is_regexp(mut vm, first)?)
-    13 => {
-      let key = to_key(mut vm, second)?
-      define_value(mut vm, first, key, argument(vm, call, 2))?
-      UNDEFINED
-    }
-    _ => {
-      let shown = inspect(mut vm, first, 1, 1)
-      let text = ""
-      for part in shown.parts { text.push(part.text) }
-      vm.heap.string(text)
-    }
-  }
 }

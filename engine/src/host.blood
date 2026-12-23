@@ -13,7 +13,7 @@ pub enum Status {
   Finished
 }
 
-priv fn load(mut vm: Vm, source: [u8], module: bool, hidden: bool) -> Value fails { Throw } {
+priv fn load(mut vm: Vm, source: [u8], module: bool) -> Value fails { Throw } {
   let output = ichor.syntax.parse_bytes(source, ichor.syntax.Options { kind: if module { .Module } else { .Script } })
   if !output.errors.is_empty() {
     let message = output.errors[0].message.clone()
@@ -23,7 +23,7 @@ priv fn load(mut vm: Vm, source: [u8], module: bool, hidden: bool) -> Value fail
   let ichor.syntax.Output { tree, .. } = move output
   let heap = std.mem.replace(mut vm.heap, Heap.empty())
   let program = std.mem.replace(mut vm.program, Program.new())
-  let (heap, program, failure) = compile(move heap, move program, move tree, hidden)
+  let (heap, program, failure) = compile(move heap, move program, move tree)
   vm.heap = heap
   vm.program = program
   while vm.caches.len() < vm.program.instructions.len() { vm.caches.push(Cache { shape: 0, slot: 0 }) }
@@ -37,8 +37,8 @@ priv fn load(mut vm: Vm, source: [u8], module: bool, hidden: bool) -> Value fail
   Value.object(vm.heap.add_object(Object { kind: .Closure, prototype, data }))
 }
 
-priv fn evaluate(mut vm: Vm, source: [u8], hidden: bool) -> Value fails { Throw } {
-  let function = load(mut vm, source, false, hidden)?
+priv fn evaluate(mut vm: Vm, source: [u8]) -> Value fails { Throw } {
+  let function = load(mut vm, source, false)?
   let global = vm.realm.global
   invoke(mut vm, function, global, [])?
 }
@@ -48,7 +48,7 @@ pub fn Vm.start(mut vm: Vm, source: [u8], module: bool) -> Option<Failure> {
   vm.failure = .None
   let global = if module { UNDEFINED } else { vm.realm.global }
   let threw = try {
-    let function = load(mut vm, source, module, false)?
+    let function = load(mut vm, source, module)?
     let start = vm.top
     vm.settling = Capability {}
     let _ = begin_call(mut vm, Call { callee: function, receiver: global, start, count: 0 }, Landing { delivery: .Exit })?

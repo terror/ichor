@@ -78,7 +78,7 @@ priv struct Compiler {
   position: u32
 }
 
-pub fn compile(move heap: Heap, move program: Program, move tree: ichor.syntax.Tree, hidden: bool) -> (Heap, Program, Option<CompileError>) {
+pub fn compile(move heap: Heap, move program: Program, move tree: ichor.syntax.Tree) -> (Heap, Program, Option<CompileError>) {
   let scopes = ichor.syntax.analyze(tree)
   let synthetic = scopes.variables.len().to_u32()
   let supers: Vec<u32> = []
@@ -90,7 +90,7 @@ pub fn compile(move heap: Heap, move program: Program, move tree: ichor.syntax.T
   supers.sort()
   assignments.sort()
   let ends = declaration_ends(tree)
-  program.sources.push(Source { text: tree.source.clone(), hidden })
+  program.sources.push(Source { text: tree.source.clone(), hidden: false })
   let c = Compiler {
     tree,
     scopes,

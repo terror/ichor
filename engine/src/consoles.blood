@@ -22,7 +22,7 @@ priv fn console_state(mut vm: Vm, call: Call) -> Value fails { Throw } {
     0 => console_table(mut vm, call)?
     1 => {
       if to_boolean(vm, argument(vm, call, 0)) { return UNDEFINED }
-      if call.count < 2 { write_text(mut vm, .Error, "Assertion failed") } else { log_after(mut vm, .Error, "Assertion failed:", call)? }
+      if call.count < 2 { write_text(mut vm, .Error, "Assertion failed") } else { log_after(mut vm, .Error, "Assertion failed:", call) }
     }
     2 => {
       let label = label_of(mut vm, call)?
@@ -45,7 +45,7 @@ priv fn console_state(mut vm: Vm, call: Call) -> Value fails { Throw } {
         return UNDEFINED
       }
       let elapsed = fixed_text(vm.now - started, 1)
-      if call.magic == 5 { log_after(mut vm, .Log, "$label: $elapsed ms", call)? } else {
+      if call.magic == 5 { log_after(mut vm, .Log, "$label: $elapsed ms", call) } else {
         write_text(mut vm, .Log, "$label: $elapsed ms")
         let _ = vm.clocks.remove(label) ?? 0.0
       }
@@ -54,7 +54,7 @@ priv fn console_state(mut vm: Vm, call: Call) -> Value fails { Throw } {
   UNDEFINED
 }
 
-priv fn log_after(mut vm: Vm, level: Level, prefix: str, call: Call) fails { Throw } {
+priv fn log_after(mut vm: Vm, level: Level, prefix: str, call: Call) {
   let shown = Shown { parts: [] }
   shown.add(.Plain, prefix)
   for i in 1..std.num.max(call.count, 1) {
@@ -110,7 +110,7 @@ priv fn console_table(mut vm: Vm, call: Call) fails { Throw } {
         columns.push(Column { name: cell.0.clone(), width: width_of(cell.0) })
         columns.len() - 1
       }
-      while row.len() <= index { row.push("") }
+      for _ in row.len()..std.num.max(index + 1, row.len()) { row.push("") }
       columns[index].width = std.num.max(columns[index].width, width_of(text))
       row[index] = text
     }

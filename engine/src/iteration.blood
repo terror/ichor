@@ -27,10 +27,7 @@ priv fn get_async_iterator(mut vm: Vm, value: Value, target: u64) fails { Throw 
   let method = if value.is_nullish() { UNDEFINED } else { get(mut vm, value, Key.symbol(SYMBOL_ASYNC_ITERATOR))? }
   if method.is_nullish() {
     get_iterator(mut vm, value, target)?
-    let wrap = vm.realm.async_from_sync
-    let iterator = vm.stack[target]
-    let next = vm.stack[target + 1]
-    let iterator = invoke(mut vm, wrap, UNDEFINED, [iterator, next])?
+    let iterator = wrap_sync(mut vm, vm.stack[target], vm.stack[target + 1])
     vm.stack[target] = iterator
     vm.stack[target + 1] = get(mut vm, iterator, vm.names.next)?
     return

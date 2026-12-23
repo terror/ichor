@@ -547,6 +547,11 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
               let next = Call { callee: vm.stack[base + NEXT], receiver: vm.stack[base + ITERATOR], start: top, count: 0 }
               if begin_call(mut vm, next, Landing { delivery: .Step, dst: 0, second: DONE.to_u16() })? { break }
             }
+            .Await => {
+              let value = vm.result
+              if await_value(mut vm, 0, value)? { return .Done }
+              break
+            }
             .Again => {}
           }
         }
