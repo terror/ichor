@@ -99,13 +99,13 @@ priv fn raw_keys(mut vm: Vm, object: u32) -> Vec<Key> {
 
 priv fn read_slot(mut vm: Vm, slot: Slot, receiver: Value) -> Value fails { Throw } {
   if slot.flags & ACCESSOR == 0 { return slot.value }
-  let getter = vm.heap.objects[slot.value.id().to_u64()].slots[0]
+  let getter = vm.heap.slot_of(slot.value.id().to_u64(), 0)
   if getter == UNDEFINED { return UNDEFINED }
   invoke(mut vm, getter, receiver, [])?
 }
 
 priv fn is_restricted(vm: Vm, slot: Slot, receiver: Value) -> bool {
-  let getter = vm.heap.objects[slot.value.id().to_u64()].slots[0]
+  let getter = vm.heap.slot_of(slot.value.id().to_u64(), 0)
   if !getter.is_object() || kind_of(vm, receiver) != .Closure || kind_of(vm, getter) != .Native { return false }
   if vm.natives[vm.heap.objects[getter.id().to_u64()].data].id != .Thrower { return false }
   let code = vm.closures[vm.heap.objects[receiver.id().to_u64()].data].code.to_u64()
@@ -225,7 +225,7 @@ priv fn set_on(mut vm: Vm, object: Value, key: Key, value: Value, receiver: Valu
     }
     if raw_slot(mut vm, id, key) is .Some(slot) {
       if slot.flags & ACCESSOR != 0 {
-        let setter = vm.heap.objects[slot.value.id().to_u64()].slots[1]
+        let setter = vm.heap.slot_of(slot.value.id().to_u64(), 1)
         if setter == UNDEFINED { return false }
         invoke(mut vm, setter, receiver, [value])?
         return true
@@ -373,15 +373,15 @@ priv fn define_or_throw(mut vm: Vm, object: Value, key: Key, descriptor: Descrip
 }
 
 priv fn accessor_pair(mut vm: Vm, getter: Value, setter: Value) -> Value {
-  Value.object(vm.heap.add_object(Object { kind: .Accessor, slots: [getter, setter] }))
+  Value.object(vm.heap.add_filled(Object { kind: .Accessor }, [getter, setter]))
 }
 
 priv fn is_compatible(mut vm: Vm, extensible: bool, descriptor: Descriptor, actual: Option<Slot>) -> bool {
   let current = actual ?? return extensible
   let accessor = descriptor.getter is .Some(_) || descriptor.setter is .Some(_)
   let was_accessor = current.flags & ACCESSOR != 0
-  let old_getter = if was_accessor { vm.heap.objects[current.value.id().to_u64()].slots[0] } else { UNDEFINED }
-  let old_setter = if was_accessor { vm.heap.objects[current.value.id().to_u64()].slots[1] } else { UNDEFINED }
+  let old_getter = if was_accessor { vm.heap.slot_of(current.value.id().to_u64(), 0) } else { UNDEFINED }
+  let old_setter = if was_accessor { vm.heap.slot_of(current.value.id().to_u64(), 1) } else { UNDEFINED }
   let given = descriptor.value is .Some(_)
   let value = descriptor.value ?? UNDEFINED
   let data = given || descriptor.mask & WRITABLE != 0
@@ -428,8 +428,8 @@ priv fn define_own(mut vm: Vm, object: u32, key: Key, descriptor: Descriptor) ->
   }
   let current = raw_slot(mut vm, object, key) ?? Slot { value: UNDEFINED, flags: 0 }
   let was_accessor = current.flags & ACCESSOR != 0
-  let old_getter = if was_accessor { vm.heap.objects[current.value.id().to_u64()].slots[0] } else { UNDEFINED }
-  let old_setter = if was_accessor { vm.heap.objects[current.value.id().to_u64()].slots[1] } else { UNDEFINED }
+  let old_getter = if was_accessor { vm.heap.slot_of(current.value.id().to_u64(), 0) } else { UNDEFINED }
+  let old_setter = if was_accessor { vm.heap.slot_of(current.value.id().to_u64(), 1) } else { UNDEFINED }
   if !is_compatible(mut vm, true, descriptor, .Some(current)) { return false }
   if vm.heap.objects[id].kind == .Arguments && (accessor || descriptor.mask & WRITABLE != 0 && descriptor.flags & WRITABLE == 0) {
     if given && !accessor { vm.heap.define(object, key, value, current.flags) }
@@ -493,8 +493,8 @@ priv fn from_descriptor(mut vm: Vm, slot: Slot) -> Value {
   let id = result.id()
   if slot.flags & ACCESSOR != 0 {
     let pair = slot.value.id().to_u64()
-    let getter = vm.heap.objects[pair].slots[0]
-    let setter = vm.heap.objects[pair].slots[1]
+    let getter = vm.heap.slot_of(pair, 0)
+    let setter = vm.heap.slot_of(pair, 1)
     vm.heap.define(id, vm.names.get, getter, DEFAULT_FLAGS)
     vm.heap.define(id, vm.names.set, setter, DEFAULT_FLAGS)
   } else {
@@ -590,15 +590,14 @@ priv fn make_closure(mut vm: Vm, code: u32, move captures: Vec<Value>) -> Value 
   let name = vm.program.codes[index].name
   let constructs = generator || kind == .Normal && !asynchronous
   let shape = if constructs { vm.realm.constructor_shape } else { vm.realm.function_shape }
-  let slots: Vec<Value> = Vec.with_capacity<Value>(3)
-  slots.push(length)
-  slots.push(name)
-  let function = Value.object(vm.heap.add_object(Object { kind: .Closure, prototype, shape, slots, data }))
+  let function = Value.object(vm.heap.add_sized(Object { kind: .Closure, prototype, shape, data }, if constructs { 3 } else { 2 }))
+  vm.heap.push_slot(function.id().to_u64(), length)
+  vm.heap.push_slot(function.id().to_u64(), name)
   if constructs {
     let parent = if generator && asynchronous { vm.realm.async_generator } else if generator { vm.realm.generator } else { vm.realm.object }
     let object = new_object(mut vm, parent)
     if !generator { vm.heap.define(object.id(), vm.names.constructor, function, HIDDEN_FLAGS) }
-    vm.heap.objects[function.id().to_u64()].slots.push(object)
+    vm.heap.push_slot(function.id().to_u64(), object)
   }
   function
 }

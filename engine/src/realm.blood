@@ -449,7 +449,7 @@ priv fn native(mut vm: Vm, name: str, length: u32, id: Native, magic: u8, constr
   let shape = vm.realm.function_shape
   let text = vm.heap.string(name)
   let slots: Vec<Value> = [Value.count(length.to_u64()), text]
-  Value.object(vm.heap.add_object(Object { kind: .Native, prototype, shape, slots, data }))
+  Value.object(vm.heap.add_filled(Object { kind: .Native, prototype, shape, data }, slots))
 }
 
 priv fn hidden(mut vm: Vm, target: Value, name: str, value: Value) {

@@ -57,7 +57,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
         .GetGlobal => {
           let cache = vm.caches[pc - 1]
           if cache.epoch == vm.heap.epoch {
-            let value = if cache.holder == LEXICAL { vm.heap.cells[cache.slot.to_u64()] } else { vm.heap.objects[cache.holder.to_u64()].slots[cache.slot.to_u64()] }
+            let value = if cache.holder == LEXICAL { vm.heap.cells[cache.slot.to_u64()] } else { vm.heap.slot_of(cache.holder.to_u64(), cache.slot.to_u64()) }
             if value != HOLE {
               vm.stack[a] = value
               continue
@@ -75,7 +75,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           let cache = vm.caches[pc - 1]
           if cache.epoch == vm.heap.epoch {
             if cache.holder != LEXICAL {
-              vm.heap.objects[cache.holder.to_u64()].slots[cache.slot.to_u64()] = vm.stack[b]
+              vm.heap.set_slot(cache.holder.to_u64(), cache.slot.to_u64(), vm.stack[b])
               continue
             }
             if vm.heap.cells[cache.slot.to_u64()] != HOLE {
@@ -454,11 +454,11 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
             let cache = vm.caches[pc - 1]
             if cache.shape == shape {
               if cache.holder == 0 {
-                vm.stack[a] = vm.heap.objects[id].slots[cache.slot.to_u64()]
+                vm.stack[a] = vm.heap.slot_of(id, cache.slot.to_u64())
                 continue
               }
               if fits(vm, id, cache) {
-                vm.stack[a] = vm.heap.objects[cache.holder.to_u64()].slots[cache.slot.to_u64()]
+                vm.stack[a] = vm.heap.slot_of(cache.holder.to_u64(), cache.slot.to_u64())
                 continue
               }
             }
@@ -501,13 +501,12 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
             let cache = vm.caches[pc - 1]
             if cache.shape == shape {
               if cache.holder == 0 {
-                vm.heap.objects[id].slots[cache.slot.to_u64()] = vm.stack[c]
+                vm.heap.set_slot(id, cache.slot.to_u64(), vm.stack[c])
                 continue
               }
               if fits(vm, id, cache) && vm.heap.objects[id].extensible && !vm.heap.objects[id].watched {
                 vm.heap.objects[id].shape = cache.slot
-                vm.heap.objects[id].slots.push(vm.stack[c])
-                vm.heap.allocated += 8
+                vm.heap.push_slot(id, vm.stack[c])
                 continue
               }
             }
@@ -591,7 +590,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
             }
           }
           let landing = vm.frames[index].landing
-          let _ = vm.frames.try_pop()
+          let _ = pop_frame(mut vm)
           restore_realm(mut vm)
           vm.top = base
           if landing.delivery == .Register && enter_simple(mut vm, vm.stack[b], vm.stack[b + 1], b + 2, i.c.to_u64(), landing.dst) { break }
@@ -600,8 +599,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
         }
         .NewObject => {
           let prototype = vm.realm.object
-          let slots = Vec.with_capacity<Value>(i.b.to_u64())
-          vm.stack[a] = Value.object(vm.heap.add_object(Object { kind: .Ordinary, prototype, slots }))
+          vm.stack[a] = Value.object(vm.heap.add_sized(Object { kind: .Ordinary, prototype }, i.b.to_u64()))
         }
         .NewArray => { vm.stack[a] = new_array(mut vm, Vec.with_capacity<Value>(i.b.to_u64())) }
         .ArrayPush => {
@@ -624,14 +622,13 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           let cache = vm.caches[pc - 1]
           if cache.shape == shape && !vm.heap.objects[id].watched {
             vm.heap.objects[id].shape = cache.slot
-            vm.heap.objects[id].slots.push(vm.stack[c])
-            vm.heap.allocated += 8
+            vm.heap.push_slot(id, vm.stack[c])
             continue
           }
-          let size = vm.heap.objects[id].slots.len()
+          let size = vm.heap.objects[id].count.to_u64()
           vm.heap.define(object, vm.program.keys[keys + i.b.to_u64()], vm.stack[c], i.x)
           let next = vm.heap.objects[id].shape
-          if vm.heap.objects[id].slots.len() == size + 1 && !vm.heap.shapes[shape.to_u64()].unique && !vm.heap.shapes[next.to_u64()].unique { vm.caches[pc - 1] = Cache { shape, slot: next } }
+          if vm.heap.objects[id].count.to_u64() == size + 1 && !vm.heap.shapes[shape.to_u64()].unique && !vm.heap.shapes[next.to_u64()].unique { vm.caches[pc - 1] = Cache { shape, slot: next } }
         }
         .DefineAccessor => {
           let key = to_key(mut vm, vm.stack[b])?
@@ -703,6 +700,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
         }
         .New | .NewSpread | .SuperCall | .SuperCallSpread => {
           vm.frames[index].pc = pc.to_u32()
+          if i.op == .New && construct_simple(mut vm, vm.stack[b], b + 2, i.c.to_u64(), i.a) { break }
           let top = vm.top
           let inherited = i.op == .SuperCall || i.op == .SuperCallSpread
           let callee = vm.stack[b]
@@ -718,9 +716,9 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
         }
         .Return => {
           let landing = vm.frames[index].landing
-          if i.x == 0 && landing.delivery == .Register && vm.frames[index].coroutine == 0 {
-            let value = vm.stack[a]
-            let _ = vm.frames.try_pop()
+          if i.x == 0 && (landing.delivery == .Register || landing.delivery == .Construct) && vm.frames[index].coroutine == 0 {
+            let value = if landing.delivery == .Construct { constructed(mut vm, code, vm.stack[a], vm.stack[base]) } else { vm.stack[a] }
+            let _ = pop_frame(mut vm)
             restore_realm(mut vm)
             vm.stack[vm.frames[index - 1].base.to_u64() + landing.dst.to_u64()] = value
             break
@@ -833,7 +831,8 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
         }
         .Rest => {
           let rest: Vec<Value> = []
-          for n in i.b.to_u64()..std.num.max(vm.frames[index].extra.len(), i.b.to_u64()) { rest.push(vm.frames[index].extra[n]) }
+          let extras = frame_extras(vm, index)
+          for n in i.b.to_u64()..std.num.max(extras.len(), i.b.to_u64()) { rest.push(extras[n]) }
           vm.stack[a] = new_array(mut vm, move rest)
         }
         .Arguments => { vm.stack[a] = arguments_object(mut vm, index, i.b == 0) }
@@ -944,6 +943,15 @@ priv fn set_global(mut vm: Vm, key: Key, value: Value, strict: bool) fails { Thr
 }
 
 @inline
+priv fn constructed(mut vm: Vm, code: u64, value: Value, receiver: Value) -> Value {
+  let value = if value.is_object() { value } else { receiver }
+  if value.is_object() {
+    let room = std.num.min(vm.heap.objects[value.id().to_u64()].count, 64)
+    if room > vm.program.codes[code].room { vm.program.codes[code].room = room }
+  }
+  value
+}
+
 priv fn enter_simple(mut vm: Vm, callee: Value, receiver: Value, start: u64, count: u64, dst: u16) -> bool {
   if !callee.is_object() { return false }
   let id = callee.id().to_u64()
@@ -961,8 +969,31 @@ priv fn enter_simple(mut vm: Vm, callee: Value, receiver: Value, start: u64, cou
   let base = vm.top
   ensure(mut vm, base + vm.program.codes[code].registers.to_u64() + 1)
   vm.stack[base] = receiver
+  push_simple(mut vm, code, base, start, count, callee, UNDEFINED, Landing { delivery: .Register, dst })
+  true
+}
+
+@inline(always)
+priv fn push_simple(mut vm: Vm, code: u64, base: u64, start: u64, count: u64, callee: Value, target: Value, landing: Landing) {
   for i in 0..vm.program.codes[code].parameters.to_u64() { vm.stack[base + 1 + i] = if i < count { vm.stack[start + i] } else { UNDEFINED } }
-  vm.frames.push(Frame { code: code.to_u32(), pc: vm.program.codes[code].entry, base: base.to_u32(), landing: Landing { delivery: .Register, dst }, callee, target: UNDEFINED, realm })
+  let extras = vm.extras.len().to_u32()
+  let amount = if vm.program.codes[code].variadic { save_extras(mut vm, start, count) } else { 0 }
+  vm.frames.push(Frame { code: code.to_u32(), pc: vm.program.codes[code].entry, base: base.to_u32(), landing, callee, target, extras, amount, realm: vm.current })
+}
+
+priv fn construct_simple(mut vm: Vm, callee: Value, start: u64, count: u64, dst: u16) -> bool {
+  if !callee.is_object() { return false }
+  let id = callee.id().to_u64()
+  if vm.heap.objects[id].kind != .Closure || vm.heap.objects[id].shape != vm.realm.constructor_shape { return false }
+  let code = vm.closures[vm.heap.objects[id].data].code.to_u64()
+  if !vm.program.codes[code].simple || vm.program.codes[code].realm != vm.current || vm.frames.len() >= MAX_FRAMES { return false }
+  let prototype = vm.heap.slot_of(id, 2)
+  if !prototype.is_object() { return false }
+  let base = vm.top
+  ensure(mut vm, base + vm.program.codes[code].registers.to_u64() + 1)
+  let room = vm.program.codes[code].room.to_u64()
+  vm.stack[base] = Value.object(vm.heap.add_sized(Object { kind: .Ordinary, prototype }, room))
+  push_simple(mut vm, code, base, start, count, callee, callee, Landing { delivery: .Construct, dst })
   true
 }
 
@@ -1023,11 +1054,11 @@ priv fn get_cached(mut vm: Vm, object: Value, key: Key, pc: u64) -> Value fails 
     if stub.key == key && stub.cache.shape == vm.heap.objects[id].shape && stub.cache.holder != LEXICAL {
       if stub.cache.holder == 0 {
         vm.caches[pc] = stub.cache
-        return vm.heap.objects[id].slots[stub.cache.slot.to_u64()]
+        return vm.heap.slot_of(id, stub.cache.slot.to_u64())
       }
       if fits(vm, id, stub.cache) {
         vm.caches[pc] = stub.cache
-        return vm.heap.objects[stub.cache.holder.to_u64()].slots[stub.cache.slot.to_u64()]
+        return vm.heap.slot_of(stub.cache.holder.to_u64(), stub.cache.slot.to_u64())
       }
     }
     if find_holder(mut vm, id, key) is .Some(holder) {
@@ -1044,7 +1075,7 @@ priv fn get_cached(mut vm: Vm, object: Value, key: Key, pc: u64) -> Value fails 
           vm.caches[pc] = cache
           vm.stubs[stub_index(shape, key)] = Stub { key, cache }
         }
-        return vm.heap.objects[holder.to_u64()].slots[slot.to_u64()]
+        return vm.heap.slot_of(holder.to_u64(), slot.to_u64())
       }
     }
   }
@@ -1060,15 +1091,14 @@ priv fn set_cached(mut vm: Vm, object: Value, key: Key, value: Value, strict: bo
     if stub.key == key && stub.cache.shape == shape && stub.cache.holder == LEXICAL && fits(vm, id, stub.cache) && vm.heap.objects[id].extensible && !vm.heap.objects[id].watched {
       vm.caches[pc] = stub.cache
       vm.heap.objects[id].shape = stub.cache.slot
-      vm.heap.objects[id].slots.push(value)
-      vm.heap.allocated += 8
+      vm.heap.push_slot(id, value)
       return
     }
     let slot = vm.heap.shapes[shape.to_u64()].find(key)
     if slot != NOT_FOUND {
       if vm.heap.shapes[shape.to_u64()].properties[slot.to_u64()].flags & (ACCESSOR | WRITABLE) == WRITABLE {
         if !vm.heap.shapes[shape.to_u64()].unique { vm.caches[pc] = Cache { shape, slot } }
-        vm.heap.objects[id].slots[slot.to_u64()] = value
+        vm.heap.set_slot(id, slot.to_u64(), value)
         return
       }
     } else if vm.heap.objects[id].extensible && may_add(mut vm, id, key) {
@@ -1093,7 +1123,7 @@ priv fn display_key(mut vm: Vm, value: Value) -> str {
 priv fn get_private(mut vm: Vm, object: Value, name: Value) -> Value fails { Throw } {
   if object.is_object() {
     if own_slot(mut vm, object.id(), Key.symbol(name.id()))? is .Some(slot) {
-      if slot.flags & ACCESSOR != 0 && vm.heap.objects[slot.value.id().to_u64()].slots[0] == UNDEFINED {
+      if slot.flags & ACCESSOR != 0 && vm.heap.slot_of(slot.value.id().to_u64(), 0) == UNDEFINED {
         let text = key_display(mut vm, Key.symbol(name.id()))
         fail type_error(mut vm, "'$text' was defined without a getter")
       }
@@ -1110,7 +1140,7 @@ priv fn set_private(mut vm: Vm, object: Value, name: Value, value: Value) fails 
   if object.is_object() {
     if own_slot(mut vm, object.id(), key)? is .Some(slot) {
       if slot.flags & ACCESSOR != 0 {
-        let setter = vm.heap.objects[slot.value.id().to_u64()].slots[1]
+        let setter = vm.heap.slot_of(slot.value.id().to_u64(), 1)
         if setter == UNDEFINED { fail type_error(mut vm, "'$text' was defined without a setter") }
         let _ = invoke(mut vm, setter, object, [value])?
         return
@@ -1133,8 +1163,8 @@ priv fn define_private(mut vm: Vm, object: Value, name: Value, value: Value, kin
     if known is .Some(slot) && slot.flags & ACCESSOR != 0 {
       let index: u64 = if kind == 2 { 0 } else { 1 }
       let pair = slot.value.id().to_u64()
-      if vm.heap.objects[pair].slots[index] == UNDEFINED {
-        vm.heap.objects[pair].slots[index] = value
+      if vm.heap.slot_of(pair, index) == UNDEFINED {
+        vm.heap.set_slot(pair, index, value)
         return
       }
     }
@@ -1175,15 +1205,13 @@ priv fn can_replace_frame(vm: Vm, index: u64, callee: Value) -> bool {
 }
 
 priv fn arguments_object(mut vm: Vm, index: u64, strict: bool) -> Value {
-  let elements = vm.frames[index].extra.clone()
+  let elements = std.slice.to_vec(frame_extras(vm, index))
   let length = Value.count(elements.len())
   let prototype = vm.realm.object
   if !strict && vm.arguments_shape != 0 {
-    let slots: Vec<Value> = Vec.with_capacity<Value>(3)
-    slots.push(length)
-    slots.push(vm.realm.array_values)
-    slots.push(vm.frames[index].callee)
-    return Value.object(vm.heap.add_object(Object { kind: .Arguments, prototype, elements, shape: vm.arguments_shape, slots }))
+    let values = vm.realm.array_values
+    let callee = vm.frames[index].callee
+    return Value.object(vm.heap.add_filled(Object { kind: .Arguments, prototype, elements, shape: vm.arguments_shape }, [length, values, callee]))
   }
   let id = vm.heap.add_object(Object { kind: .Arguments, prototype, elements })
   vm.heap.define(id, vm.names.length, length, HIDDEN_FLAGS)

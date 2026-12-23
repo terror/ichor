@@ -30,13 +30,16 @@ priv fn create_generator(mut vm: Vm) -> bool fails { Throw } {
 
 priv fn park(mut vm: Vm, coroutine: u32, value: u16, mode: u16) {
   let id = coroutine.to_u64()
-  if vm.frames.try_pop() is .Some(frame) {
+  if vm.frames.is_empty() { return }
+  let extras = std.slice.to_vec(frame_extras(vm, vm.frames.len() - 1))
+  if pop_frame(mut vm) is .Some(frame) {
     let base = frame.base.to_u64()
     let registers = vm.program.codes[frame.code.to_u64()].registers.to_u64()
     let saved = Vec.with_capacity<Value>(registers)
     for i in 0..registers { saved.push(vm.stack[base + i]) }
     vm.coroutines[id].registers = saved
     vm.coroutines[id].frame = .Some(frame)
+    vm.coroutines[id].extras = extras
     vm.coroutines[id].state = .Suspended
     vm.coroutines[id].value = value
     vm.coroutines[id].mode = mode
@@ -58,10 +61,12 @@ priv fn unpark(mut vm: Vm, coroutine: u32, landing: Landing, wrap: bool) fails {
     for i in 0..saved.len() { vm.stack[base + i] = saved[i] }
     vm.top = base + saved.len()
     vm.coroutines[id].state = .Running
-    let Frame { code, pc, callee, target, extra, realm, .. } = move frame
-    vm.frames.push(Frame { code, pc, base: base.to_u32(), landing, wrap, callee, target, coroutine, extra, realm })
-    enter_realm(mut vm, realm)
-    vm.pc = pc.to_u64() - 1
+    let extras = vm.extras.len().to_u32()
+    let restored = std.mem.take(mut vm.coroutines[id].extras)
+    vm.extras.append_copy(restored)
+    vm.frames.push(Frame { code: frame.code, pc: frame.pc, base: base.to_u32(), landing, wrap, callee: frame.callee, target: frame.target, coroutine, extras, amount: frame.amount, realm: frame.realm })
+    enter_realm(mut vm, frame.realm)
+    vm.pc = frame.pc.to_u64() - 1
   }
 }
 

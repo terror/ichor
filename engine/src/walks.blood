@@ -418,7 +418,7 @@ priv fn legacy_accessor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   while current.is_object() {
     if own_slot(mut vm, current.id(), key)? is .Some(slot) {
       if slot.flags & ACCESSOR == 0 { return UNDEFINED }
-      return vm.heap.objects[slot.value.id().to_u64()].slots[if setter { 1u64 } else { 0u64 }]
+      return vm.heap.slot_of(slot.value.id().to_u64(), if setter { 1u64 } else { 0u64 })
     }
     current = prototype_of(mut vm, current)?
   }

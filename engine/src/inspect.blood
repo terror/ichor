@@ -151,7 +151,7 @@ priv fn inspect_object(mut vm: Vm, value: Value, depth: u32, indent: u64) -> Sho
   if kind == .Proxy {
     let target = value
     while kind_of(vm, target) == .Proxy && vm.heap.objects[target.id().to_u64()].inner != NULL {
-      target = vm.heap.objects[vm.heap.objects[target.id().to_u64()].inner.id().to_u64()].slots[0]
+      target = vm.heap.slot_of(vm.heap.objects[target.id().to_u64()].inner.id().to_u64(), 0)
     }
     if kind_of(vm, target) != .Proxy { return inspect_object(mut vm, target, depth, indent) }
     shown.add(.Muted, "<Revoked Proxy>")
@@ -289,8 +289,8 @@ priv fn inspect_elements(mut vm: Vm, value: Value, depth: u32, indent: u64, mut 
 priv fn accessor_shown(vm: Vm, slot: Slot) -> Shown {
   let pair = slot.value.id().to_u64()
   let shown = Shown { parts: [] }
-  let getter = vm.heap.objects[pair].slots[0] != UNDEFINED
-  let setter = vm.heap.objects[pair].slots[1] != UNDEFINED
+  let getter = vm.heap.slot_of(pair, 0) != UNDEFINED
+  let setter = vm.heap.slot_of(pair, 1) != UNDEFINED
   shown.add(.Function, if getter && setter { "[Getter/Setter]" } else if getter { "[Getter]" } else { "[Setter]" })
   shown
 }

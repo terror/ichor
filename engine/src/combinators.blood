@@ -159,7 +159,8 @@ priv fn promise_try(mut vm: Vm, base: u64) -> Step fails { Throw } {
     vm.stack[base + STAGE] = Value.integer(1)
     let arguments: Vec<Value> = []
     let frame = vm.frames.len() - 1
-    for i in 1..std.num.max(vm.frames[frame].extra.len(), 1) { arguments.push(vm.frames[frame].extra[i]) }
+    let extras = frame_extras(vm, frame)
+    for i in 1..std.num.max(extras.len(), 1) { arguments.push(extras[i]) }
     return stage(mut vm, vm.stack[base + FIRST], UNDEFINED, arguments)
   }
   vm.stack[base + STAGE] = Value.integer(2)

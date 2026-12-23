@@ -42,8 +42,8 @@ priv fn mark_coroutine(mut vm: Vm, mut m: Marker, coroutine: u32) {
   if vm.coroutines[id].frame is .Some(frame) {
     values.push(frame.callee)
     values.push(frame.target)
-    for value in frame.extra { values.push(value) }
   }
+  for value in vm.coroutines[id].extras { values.push(value) }
   for value in values { trace(mut vm, mut m, value) }
 }
 
@@ -72,8 +72,8 @@ priv fn mark_roots(mut vm: Vm, mut m: Marker) {
     trace(mut vm, mut m, vm.frames[i].callee)
     trace(mut vm, mut m, vm.frames[i].target)
     mark_coroutine(mut vm, mut m, vm.frames[i].coroutine)
-    for n in 0..vm.frames[i].extra.len() { trace(mut vm, mut m, vm.frames[i].extra[n]) }
   }
+  for i in 0..vm.extras.len() { trace(mut vm, mut m, vm.extras[i]) }
   for i in 0..vm.program.constants.len() { trace(mut vm, mut m, vm.program.constants[i]) }
   for i in 0..vm.program.keys.len() { mark_key(mut vm, mut m, vm.program.keys[i]) }
   for i in 0..vm.program.codes.len() {
@@ -123,7 +123,7 @@ priv fn mark_roots(mut vm: Vm, mut m: Marker) {
 
 priv fn trace_object(mut vm: Vm, mut m: Marker, id: u64) {
   trace(mut vm, mut m, vm.heap.objects[id].prototype)
-  for i in 0..vm.heap.objects[id].slots.len() { trace(mut vm, mut m, vm.heap.objects[id].slots[i]) }
+  for i in 0..vm.heap.objects[id].count.to_u64() { trace(mut vm, mut m, vm.heap.slot_of(id, i)) }
   let kind = vm.heap.objects[id].kind
   if kind == .WeakRef || kind == .WeakMap || kind == .WeakSet || kind == .FinalizationRegistry { m.weak.push(id.to_u32()) }
   if kind == .WeakRef { return }
@@ -202,7 +202,8 @@ priv fn sweep_objects(mut vm: Vm) -> u64 {
   for i in 1..vm.heap.objects.len() {
     if vm.heap.objects[i].marked {
       vm.heap.objects[i].marked = false
-      live += 112 + (vm.heap.objects[i].slots.len() + vm.heap.objects[i].elements.len()) * 8
+      live += OBJECT_SIZE + vm.heap.objects[i].elements.len() * 8
+      if vm.heap.objects[i].room > 0 { live += 8u64 << vm.heap.objects[i].room }
       if vm.heap.objects[i].kind == .SharedBuffer { live += vm.buffers[vm.heap.objects[i].data].limit }
       if vm.heap.objects[i].kind == .ArrayBuffer { live += vm.buffers[vm.heap.objects[i].data].bytes.len() }
       continue
@@ -242,6 +243,7 @@ priv fn sweep_objects(mut vm: Vm) -> u64 {
       vm.heap.shapes[shape.to_u64()] = new_shape([], true)
       vm.heap.free_shapes.push(shape)
     }
+    vm.heap.drop_slots(i)
     vm.heap.objects[i] = Object { kind: .Free }
   }
   live

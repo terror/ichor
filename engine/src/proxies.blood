@@ -12,7 +12,7 @@ priv fn proxy_parts(mut vm: Vm, proxy: u32, name: str) -> (Value, Value) fails {
   let pair = vm.heap.objects[proxy.to_u64()].inner
   if pair == NULL { fail type_error(mut vm, "Cannot perform '$name' on a proxy that has been revoked") }
   let pair = pair.id().to_u64()
-  (vm.heap.objects[pair].slots[0], vm.heap.objects[pair].slots[1])
+  (vm.heap.slot_of(pair, 0), vm.heap.slot_of(pair, 1))
 }
 
 priv fn proxy_trap(mut vm: Vm, proxy: u32, name: str) -> (Value, Value, Value) fails { Throw } {
@@ -217,7 +217,7 @@ priv fn proxy_get(mut vm: Vm, proxy: u32, key: Key, receiver: Value) -> Value fa
     let result = invoke(mut vm, trap, handler, [target, name, receiver])?
     if own_slot(mut vm, target.id(), key)? is .Some(slot) && slot.flags & CONFIGURABLE == 0 {
       if slot.flags & (ACCESSOR | WRITABLE) == 0 && !same_value(mut vm, result, slot.value) { fail trap_error(mut vm, "get", key, "trap returned a different value for a read-only and non-configurable property") }
-      if slot.flags & ACCESSOR != 0 && vm.heap.objects[slot.value.id().to_u64()].slots[0] == UNDEFINED && result != UNDEFINED {
+      if slot.flags & ACCESSOR != 0 && vm.heap.slot_of(slot.value.id().to_u64(), 0) == UNDEFINED && result != UNDEFINED {
         fail trap_error(mut vm, "get", key, "trap returned a value for a non-configurable accessor property without a getter")
       }
     }
@@ -236,7 +236,7 @@ priv fn proxy_set(mut vm: Vm, proxy: u32, key: Key, value: Value, receiver: Valu
     let done = to_boolean(vm, result)
     if done && own_slot(mut vm, target.id(), key)? is .Some(slot) && slot.flags & CONFIGURABLE == 0 {
       if slot.flags & (ACCESSOR | WRITABLE) == 0 && !same_value(mut vm, value, slot.value) { fail trap_error(mut vm, "set", key, "trap returned truish with a different value for a read-only and non-configurable property") }
-      if slot.flags & ACCESSOR != 0 && vm.heap.objects[slot.value.id().to_u64()].slots[1] == UNDEFINED {
+      if slot.flags & ACCESSOR != 0 && vm.heap.slot_of(slot.value.id().to_u64(), 1) == UNDEFINED {
         fail trap_error(mut vm, "set", key, "trap returned truish for a non-configurable accessor property without a setter")
       }
     }

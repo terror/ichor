@@ -109,7 +109,10 @@ pub fn Heap.remove_property(mut heap: Heap, object: u32, key: Key) {
   if slot == NOT_FOUND { return }
   heap.touch(object.to_u64())
   let _ = heap.shapes[shape].properties.remove(slot.to_u64()) ?? Property { key, flags: 0 }
-  let _ = heap.objects[object.to_u64()].slots.remove(slot.to_u64()) ?? UNDEFINED
+  let id = object.to_u64()
+  let last = heap.objects[id].count.to_u64() - 1
+  for i in slot.to_u64()..last { heap.set_slot(id, i, heap.slot_of(id, i + 1)) }
+  heap.objects[id].count = last.to_u32()
   let properties = std.mem.take(mut heap.shapes[shape].properties)
   heap.shapes[shape] = new_shape(move properties, true)
 }

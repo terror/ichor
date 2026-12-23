@@ -419,7 +419,8 @@ priv fn enlist_wait(mut vm: Vm, target: Value, index: Value, value: Value, timeo
 priv fn atomics_wait(mut vm: Vm, base: u64) -> Step fails { Throw } {
   let target = vm.stack[base + FIRST]
   if vm.stack[base + STAGE] == Value.integer(0) {
-    let timeout = vm.frames[vm.frames.len() - 1].extra.get_cloned(3) ?? UNDEFINED
+    let extras = frame_extras(vm, vm.frames.len() - 1)
+    let timeout = if extras.len() > 3 { extras[3] } else { UNDEFINED }
     let (id, timeout) = enlist_wait(mut vm, target, vm.stack[base + SECOND], vm.stack[base + THIRD], timeout, true)?
     if id == 0 { return finish(mut vm, vm.heap.string("not-equal")) }
     vm.stack[base + INDEX] = Value.count(id)

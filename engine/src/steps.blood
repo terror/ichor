@@ -85,17 +85,15 @@ priv fn enter_step(mut vm: Vm, call: Call, landing: Landing) -> bool fails { Thr
   let native = vm.natives[data].id
   let realm = vm.natives[data].realm
   enter_realm(mut vm, realm)
-  let extra: Vec<Value> = []
-  if native == .PromiseTry || native == .AtomicsWait {
-    for i in 0..call.count { extra.push(vm.stack[call.start + i]) }
-  }
+  let extras = vm.extras.len().to_u32()
+  let amount = if native == .PromiseTry || native == .AtomicsWait { save_extras(mut vm, call.start, call.count) } else { 0 }
   let coroutine: u32 = if native == .FromAsync || native == .DisposeAsync {
     let promise = new_promise(mut vm)
     add_coroutine(mut vm, Coroutine { state: .Running, promise })
   } else {
     0
   }
-  vm.frames.push(Frame { code: step_code(native), pc: 0, base: base.to_u32(), landing, callee: call.callee, target: call.target, coroutine, extra, realm })
+  vm.frames.push(Frame { code: step_code(native), pc: 0, base: base.to_u32(), landing, callee: call.callee, target: call.target, coroutine, extras, amount, realm })
   true
 }
 

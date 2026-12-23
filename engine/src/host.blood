@@ -50,7 +50,7 @@ priv fn build(mut vm: Vm, name: str, source: [u8], module: u32, unit: Unit) -> M
   vm.program = program
   for i in first..vm.program.codes.len() {
     vm.program.codes[i].realm = vm.current
-    vm.program.codes[i].simple = vm.program.codes[i].kind == .Normal && !vm.program.codes[i].generator && !vm.program.codes[i].asynchronous && !vm.program.codes[i].variadic
+    vm.program.codes[i].simple = vm.program.codes[i].kind == .Normal && !vm.program.codes[i].generator && !vm.program.codes[i].asynchronous
   }
   while vm.caches.len() < vm.program.instructions.len() { vm.caches.push(Cache {}) }
   match outcome {

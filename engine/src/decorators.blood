@@ -67,7 +67,7 @@ priv fn decorator_function(mut vm: Vm, magic: u64, length: i32, inner: Value) ->
   let prototype = vm.realm.function
   let shape = vm.realm.function_shape
   let slots: Vec<Value> = [Value.integer(length), Value.string(EMPTY_STRING)]
-  Value.object(vm.heap.add_object(Object { kind: .Native, prototype, shape, slots, data, inner }))
+  Value.object(vm.heap.add_filled(Object { kind: .Native, prototype, shape, data, inner }, slots))
 }
 
 priv fn decorator_native(mut vm: Vm, call: Call) -> Value fails { Throw } {
