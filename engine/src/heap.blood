@@ -34,6 +34,7 @@ pub enum ObjectKind {
   ArrayBuffer
   TypedArray
   DataView
+  BigInt
   Free
 }
 
@@ -73,6 +74,9 @@ pub struct Heap {
   priv free_cells: Vec<u32> = []
   priv free_shapes: Vec<u32> = []
   priv marked_cells: Vec<bool> = []
+  priv bigints: Vec<Big> = []
+  priv free_bigints: Vec<u32> = []
+  priv big_names: Map<str, u32>
 }
 
 @derive(Copy)
@@ -94,6 +98,7 @@ pub fn Heap.new() -> Heap {
     shapes: [new_shape([], false)],
     transitions: Map.new(),
     names: Map.new(),
+    big_names: Map.new(),
     free_strings: [],
     allocated: 0,
   }
@@ -102,7 +107,7 @@ pub fn Heap.new() -> Heap {
 }
 
 pub fn Heap.empty() -> Heap {
-  Heap { objects: [], strings: [], symbols: [], cells: [], shapes: [], transitions: Map.new(), names: Map.new(), free_strings: [], allocated: 0 }
+  Heap { objects: [], strings: [], symbols: [], cells: [], shapes: [], transitions: Map.new(), names: Map.new(), big_names: Map.new(), free_strings: [], allocated: 0 }
 }
 
 pub fn Heap.add_object(mut heap: Heap, move object: Object) -> u32 {

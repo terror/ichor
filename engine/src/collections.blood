@@ -1,10 +1,12 @@
 namespace ichor
 
-priv fn table_key(mut vm: Vm, value: Value) -> u64 {
-  if value.is_string() { return Value.string(vm.heap.intern(value)).bits }
-  if value.is_number() && value.to_double() == 0.0 { return Value.integer(0).bits }
-  value.bits
+priv fn canonical_key(mut vm: Vm, value: Value) -> Value {
+  if value.is_string() { return Value.string(vm.heap.intern(value)) }
+  if value.is_bigint() { return vm.heap.intern_big(value) }
+  if value.is_number() && value.to_double() == 0.0 { Value.integer(0) } else { value }
 }
+
+priv fn table_key(mut vm: Vm, value: Value) -> u64 { canonical_key(mut vm, value).bits }
 
 priv fn new_table(mut vm: Vm) -> u64 {
   if vm.free_tables.try_pop() is .Some(id) { return id.to_u64() }
@@ -22,8 +24,8 @@ priv fn collection_kind(magic: u8) -> ObjectKind {
 }
 
 priv fn table_set(mut vm: Vm, table: u64, key: Value, value: Value) {
-  let hash = table_key(mut vm, key)
-  let key = if key.is_number() && key.to_double() == 0.0 { Value.integer(0) } else { key }
+  let key = canonical_key(mut vm, key)
+  let hash = key.bits
   if vm.tables[table].index.lookup(hash) is .Some(at) {
     vm.tables[table].entries[at.to_u64() * 2 + 1] = value
     return

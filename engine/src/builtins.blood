@@ -112,6 +112,9 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
     .TextMatcher => text_matcher(mut vm, call)?
     .TextExtra => text_extra(mut vm, call)?
     .Uri => uri_function(mut vm, call)?
+    .BigIntConstructor => bigint_constructor(mut vm, call)?
+    .BigIntWrap => bigint_wrap(mut vm, call)?
+    .BigIntMethod => bigint_method(mut vm, call)?
     .BufferConstructor => buffer_constructor(mut vm, call)?
     .BufferIsView => {
       let kind = kind_of(vm, argument(vm, call, 0))

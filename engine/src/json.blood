@@ -293,7 +293,7 @@ priv fn json_break(mut writer: JsonWriter) {
 
 priv fn json_write(mut vm: Vm, mut writer: JsonWriter, holder: Value, key: Key) -> bool fails { Throw } {
   let value = get(mut vm, holder, key)?
-  if value.is_object() {
+  if value.is_object() || value.is_bigint() {
     let method = get(mut vm, value, vm.names.to_json)?
     if is_callable(vm, method) {
       let name = vm.heap.key_text(key)
@@ -307,7 +307,7 @@ priv fn json_write(mut vm: Vm, mut writer: JsonWriter, holder: Value, key: Key) 
   match kind_of(vm, value) {
     .Number => { value = Value.number(to_number(mut vm, value)?) }
     .String => { value = to_text(mut vm, value)? }
-    .Boolean => { value = vm.heap.objects[value.id().to_u64()].inner }
+    .Boolean | .BigInt => { value = vm.heap.objects[value.id().to_u64()].inner }
     _ => {}
   }
   if value.is_string() {
@@ -324,6 +324,7 @@ priv fn json_write(mut vm: Vm, mut writer: JsonWriter, holder: Value, key: Key) 
     push_text(mut writer.units, primitive_text(value))
     return true
   }
+  if value.is_bigint() { fail type_error(mut vm, "Do not know how to serialize a BigInt") }
   if !value.is_object() || is_callable(vm, value) { return false }
   if writer.stack.contains(value.id()) { fail type_error(mut vm, "Converting circular structure to JSON") }
   if writer.stack.len() > 1000 { fail range_error(mut vm, "Maximum call stack size exceeded") }

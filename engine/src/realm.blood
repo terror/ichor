@@ -54,6 +54,9 @@ priv enum Native {
   TextMatcher
   TextExtra
   Uri
+  BigIntConstructor
+  BigIntWrap
+  BigIntMethod
   BufferConstructor
   BufferIsView
   BufferGetter
@@ -126,6 +129,7 @@ priv struct Realm {
   number: Value = UNDEFINED
   boolean: Value = UNDEFINED
   symbol: Value = UNDEFINED
+  bigint: Value = UNDEFINED
   iterator: Value = UNDEFINED
   array_iterator: Value = UNDEFINED
   string_iterator: Value = UNDEFINED
@@ -398,7 +402,7 @@ priv fn build_realm(mut vm: Vm) {
     let description = vm.heap.string("Symbol.$name")
     vm.heap.symbols.push(Symbol { description })
   }
-  for name in ["undefined", "boolean", "number", "string", "symbol", "function", "object"] {
+  for name in ["undefined", "boolean", "number", "string", "symbol", "function", "object", "bigint"] {
     let text = vm.heap.string(name)
     let text = Value.string(vm.heap.intern(text))
     vm.realm.types.push(text)
@@ -425,6 +429,7 @@ priv fn build_realm(mut vm: Vm) {
   build_texts(mut vm)
   build_helpers(mut vm)
   build_buffers(mut vm)
+  build_bigints(mut vm)
   collect_roots(mut vm)
 }
 
@@ -573,6 +578,7 @@ priv fn view_realm(vm: Vm) -> Vec<Value> {
     vm.realm.array_buffer,
     vm.realm.typed_array,
     vm.realm.data_view,
+    vm.realm.bigint,
     vm.realm.has_instance,
     vm.realm.array_values,
     vm.realm.array_constructor,
@@ -708,6 +714,7 @@ priv fn build_primitives(mut vm: Vm) {
   hidden(mut vm, global, "Math", math)
   tag(mut vm, math, "Math")
   methods(mut vm, math, MATH_METHODS, .Math)
+  method(mut vm, math, "sumPrecise", 1, .Walk, 12)
   let constants: [(str, f64); 8] = [("E", std.f64.E), ("LN10", 2.302585092994046), ("LN2", 0.6931471805599453), ("LOG10E", 0.4342944819032518), ("LOG2E", 1.4426950408889634), ("PI", std.f64.PI), ("SQRT1_2", 0.7071067811865476), ("SQRT2", 1.4142135623730951)]
   for constant in constants { fixed(mut vm, math, constant.0, Value.number(constant.1)) }
 }

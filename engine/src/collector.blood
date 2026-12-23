@@ -16,6 +16,8 @@ priv fn trace(mut vm: Vm, mut m: Marker, value: Value) {
     if vm.heap.strings[id].marked { return }
     vm.heap.strings[id].marked = true
     if vm.heap.strings[id].left != 0 { m.pending.push(value) }
+  } else if value.is_bigint() {
+    vm.heap.bigints[value.id().to_u64()].marked = true
   } else if value.is_cell() {
     let id = value.id().to_u64()
     if m.cells[id] { return }
@@ -145,7 +147,7 @@ priv fn collect(mut vm: Vm) {
       trace(mut vm, mut m, Value.string(vm.heap.strings[id].right))
     }
   }
-  let live = sweep_objects(mut vm) + sweep_strings(mut vm)
+  let live = sweep_objects(mut vm) + sweep_strings(mut vm) + vm.heap.sweep_bigints()
   vm.heap.free_cells.clear()
   for i in 1..m.cells.len() {
     if m.cells[i] { live += 16 } else {

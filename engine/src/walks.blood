@@ -124,6 +124,10 @@ priv fn begin_walk(mut vm: Vm, base: u64, kind: u8) fails { Throw } {
       vm.stack[base + OUTPUT] = if kind == 2 { new_object(mut vm, NULL) } else { new_collection(mut vm, 0) }
       open_iterable(mut vm, base, first)?
     }
+    12 => {
+      vm.stack[base + OUTPUT] = new_array(mut vm, [])
+      open_iterable(mut vm, base, first)?
+    }
     10 | 11 => {
       if kind_of(vm, this) != (if kind == 10 { .Map } else { .Set }) { fail incompatible(mut vm, if kind == 10 { "Map.prototype.forEach" } else { "Set.prototype.forEach" }, this) }
       check_callable(mut vm, first)?
@@ -150,6 +154,7 @@ priv fn end_walk(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
   let output = vm.stack[base + OUTPUT]
   if output == HOLE { fail type_error(mut vm, "Reduce of a done iterator with no initial value") }
   if kind == 0 { set_length(mut vm, output, counter(vm, base + INDEX))? }
+  if kind == 12 { return finish(mut vm, Value.number(sum_exactly(vm, output))) }
   finish(mut vm, match kind {
     7 => FALSE
     8 => TRUE
@@ -184,7 +189,7 @@ priv fn walk(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
     vm.stack[base + STAGE] = Value.integer(1)
   }
   let listed = vm.stack[base + LIST] != UNDEFINED
-  let native = kind >= 10
+  let native = kind == 10 || kind == 11
   let callback = vm.stack[base + CALLBACK]
   let patience = PATIENCE
   while true {
@@ -251,6 +256,10 @@ priv fn walk(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
       2 | 3 => add_to_group(mut vm, output, result, current, kind == 3)?
       4 => { vm.stack[base + OUTPUT] = result }
       5 => push_element(mut vm, output, result)
+      12 => {
+        if !result.is_number() { fail type_error(mut vm, "Math.sumPrecise requires numbers") }
+        push_element(mut vm, output, result)
+      }
       7 => if to_boolean(vm, result) { return close_early(mut vm, base, TRUE)? }
       8 => if !to_boolean(vm, result) { return close_early(mut vm, base, FALSE)? }
       9 => if to_boolean(vm, result) { return close_early(mut vm, base, current)? }

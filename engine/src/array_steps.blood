@@ -17,7 +17,7 @@ priv const ARRAY_EACH: [(str, u32); 12] = [
 
 priv fn element_at(mut vm: Vm, list: Value, index: u64, checked: bool) -> Value fails { Throw } {
   let id = list.id().to_u64()
-  if vm.heap.objects[id].kind == .TypedArray { return if checked && index >= typed_length(vm, list) { HOLE } else { typed_get(vm, list, index) } }
+  if vm.heap.objects[id].kind == .TypedArray { return if checked && index >= typed_length(vm, list) { HOLE } else { typed_get(mut vm, list, index) } }
   if index < vm.heap.objects[id].elements.len() {
     let value = vm.heap.objects[id].elements[index]
     if value != HOLE { return value }
@@ -161,7 +161,7 @@ priv fn array_sort(mut vm: Vm, base: u64, copies: bool, typed: bool) -> Step fai
     vm.stack[base + INDEX] = Value.count(last)
     if last < length { return .Again }
     if compare == UNDEFINED {
-      if typed { sort_numbers(mut vm, values) } else { sort_texts(mut vm, values)? }
+      if typed { sort_numbers(mut vm, values, view_of(vm, list).element) } else { sort_texts(mut vm, values)? }
       vm.stack[base + STAGE] = Value.integer(4)
     } else {
       vm.stack[base + SPARE] = new_array(mut vm, vm.heap.objects[values].elements.clone())

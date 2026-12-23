@@ -1,6 +1,6 @@
 namespace ichor
 
-priv const MATH_METHODS: [(str, u32); 37] = [
+priv const MATH_METHODS: [(str, u32); 36] = [
   ("abs", 1),
   ("acos", 1),
   ("acosh", 1),
@@ -37,12 +37,10 @@ priv const MATH_METHODS: [(str, u32); 37] = [
   ("hypot", 2),
   ("random", 0),
   ("f16round", 1),
-  ("sumPrecise", 1),
 ]
 
 priv fn math_function(mut vm: Vm, call: Call) -> Value fails { Throw } {
   if call.magic == 34 { return Value.number(random(mut vm)) }
-  if call.magic == 36 { return sum_precise(mut vm, argument(vm, call, 0))? }
   if call.magic == 31 || call.magic == 32 || call.magic == 33 { return math_many(mut vm, call)? }
   let first = argument(vm, call, 0)
   if call.magic == 30 { return Value.integer(to_int32(mut vm, first)?.wrapping_mul(to_int32(mut vm, argument(vm, call, 1))?)) }
@@ -127,24 +125,40 @@ priv fn math_many(mut vm: Vm, call: Call) -> Value fails { Throw } {
   Value.number(result)
 }
 
-priv fn sum_precise(mut vm: Vm, source: Value) -> Value fails { Throw } {
-  let list = new_array(mut vm, [])
-  array_spread(mut vm, list, source)?
-  let sum = 0.0
-  let lost = 0.0
-  let seen = false
+priv fn sum_exactly(vm: Vm, list: Value) -> f64 {
   let id = list.id().to_u64()
-  for i in 0..vm.heap.objects[id].elements.len() {
-    let value = vm.heap.objects[id].elements[i]
-    if !value.is_number() { fail type_error(mut vm, "Math.sumPrecise requires numbers") }
+  let sum = std.bigint.BigInt.zero()
+  let special = 0.0
+  let zero = -0.0
+  for value in vm.heap.objects[id].elements {
     let x = value.to_double()
-    if x != 0.0 || x.to_bits() == 0 { seen = true }
-    let next = sum + x
-    lost += if std.f64.abs(sum) >= std.f64.abs(x) { sum - next + x } else { x - next + sum }
-    sum = next
+    if !x.is_finite() {
+      special += x
+      continue
+    }
+    if x == 0.0 {
+      zero += x
+      continue
+    }
+    let bits = x.to_bits()
+    let exponent = bits >> 52 & 0x7ff
+    let fraction = bits & 0xf_ffff_ffff_ffff
+    let part = if exponent == 0 { std.bigint.BigInt.from_u64(fraction) } else { std.bigint.BigInt.from_u64(fraction | 0x10_0000_0000_0000).shl(exponent - 1) }
+    zero = 0.0
+    sum = if x < 0.0 { sum.sub(part) } else { sum.add(part) }
   }
-  if !sum.is_finite() { return Value.number(sum) }
-  if seen { Value.number(sum + lost) } else { Value.number(-0.0) }
+  if special != 0.0 { return special }
+  if sum.is_zero() { return zero }
+  let magnitude = sum.abs()
+  let smallest = std.f64.from_bits(1)
+  let result = if magnitude.bit_len() <= 64 { magnitude.to_f64() * smallest } else {
+    let shift = magnitude.bit_len() - 64
+    let top = magnitude.shr(shift)
+    let sticky = std.bigint.BigInt.from_u64(if top.shl(shift) == magnitude { 0 } else { 1 })
+    let scale = std.f64.pow(2.0, shift.to_f64() - 1011.0)
+    top.bit_or(sticky).to_f64() * std.f64.pow(2.0, -63.0) * scale
+  }
+  if sum.is_neg() { -result } else { result }
 }
 
 @overflow(wrap)
@@ -158,7 +172,8 @@ priv fn random(mut vm: Vm) -> f64 {
 }
 
 priv fn number_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
-  let number = if call.count == 0 { 0.0 } else { to_number(mut vm, argument(vm, call, 0))? }
+  let value = if call.count == 0 { Value.integer(0) } else { to_numeric(mut vm, argument(vm, call, 0))? }
+  let number = if value.is_bigint() { vm.heap.bigints[value.id().to_u64()].value.to_f64() } else { value.to_double() }
   if call.target == UNDEFINED { return Value.number(number) }
   let prototype = prototype_from(mut vm, call.target, vm.realm.number)?
   wrap_primitive(mut vm, .Number, prototype, Value.number(number))

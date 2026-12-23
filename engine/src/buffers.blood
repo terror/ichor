@@ -9,7 +9,7 @@ priv struct Buffer {
 
 @repr(u8)
 @derive(Copy, Eq)
-priv enum ElementType { Int8, Uint8, Uint8Clamped, Int16, Uint16, Int32, Uint32, Float16, Float32, Float64 }
+priv enum ElementType { Int8, Uint8, Uint8Clamped, Int16, Uint16, Int32, Uint32, Float16, Float32, Float64, BigInt64, BigUint64 }
 
 @derive(Copy)
 priv struct View {
@@ -27,9 +27,9 @@ priv enum Numeric {
   Index { index: u64 }
 }
 
-priv const ELEMENT_TYPES: [ElementType; 10] = [.Int8, .Uint8, .Uint8Clamped, .Int16, .Uint16, .Int32, .Uint32, .Float16, .Float32, .Float64]
+priv const ELEMENT_TYPES: [ElementType; 12] = [.Int8, .Uint8, .Uint8Clamped, .Int16, .Uint16, .Int32, .Uint32, .Float16, .Float32, .Float64, .BigInt64, .BigUint64]
 
-priv const TYPED_ARRAY_NAMES: [str; 10] = ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float16Array", "Float32Array", "Float64Array"]
+priv const TYPED_ARRAY_NAMES: [str; 12] = ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"]
 
 priv const MAX_BUFFER: u64 = 1_000_000_000
 
@@ -38,7 +38,7 @@ priv fn ElementType.size(element: ElementType) -> u64 {
     .Int8 | .Uint8 | .Uint8Clamped => 1
     .Int16 | .Uint16 | .Float16 => 2
     .Int32 | .Uint32 | .Float32 => 4
-    .Float64 => 8
+    .Float64 | .BigInt64 | .BigUint64 => 8
   }
 }
 
@@ -120,8 +120,19 @@ priv fn raw_bits(bytes: Vec<u8>, at: u64, size: u64, little: bool) -> u64 {
   bits
 }
 
-priv fn read_element(bytes: Vec<u8>, at: u64, element: ElementType, little: bool) -> Value {
-  let bits = raw_bits(bytes, at, element.size(), little)
+priv fn holds_big(element: ElementType) -> bool { element == .BigInt64 || element == .BigUint64 }
+
+priv fn element_value(mut vm: Vm, element: ElementType, value: Value) -> Value fails { Throw } {
+  if holds_big(element) { to_bigint(mut vm, value)? } else if value.is_number() { value } else { Value.number(to_number(mut vm, value)?) }
+}
+
+priv fn typed_value(mut vm: Vm, target: Value, value: Value) -> Value fails { Throw } {
+  let element = view_of(vm, target).element
+  element_value(mut vm, element, value)?
+}
+
+priv fn read_element(mut vm: Vm, buffer: u64, at: u64, element: ElementType, little: bool) -> Value {
+  let bits = raw_bits(vm.buffers[buffer].bytes, at, element.size(), little)
   match element {
     .Int8 => Value.integer(bits.to_u8().to_i8().to_i32())
     .Uint8 | .Uint8Clamped | .Uint16 | .Uint32 => Value.count(bits)
@@ -130,32 +141,36 @@ priv fn read_element(bytes: Vec<u8>, at: u64, element: ElementType, little: bool
     .Float16 => Value.number(std.f16.from_bits(bits.to_u16()).to_f64())
     .Float32 => Value.number(std.f32.from_bits(bits.to_u32()).to_f64())
     .Float64 => Value.number(std.f64.from_bits(bits))
+    .BigInt64 => vm.heap.big(std.bigint.BigInt.from_i64(bits.to_i64()))
+    .BigUint64 => vm.heap.big(std.bigint.BigInt.from_u64(bits))
   }
 }
 
-priv fn element_bits(number: f64, element: ElementType) -> u64 {
+priv fn element_bits(vm: Vm, value: Value, element: ElementType) -> u64 {
+  if value.is_bigint() { return vm.heap.bigints[value.id().to_u64()].value.to_u64_wrapping() }
+  let number = value.to_double()
   match element {
     .Int8 | .Uint8 | .Int16 | .Uint16 | .Int32 | .Uint32 => double_to_int32(number).to_u32().to_u64()
     .Uint8Clamped => if !(number > 0.0) { 0 } else if number >= 255.0 { 255 } else { std.f64.round_ties_even(number).to_u64() }
     .Float16 => number.to_f16().to_bits().to_u64()
     .Float32 => number.to_f32().to_bits().to_u64()
-    .Float64 => number.to_bits()
+    _ => number.to_bits()
   }
 }
 
-priv fn write_element(mut vm: Vm, buffer: u64, at: u64, number: f64, element: ElementType, little: bool) {
-  let bits = element_bits(number, element)
+priv fn write_element(mut vm: Vm, buffer: u64, at: u64, value: Value, element: ElementType, little: bool) {
+  let bits = element_bits(vm, value, element)
   let size = element.size()
   for i in 0..size { vm.buffers[buffer].bytes[at + if little { i } else { size - 1 - i }] = (bits >> (i * 8) & 0xff).to_u8() }
 }
 
-priv fn typed_get(vm: Vm, value: Value, index: u64) -> Value {
+priv fn typed_get(mut vm: Vm, value: Value, index: u64) -> Value {
   if index >= typed_length(vm, value) { return UNDEFINED }
   let view = view_of(vm, value)
-  read_element(vm.buffers[view.buffer.to_u64()].bytes, view.offset + index * view.element.size(), view.element, true)
+  read_element(mut vm, view.buffer.to_u64(), view.offset + index * view.element.size(), view.element, true)
 }
 
-priv fn typed_put(mut vm: Vm, value: Value, index: u64, number: f64) {
+priv fn typed_put(mut vm: Vm, value: Value, index: u64, number: Value) {
   if index >= typed_length(vm, value) { return }
   let view = view_of(vm, value)
   write_element(mut vm, view.buffer.to_u64(), view.offset + index * view.element.size(), number, view.element, true)
@@ -186,7 +201,7 @@ priv fn typed_define(mut vm: Vm, object: u32, index: Option<u64>, descriptor: De
   if descriptor.getter is .Some(_) || descriptor.setter is .Some(_) || descriptor.mask & ~descriptor.flags & DEFAULT_FLAGS != 0 { return false }
   if index is .Some(index) {
     if descriptor.value is .Some(value) {
-      let number = to_number(mut vm, value)?
+      let number = typed_value(mut vm, Value.object(object), value)?
       typed_put(mut vm, Value.object(object), index, number)
     }
     return true
@@ -347,6 +362,7 @@ priv fn typed_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   }
   if kind == .TypedArray {
     let length = check_typed(mut vm, first)?
+    check_content(mut vm, view_of(vm, first).element, element)?
     let result = allocate_typed(mut vm, prototype, element, length)?
     copy_typed(mut vm, first, 0, result, 0, length)
     return result
@@ -364,7 +380,7 @@ priv fn typed_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let result = allocate_typed(mut vm, prototype, element, length)?
   for i in 0..length {
     let value = element_at(mut vm, source, i, false)?
-    let number = to_number(mut vm, value)?
+    let number = typed_value(mut vm, result, value)?
     typed_put(mut vm, result, i, number)
   }
   result
@@ -387,8 +403,8 @@ priv fn copy_typed(mut vm: Vm, source: Value, from: u64, target: Value, to: u64,
     return
   }
   let values: Vec<Value> = []
-  for i in 0..count { values.push(read_element(vm.buffers[input].bytes, start + i * size, left.element, true)) }
-  for i in 0..count { typed_put(mut vm, target, to + i, values[i].to_double()) }
+  for i in 0..count { values.push(read_element(mut vm, input, start + i * size, left.element, true)) }
+  for i in 0..count { typed_put(mut vm, target, to + i, values[i]) }
 }
 
 priv fn typed_create(mut vm: Vm, constructor: Value, arguments: [Value], length: Option<u64>) -> Value fails { Throw } {
@@ -401,7 +417,13 @@ priv fn typed_create(mut vm: Vm, constructor: Value, arguments: [Value], length:
 priv fn typed_species(mut vm: Vm, exemplar: Value, arguments: [Value], length: Option<u64>) -> Value fails { Throw } {
   let fallback = constructor_of(vm, vm.realm.typed_arrays[element_index(view_of(vm, exemplar).element)])
   let constructor = species(mut vm, exemplar, fallback)?
-  typed_create(mut vm, constructor, arguments, length)?
+  let result = typed_create(mut vm, constructor, arguments, length)?
+  check_content(mut vm, view_of(vm, exemplar).element, view_of(vm, result).element)?
+  result
+}
+
+priv fn check_content(mut vm: Vm, source: ElementType, target: ElementType) fails { Throw } {
+  if holds_big(source) != holds_big(target) { fail type_error(mut vm, "Cannot mix BigInt and other types, use explicit conversions") }
 }
 
 priv fn element_index(element: ElementType) -> u64 {
@@ -463,7 +485,7 @@ priv fn typed_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
     0 => {
       let position = to_integer_or_infinity(mut vm, first)?
       let position = if position < 0.0 { length.to_f64() + position } else { position }
-      if position < 0.0 || position >= length.to_f64() { UNDEFINED } else { typed_get(vm, this, position.to_u64()) }
+      if position < 0.0 || position >= length.to_f64() { UNDEFINED } else { typed_get(mut vm, this, position.to_u64()) }
     }
     1 => {
       let to = relative(mut vm, first, length, 0)?
@@ -476,7 +498,7 @@ priv fn typed_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
       this
     }
     2 => {
-      let number = to_number(mut vm, first)?
+      let number = typed_value(mut vm, this, first)?
       let start = relative(mut vm, second, length, 0)?
       let end = relative(mut vm, argument(vm, call, 2), length, length)?
       let end = std.num.min(end, check_typed(mut vm, this)?)
@@ -487,8 +509,8 @@ priv fn typed_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
     6 | 11 => typed_join(mut vm, call, length)?
     7 => {
       for i in 0..length / 2 {
-        let low = typed_get(vm, this, i).to_double()
-        let high = typed_get(vm, this, length - 1 - i).to_double()
+        let low = typed_get(mut vm, this, i)
+        let high = typed_get(mut vm, this, length - 1 - i)
         typed_put(mut vm, this, i, high)
         typed_put(mut vm, this, length - 1 - i, low)
       }
@@ -506,17 +528,23 @@ priv fn typed_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
     }
     12 => {
       let result = typed_same(mut vm, this, length)?
-      for i in 0..length { typed_put(mut vm, result, i, typed_get(vm, this, length - 1 - i).to_double()) }
+      for i in 0..length {
+        let value = typed_get(mut vm, this, length - 1 - i)
+        typed_put(mut vm, result, i, value)
+      }
       result
     }
     _ => {
       let position = to_integer_or_infinity(mut vm, first)?
       let index = if position < 0.0 { length.to_f64() + position } else { position }
-      let number = to_number(mut vm, second)?
+      let number = typed_value(mut vm, this, second)?
       if index < 0.0 || index >= typed_length(vm, this).to_f64() { fail range_error(mut vm, "Invalid typed array index") }
       let result = typed_same(mut vm, this, length)?
       for i in 0..length {
-        let value = if i == index.to_u64() { number } else { to_number(mut vm, typed_get(vm, this, i))? }
+        let value = if i == index.to_u64() { number } else {
+          let value = typed_get(mut vm, this, i)
+          typed_value(mut vm, result, value)?
+        }
         typed_put(mut vm, result, i, value)
       }
       result
@@ -536,12 +564,13 @@ priv fn typed_search(mut vm: Vm, call: Call, length: u64) -> Value fails { Throw
     let i = from.to_u64() + 1
     while i > 0 {
       i -= 1
-      if i < typed_length(vm, this) && strict_equals(mut vm, typed_get(vm, this, i), needle) { return Value.count(i) }
+      let value = typed_get(mut vm, this, i)
+      if i < typed_length(vm, this) && strict_equals(mut vm, value, needle) { return Value.count(i) }
     }
     return missing
   }
   for i in relative(mut vm, argument(vm, call, 1), length, 0)?..length {
-    let value = typed_get(vm, this, i)
+    let value = typed_get(mut vm, this, i)
     if call.magic == 3 {
       if same_value_zero(mut vm, value, needle) { return TRUE }
     } else if i < typed_length(vm, this) && strict_equals(mut vm, value, needle) { return Value.count(i) }
@@ -557,7 +586,7 @@ priv fn typed_join(mut vm: Vm, call: Call, length: u64) -> Value fails { Throw }
   let result = Value.string(EMPTY_STRING)
   for i in 0..length {
     if i > 0 { result = vm.heap.concat(result, separator) }
-    let value = typed_get(vm, call.receiver, i)
+    let value = typed_get(mut vm, call.receiver, i)
     if value == UNDEFINED { continue }
     let value = if local { call_method(mut vm, value, convert, [])? } else { value }
     let text = to_text(mut vm, value)?
@@ -575,6 +604,7 @@ priv fn typed_set(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let source = argument(vm, call, 0)
   if kind_of(vm, source) == .TypedArray {
     let count = check_typed(mut vm, source)?
+    check_content(mut vm, view_of(vm, source).element, view_of(vm, this).element)?
     if offset + count.to_f64() > length.to_f64() { fail range_error(mut vm, "offset is out of bounds") }
     copy_typed(mut vm, source, 0, this, offset.to_u64(), count)
     return UNDEFINED
@@ -584,7 +614,7 @@ priv fn typed_set(mut vm: Vm, call: Call) -> Value fails { Throw } {
   if offset + count.to_f64() > length.to_f64() { fail range_error(mut vm, "offset is out of bounds") }
   for i in 0..count {
     let value = element_at(mut vm, source, i, false)?
-    let number = to_number(mut vm, value)?
+    let number = typed_value(mut vm, this, value)?
     typed_put(mut vm, this, offset.to_u64() + i, number)
   }
   UNDEFINED
@@ -686,14 +716,14 @@ priv fn data_view_access(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let writes = call.magic >= 16
   if kind_of(vm, this) != .DataView { fail incompatible(mut vm, if writes { "DataView.prototype setter" } else { "DataView.prototype getter" }, this) }
   let position = to_index(mut vm, argument(vm, call, 0))?
-  let number = if writes { to_number(mut vm, argument(vm, call, 1))? } else { 0.0 }
+  let number = if writes { element_value(mut vm, element, argument(vm, call, 1))? } else { UNDEFINED }
   let little = to_boolean(vm, argument(vm, call, if writes { 2 } else { 1 }))
   let view = view_of(vm, this)
   let bytes = view_bytes(vm, view)
   if bytes is .None { fail type_error(mut vm, "Cannot perform this operation on a detached or out-of-bounds ArrayBuffer") }
   if position + element.size() > (bytes ?? 0) { fail range_error(mut vm, "Offset is outside the bounds of the DataView") }
   let at = view.offset + position
-  if !writes { return read_element(vm.buffers[view.buffer.to_u64()].bytes, at, element, little) }
+  if !writes { return read_element(mut vm, view.buffer.to_u64(), at, element, little) }
   write_element(mut vm, view.buffer.to_u64(), at, number, element, little)
   UNDEFINED
 }
@@ -754,9 +784,20 @@ priv fn build_buffers(mut vm: Vm) {
   tag(mut vm, prototype, "DataView")
 }
 
-priv fn sort_numbers(mut vm: Vm, values: u64) {
+priv fn sort_numbers(mut vm: Vm, values: u64, element: ElementType) {
   let keys: Vec<u64> = []
   let sign: u64 = 0x8000_0000_0000_0000
+  if holds_big(element) {
+    let flip = if element == .BigInt64 { sign } else { 0 }
+    for i in 0..vm.heap.objects[values].elements.len() { keys.push(element_bits(vm, vm.heap.objects[values].elements[i], element) ^ flip) }
+    keys.sort()
+    for i in 0..keys.len() {
+      let bits = keys[i] ^ flip
+      let number = if element == .BigInt64 { std.bigint.BigInt.from_i64(bits.to_i64()) } else { std.bigint.BigInt.from_u64(bits) }
+      vm.heap.objects[values].elements[i] = vm.heap.big(move number)
+    }
+    return
+  }
   for value in vm.heap.objects[values].elements {
     let bits = value.to_double().to_bits()
     keys.push(if bits & sign != 0 { ~bits } else { bits | sign })
@@ -773,7 +814,7 @@ priv fn write_typed(mut vm: Vm, base: u64, copies: bool) -> Step fails { Throw }
   let values = vm.stack[base + VALUES].id().to_u64()
   let count = vm.heap.objects[values].elements.len()
   let target = if copies { typed_same(mut vm, list, count)? } else { list }
-  for i in 0..count { typed_put(mut vm, target, i, vm.heap.objects[values].elements[i].to_double()) }
+  for i in 0..count { typed_put(mut vm, target, i, vm.heap.objects[values].elements[i]) }
   finish(mut vm, target)
 }
 

@@ -1,0 +1,247 @@
+namespace ichor
+
+priv struct Big {
+  value: std.bigint.BigInt
+  interned: bool = false
+  marked: bool = false
+}
+
+priv const MAX_BIG_BITS: u64 = 1 << 24
+
+pub fn Heap.big(mut heap: Heap, move value: std.bigint.BigInt) -> Value {
+  heap.allocated += 48 + value.bit_len() / 8
+  let big = Big { value }
+  if heap.free_bigints.try_pop() is .Some(id) {
+    heap.bigints[id.to_u64()] = big
+    return Value.bigint(id)
+  }
+  heap.bigints.push(big)
+  Value.bigint((heap.bigints.len() - 1).to_u32())
+}
+
+pub fn Heap.intern_big(mut heap: Heap, value: Value) -> Value {
+  let id = value.id().to_u64()
+  if heap.bigints[id].interned { return value }
+  let text = heap.bigints[id].value.to_str_radix(32)
+  let known = heap.big_names.get(text) ?? NOT_FOUND
+  if known != NOT_FOUND { return Value.bigint(known) }
+  heap.big_names.insert(text, value.id())
+  heap.bigints[id].interned = true
+  value
+}
+
+pub fn Heap.sweep_bigints(mut heap: Heap) -> u64 {
+  let live: u64 = 0
+  heap.free_bigints.clear()
+  for i in 0..heap.bigints.len() {
+    if heap.bigints[i].marked {
+      heap.bigints[i].marked = false
+      live += 48 + heap.bigints[i].value.bit_len() / 8
+      continue
+    }
+    if heap.bigints[i].interned { heap.big_names.remove(heap.bigints[i].value.to_str_radix(32)) }
+    heap.free_bigints.push(i.to_u32())
+    heap.bigints[i] = Big { value: std.bigint.BigInt.zero() }
+  }
+  live
+}
+
+priv fn big_text(vm: Vm, value: Value, radix: u32) -> str { vm.heap.bigints[value.id().to_u64()].value.to_str_radix(radix) }
+
+priv fn same_big(vm: Vm, left: Value, right: Value) -> bool {
+  left == right || vm.heap.bigints[left.id().to_u64()].value == vm.heap.bigints[right.id().to_u64()].value
+}
+
+priv fn parse_big(source: [u8]) -> Option<std.bigint.BigInt> {
+  let text = trim_space(source)
+  if text.is_empty() { return .Some(std.bigint.BigInt.zero()) }
+  let signed = text[0] == '-' || text[0] == '+'
+  if signed && text.len() > 2 && text[1] == '0' && digit_of(text[2]) >= 10 { return .None }
+  let text = std.text.from_utf8_lossy(text)
+  let value = std.bigint.BigInt.parse(text) ?? { return .None }
+  .Some(value)
+}
+
+priv fn big_of_double(number: f64) -> std.bigint.BigInt {
+  let bits = number.to_bits()
+  let exponent = ((bits >> 52) & 0x7ff).to_i64() - 1075
+  let mantissa = bits & 0xf_ffff_ffff_ffff | 0x10_0000_0000_0000
+  let magnitude = std.bigint.BigInt.from_u64(mantissa)
+  let magnitude = if exponent >= 0 { magnitude.shl(exponent.to_u64()) } else { magnitude.shr((-exponent).to_u64()) }
+  if number < 0.0 { magnitude.neg() } else { magnitude }
+}
+
+priv fn compare_big(vm: Vm, left: Value, right: Value) -> Option<Ordering> {
+  if left.is_bigint() && right.is_bigint() {
+    let a = left.id().to_u64()
+    let b = right.id().to_u64()
+    let difference = vm.heap.bigints[a].value.sub(vm.heap.bigints[b].value)
+    return .Some(if difference.is_zero() { .Equal } else if difference.is_neg() { .Less } else { .Greater })
+  }
+  if right.is_bigint() {
+    return match compare_big(vm, right, left) {
+      .Some(.Less) => .Some(.Greater)
+      .Some(.Greater) => .Some(.Less)
+      other => other
+    }
+  }
+  let number = right.to_double()
+  if number != number { return .None }
+  if !number.is_finite() { return .Some(if number > 0.0 { .Less } else { .Greater }) }
+  let whole = std.f64.trunc(number)
+  let difference = vm.heap.bigints[left.id().to_u64()].value.sub(big_of_double(whole))
+  .Some(if difference.is_zero() {
+    if number > whole { .Less } else if number < whole { .Greater } else { .Equal }
+  } else if difference.is_neg() { .Less } else { .Greater })
+}
+
+priv fn to_numeric(mut vm: Vm, value: Value) -> Value fails { Throw } {
+  if value.is_number() || value.is_bigint() { return value }
+  let value = to_primitive(mut vm, value, .Number)?
+  if value.is_bigint() { return value }
+  Value.number(to_number(mut vm, value)?)
+}
+
+priv fn to_bigint(mut vm: Vm, value: Value) -> Value fails { Throw } {
+  let value = to_primitive(mut vm, value, .Number)?
+  if value.is_bigint() { return value }
+  if value.is_boolean() { return vm.heap.big(std.bigint.BigInt.from_u64(if value == TRUE { 1 } else { 0 })) }
+  if value.is_string() {
+    if parse_big(vm.heap.text(value)) is .Some(number) { return vm.heap.big(move number) }
+    let text = std.text.from_utf8_lossy(vm.heap.text(value))
+    fail throw_error(mut vm, .SyntaxError, "Cannot convert $text to a BigInt")
+  }
+  let text = display(mut vm, value)
+  fail type_error(mut vm, "Cannot convert $text to a BigInt")
+}
+
+priv fn check_big(mut vm: Vm, bits: u64) fails { Throw } {
+  if bits > MAX_BIG_BITS { fail range_error(mut vm, "Maximum BigInt size exceeded") }
+}
+
+priv fn big_arithmetic(mut vm: Vm, op: Opcode, left: Value, right: Value) -> Value fails { Throw } {
+  if !left.is_bigint() || !right.is_bigint() { fail type_error(mut vm, "Cannot mix BigInt and other types, use explicit conversions") }
+  let a = vm.heap.bigints[left.id().to_u64()].value.clone()
+  let b = vm.heap.bigints[right.id().to_u64()].value.clone()
+  let result = match op {
+    .Add => a.add(b)
+    .Subtract => a.sub(b)
+    .Multiply => {
+      check_big(mut vm, a.bit_len() + b.bit_len())?
+      a.mul(b)
+    }
+    .Divide | .Remainder => {
+      if b.is_zero() { fail range_error(mut vm, "Division by zero") }
+      let (quotient, rest) = a.div_rem(b) ?? fail range_error(mut vm, "Division by zero")
+      if op == .Divide { quotient } else { rest }
+    }
+    .BitAnd => a.bit_and(b)
+    .BitOr => a.bit_or(b)
+    .BitXor => a.bit_xor(b)
+    .ShiftLeft => shift_big(mut vm, a, b, false)?
+    .ShiftRight => shift_big(mut vm, a, b, true)?
+    .Exponent => {
+      if b.is_neg() { fail range_error(mut vm, "Exponent must be non-negative") }
+      if a.bit_len() <= 1 {
+        if b.is_zero() { std.bigint.BigInt.one() } else if a.is_neg() && b.to_u64_wrapping() & 1 == 0 { a.neg() } else { a }
+      } else {
+        check_big(mut vm, if b.bit_len() > 32 { MAX_BIG_BITS + 1 } else { (a.bit_len() - 1) * b.to_u64_wrapping() })?
+        a.pow(b.to_u64_wrapping().to_u32())
+      }
+    }
+    _ => fail type_error(mut vm, "BigInts have no unsigned right shift, use >> instead")
+  }
+  check_big(mut vm, result.bit_len())?
+  vm.heap.big(move result)
+}
+
+priv fn shift_big(mut vm: Vm, a: std.bigint.BigInt, b: std.bigint.BigInt, right: bool) -> std.bigint.BigInt fails { Throw } {
+  let distance = if b.bit_len() > 40 { 1u64 << 40 } else { b.abs().to_u64_wrapping() }
+  if right != b.is_neg() {
+    return if distance > a.bit_len() { if a.is_neg() { std.bigint.BigInt.from_i64(-1) } else { std.bigint.BigInt.zero() } } else { a.shr(distance) }
+  }
+  if a.is_zero() { return a.clone() }
+  check_big(mut vm, a.bit_len() + distance)?
+  a.shl(distance)
+}
+
+priv fn unary_slow(mut vm: Vm, op: Opcode, value: Value) -> Value fails { Throw } {
+  let value = to_numeric(mut vm, value)?
+  if value.is_bigint() {
+    let number = vm.heap.bigints[value.id().to_u64()].value.clone()
+    let one = std.bigint.BigInt.one()
+    let result = match op {
+      .Negate => number.neg()
+      .BitNot => number.neg().sub(one)
+      .Increment => number.add(one)
+      .Decrement => number.sub(one)
+      _ => return value
+    }
+    return vm.heap.big(move result)
+  }
+  let number = value.to_double()
+  match op {
+    .Negate => Value.number(-number)
+    .BitNot => Value.integer(~double_to_int32(number))
+    .Increment => Value.number(number + 1.0)
+    .Decrement => Value.number(number - 1.0)
+    _ => value
+  }
+}
+
+priv fn bigint_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  if call.target != UNDEFINED { fail type_error(mut vm, "BigInt is not a constructor") }
+  let value = to_primitive(mut vm, argument(vm, call, 0), .Number)?
+  if !value.is_number() { return to_bigint(mut vm, value)? }
+  let number = value.to_double()
+  if !number.is_finite() || std.f64.trunc(number) != number {
+    let text = number_text(number)
+    fail range_error(mut vm, "The number $text cannot be converted to a BigInt because it is not an integer")
+  }
+  vm.heap.big(if number == 0.0 { std.bigint.BigInt.zero() } else { big_of_double(number) })
+}
+
+priv fn bigint_wrap(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let bits = to_index(mut vm, argument(vm, call, 0))?
+  let value = to_bigint(mut vm, argument(vm, call, 1))?
+  let number = vm.heap.bigints[value.id().to_u64()].value.clone()
+  if bits == 0 { return vm.heap.big(std.bigint.BigInt.zero()) }
+  if number.bit_len() < bits && !(number.is_neg() && call.magic == 1) { return value }
+  check_big(mut vm, bits)?
+  let one = std.bigint.BigInt.one()
+  let modulus = one.shl(bits)
+  let low = number.bit_and(modulus.sub(one))
+  vm.heap.big(if call.magic == 0 && low.bit_len() == bits { low.sub(modulus) } else { low })
+}
+
+priv fn bigint_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let value = if call.receiver.is_bigint() { call.receiver } else if kind_of(vm, call.receiver) == .BigInt { vm.heap.objects[call.receiver.id().to_u64()].inner } else {
+    fail incompatible(mut vm, if call.magic == 1 { "BigInt.prototype.valueOf" } else { "BigInt.prototype.toString" }, call.receiver)
+  }
+  if call.magic == 1 { return value }
+  if call.magic == 2 {
+    let text = big_text(vm, value, 10)
+    let first: u64 = if text.byte(0) == '-' { 1 } else { 0 }
+    let result = ""
+    for i in 0..text.len() {
+      if i > first && (text.len() - i) % 3 == 0 { result.push(",") }
+      result.push_scalar(text.byte(i).to_u32())
+    }
+    return vm.heap.string(result)
+  }
+  let option = argument(vm, call, 0)
+  let radix = if option == UNDEFINED { 10.0 } else { to_integer_or_infinity(mut vm, option)? }
+  if radix < 2.0 || radix > 36.0 { fail range_error(mut vm, "toString() radix must be between 2 and 36") }
+  let text = big_text(vm, value, radix.to_u32())
+  vm.heap.string(text)
+}
+
+priv fn build_bigints(mut vm: Vm) {
+  let object = vm.realm.object
+  vm.realm.bigint = new_object(mut vm, object)
+  let prototype = vm.realm.bigint
+  let function = constructor(mut vm, "BigInt", 1, .BigIntConstructor, 0, prototype)
+  methods(mut vm, function, [("asIntN", 2), ("asUintN", 2)], .BigIntWrap)
+  methods(mut vm, prototype, [("toString", 0), ("valueOf", 0), ("toLocaleString", 0)], .BigIntMethod)
+  tag(mut vm, prototype, "BigInt")
+}

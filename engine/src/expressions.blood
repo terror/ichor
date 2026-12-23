@@ -62,7 +62,11 @@ priv fn expression(mut c: Compiler, id: u32, target: u16) fails { CompileError }
       if e.op != .NewTarget { unsupported<bool>(e, "`import.meta` is not supported yet")? }
       load_new_target(mut c, target)
     }
-    .BigInt => unsupported<()>(e, "BigInt is not supported yet")?
+    .BigInt => {
+      let number = std.bigint.BigInt.parse(std.text.from_utf8_lossy(c.tree.text(e.a))) ?? std.bigint.BigInt.zero()
+      let value = c.heap.big(move number)
+      load_constant(mut c, target, value)
+    }
     .ImportCall => unsupported<()>(e, "Dynamic `import` is not supported yet")?
     _ => unsupported<()>(e, "This syntax is not supported yet")?
   }

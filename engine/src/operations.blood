@@ -37,6 +37,7 @@ priv fn to_boolean(vm: Vm, value: Value) -> bool {
     return number != 0.0 && number == number
   }
   if value.is_string() { return vm.heap.length_of(value) != 0 }
+  if value.is_bigint() { return !vm.heap.bigints[value.id().to_u64()].value.is_zero() }
   true
 }
 
@@ -77,6 +78,7 @@ priv fn to_number(mut vm: Vm, value: Value) -> f64 fails { Throw } {
   if value == TRUE { return 1.0 }
   if value.is_string() { return string_to_number(vm.heap.text(value)) }
   if value.is_symbol() { fail type_error(mut vm, "Cannot convert a Symbol value to a number") }
+  if value.is_bigint() { fail type_error(mut vm, "Cannot convert a BigInt value to a number") }
   let primitive = to_primitive(mut vm, value, .Number)?
   to_number(mut vm, primitive)?
 }
@@ -131,7 +133,7 @@ priv fn to_text(mut vm: Vm, value: Value) -> Value fails { Throw } {
     let primitive = to_primitive(mut vm, value, .String)?
     return to_text(mut vm, primitive)?
   }
-  let text = primitive_text(value)
+  let text = if value.is_bigint() { big_text(vm, value, 10) } else { primitive_text(value) }
   vm.heap.string(text)
 }
 
@@ -170,18 +172,19 @@ priv fn to_object(mut vm: Vm, value: Value) -> Value fails { Throw } {
   if value.is_object() { return value }
   if value.is_nullish() { fail type_error(mut vm, "Cannot convert undefined or null to object") }
   let prototype = primitive_prototype(vm, value)
-  let kind: ObjectKind = if value.is_string() { .String } else if value.is_number() { .Number } else if value.is_symbol() { .Symbol } else { .Boolean }
+  let kind: ObjectKind = if value.is_string() { .String } else if value.is_number() { .Number } else if value.is_symbol() { .Symbol } else if value.is_bigint() { .BigInt } else { .Boolean }
   wrap_primitive(mut vm, kind, prototype, value)
 }
 
 priv fn primitive_prototype(vm: Vm, value: Value) -> Value {
-  if value.is_string() { vm.realm.string } else if value.is_number() { vm.realm.number } else if value.is_symbol() { vm.realm.symbol } else { vm.realm.boolean }
+  if value.is_string() { vm.realm.string } else if value.is_number() { vm.realm.number } else if value.is_symbol() { vm.realm.symbol } else if value.is_bigint() { vm.realm.bigint } else { vm.realm.boolean }
 }
 
 priv fn type_name(vm: Vm, value: Value) -> str {
   if value.is_number() { return "number" }
   if value.is_string() { return "string" }
   if value.is_symbol() { return "symbol" }
+  if value.is_bigint() { return "bigint" }
   if value == UNDEFINED { return "undefined" }
   if value.is_boolean() { return "boolean" }
   if is_callable(vm, value) { "function" } else { "object" }
@@ -190,11 +193,13 @@ priv fn type_name(vm: Vm, value: Value) -> str {
 priv fn strict_equals(mut vm: Vm, left: Value, right: Value) -> bool {
   if left.is_number() && right.is_number() { return left.to_double() == right.to_double() }
   if left.is_string() && right.is_string() { return vm.heap.same_text(left, right) }
+  if left.is_bigint() && right.is_bigint() { return same_big(vm, left, right) }
   left == right
 }
 
 priv fn same_value(mut vm: Vm, left: Value, right: Value) -> bool {
   if left.is_string() && right.is_string() { return vm.heap.same_text(left, right) }
+  if left.is_bigint() && right.is_bigint() { return same_big(vm, left, right) }
   left == right
 }
 
@@ -225,7 +230,16 @@ priv fn loose_equals(mut vm: Vm, left: Value, right: Value) -> bool fails { Thro
     return loose_equals(mut vm, left, primitive)?
   }
   if left.is_symbol() || right.is_symbol() { return false }
+  if left.is_bigint() || right.is_bigint() {
+    let left = if left.is_string() { string_as_big(mut vm, left) } else { left }
+    let right = if right.is_string() { string_as_big(mut vm, right) } else { right }
+    return left != UNDEFINED && right != UNDEFINED && compare_big(vm, left, right) is .Some(.Equal)
+  }
   to_number(mut vm, left)? == to_number(mut vm, right)?
+}
+
+priv fn string_as_big(mut vm: Vm, value: Value) -> Value {
+  if parse_big(vm.heap.text(value)) is .Some(number) { vm.heap.big(move number) } else { UNDEFINED }
 }
 
 priv fn add_slow(mut vm: Vm, left: Value, right: Value) -> Value fails { Throw } {
@@ -237,9 +251,10 @@ priv fn add_slow(mut vm: Vm, left: Value, right: Value) -> Value fails { Throw }
     let right = to_text(mut vm, right)?
     return concat(mut vm, left, right)?
   }
-  let left = to_number(mut vm, left)?
-  let right = to_number(mut vm, right)?
-  Value.number(left + right)
+  let left = to_numeric(mut vm, left)?
+  let right = to_numeric(mut vm, right)?
+  if left.is_bigint() || right.is_bigint() { return big_arithmetic(mut vm, .Add, left, right)? }
+  Value.number(left.to_double() + right.to_double())
 }
 
 priv fn concat(mut vm: Vm, left: Value, right: Value) -> Value fails { Throw } {
@@ -257,6 +272,18 @@ priv fn compare_slow(mut vm: Vm, left: Value, right: Value, op: Opcode) -> bool 
       .LessEqual => order != .Greater
       .Greater => order == .Greater
       _ => order != .Less
+    }
+  }
+  if left.is_bigint() || right.is_bigint() {
+    let left = if left.is_string() { string_as_big(mut vm, left) } else { to_numeric(mut vm, left)? }
+    let right = if right.is_string() { string_as_big(mut vm, right) } else { to_numeric(mut vm, right)? }
+    if left == UNDEFINED || right == UNDEFINED { return false }
+    let order = compare_big(vm, left, right)
+    return match op {
+      .Less => order is .Some(.Less)
+      .LessEqual => order is .Some(.Less) || order is .Some(.Equal)
+      .Greater => order is .Some(.Greater)
+      _ => order is .Some(.Greater) || order is .Some(.Equal)
     }
   }
   let left = to_number(mut vm, left)?
@@ -285,10 +312,13 @@ priv fn remainder(left: f64, right: f64) -> f64 {
 
 @overflow(wrap)
 priv fn arithmetic(mut vm: Vm, op: Opcode, left: Value, right: Value) -> Value fails { Throw } {
+  let left = to_numeric(mut vm, left)?
+  let right = to_numeric(mut vm, right)?
+  if left.is_bigint() || right.is_bigint() { return big_arithmetic(mut vm, op, left, right)? }
   match op {
     .BitAnd | .BitOr | .BitXor | .ShiftLeft | .ShiftRight | .ShiftRightUnsigned => {
-      let a = to_int32(mut vm, left)?
-      let b = to_int32(mut vm, right)?
+      let a = double_to_int32(left.to_double())
+      let b = double_to_int32(right.to_double())
       let shift = b.to_u32() & 31
       match op {
         .BitAnd => Value.integer(a & b)
@@ -300,8 +330,8 @@ priv fn arithmetic(mut vm: Vm, op: Opcode, left: Value, right: Value) -> Value f
       }
     }
     _ => {
-      let a = to_number(mut vm, left)?
-      let b = to_number(mut vm, right)?
+      let a = left.to_double()
+      let b = right.to_double()
       Value.number(match op {
         .Subtract => a - b
         .Multiply => a * b
