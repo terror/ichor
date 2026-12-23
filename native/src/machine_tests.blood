@@ -186,6 +186,18 @@ const total = (text) => { let sum = 7; for (let i = 0; i < text.length; i++) sum
 const explored = explore();
 for (let i = 0; i < 4; i++) if (explore() !== explored) console.log('foo');
 console.log(total(explored));
+function Classified() {}
+function classify(count) {
+  let text = '', hits = 0;
+  for (let i = 0; i < count; i++) {
+    text = 'v' + i + (i * 40) + -i + 'w';
+    for (const value of [i, text, new String(text), Classified, new Classified(), null, [i]]) hits += (value instanceof String) + 2 * (value instanceof Object) + 4 * (value instanceof Array) + 8 * (value instanceof Classified);
+  }
+  return text + hits;
+}
+console.log(classify(300));
+Object.defineProperty(String, Symbol.hasInstance, { value: () => true });
+console.log(classify(300));
 """
 
 priv const EXPECTED: str = """
@@ -295,6 +307,8 @@ NaN
 0.09999999999999995
 2.25 9 0.0625
 6052 -1308821597
+v29911960-299w6300
+v29911960-299w8100
 """
 
 priv fn run(compiled: bool) -> str needs { ichor.Machine } {

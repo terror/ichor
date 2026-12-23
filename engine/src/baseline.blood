@@ -41,6 +41,7 @@ priv const CONTEXT_CONSTRUCTOR: u32 = 14
 priv const CONTEXT_ARGUMENTS: u32 = 15
 priv const CONTEXT_VALUES: u32 = 16
 priv const CONTEXT_SPARE: u32 = 53
+priv const TABLE_DECIMALS: u32 = 63
 
 priv const TABLE_CACHES: u32 = 17
 priv const TABLE_AGES: u32 = 18
@@ -299,6 +300,7 @@ pub struct Context {
   spare_sixties: u64 = 0
   spare_strings: u64 = 0
   spare_closures: u64 = 0
+  decimals: u64 = 0
 }
 
 @repr(C)
@@ -469,6 +471,8 @@ pub fn Builder.arithmetic(mut m: Builder, op: Opcode, place: u16) {
 
 pub fn Builder.to_text(mut m: Builder, register: u32, exit: ichor.jit.Label) {
   let ready = m.a.label()
+  let single = m.a.label()
+  let tagged = m.a.label()
   m.a.two(TAG_OF, 16, register)
   m.a.three(0x4b00_0000, 16, 16, INTEGER_TAG)
   m.a.immediate(COMPARE_BYTE, 0, 16, 2)
@@ -476,8 +480,16 @@ pub fn Builder.to_text(mut m: Builder, register: u32, exit: ichor.jit.Label) {
   m.a.branch_nonzero(16, exit)
   m.a.three(MOVE_WORD, 8, 0, register)
   m.a.immediate(COMPARE_BYTE, 0, 8, 9)
+  m.a.branch(.LowerSame, single)
+  m.a.immediate(COMPARE_BYTE, 0, 8, DECIMALS.to_u32() - 1)
   m.a.branch(.Higher, exit)
+  m.a.immediate(LOAD, 16, CONTEXT, TABLE_DECIMALS)
+  m.a.three(LOAD_WORD_INDEXED, 8, 16, 8)
+  m.a.branch_zero(8, exit)
+  m.a.jump(tagged)
+  m.a.bind(single)
   m.a.immediate(0x1100_0000, 8, 8, FIRST_SINGLE + 48)
+  m.a.bind(tagged)
   m.a.load(16, TAG_STRING << 48)
   m.a.three(COMBINE, register, 8, 16)
   m.a.bind(ready)
@@ -737,7 +749,7 @@ pub fn Builder.find_cache(mut m: Builder, key: Key, change: u32, exit: ichor.jit
   m.a.branch(.Equal, found)
   m.a.load(8, stub_index(change, key))
   m.a.three(0x4a00_0000, 8, 8, 16)
-  m.a.two(0x1200_2400, 8, 8)
+  m.a.two(0x1200_2c00, 8, 8)
   m.a.three(ADD | 2 << 10, 8, 8, 8)
   m.a.immediate(LOAD, 17, CONTEXT, TABLE_STUBS)
   m.a.three(ADD | 3 << 10, 17, 17, 8)
@@ -1006,7 +1018,7 @@ pub fn Builder.find_named(mut m: Builder, change: u32, exit: ichor.jit.Label) {
     m.a.load(17, change.to_u64())
     m.a.three(0x4a00_0000, 8, 8, 17)
   }
-  m.a.two(0x1200_2400, 8, 8)
+  m.a.two(0x1200_2c00, 8, 8)
   m.a.three(ADD | 2 << 10, 8, 8, 8)
   m.a.immediate(LOAD, 17, CONTEXT, TABLE_STUBS)
   m.a.three(ADD | 3 << 10, 17, 17, 8)
@@ -2399,18 +2411,22 @@ pub fn Builder.instance_of(mut m: Builder, i: Instruction) {
   let walk = m.a.label()
   let truthy = m.a.label()
   let falsy = m.a.label()
+  let native = m.a.label()
+  let ready = m.a.label()
   m.read(1, i.c)
   m.object(3, 1, exit)
   m.a.immediate(LOAD_BYTE, 16, 3, OBJECT_KIND)
   m.a.immediate(COMPARE_BYTE, 0, 16, KIND_CLOSURE)
-  m.a.branch(.NotEqual, exit)
+  m.a.branch(.NotEqual, native)
   m.fill_shape(exit)
+  m.a.load(28, PROTOTYPE_SLOT.to_u64())
+  m.a.bind(ready)
   m.a.immediate(LOAD, 16, 3, OBJECT_PROTOTYPE)
   m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_FUNCTION)
   m.a.three(COMPARE, 0, 16, 8)
   m.a.branch(.NotEqual, exit)
   m.a.immediate(LOAD_WORD, 16, 3, OBJECT_START)
-  m.a.immediate(0x1100_0000, 16, 16, PROTOTYPE_SLOT)
+  m.a.three(ADD_WORD, 16, 16, 28)
   m.a.three(LOAD_INDEXED, 17, SLOTS, 16)
   m.a.two(TAG_OF, 16, 17)
   m.a.three(COMPARE_WORD, 0, 16, OBJECT_TAG)
@@ -2430,6 +2446,17 @@ pub fn Builder.instance_of(mut m: Builder, i: Instruction) {
   m.a.bind(truthy)
   m.write_boolean(i.a, true)
   m.a.jump(m.at(m.pc + 1))
+  m.a.bind(native)
+  m.a.immediate(COMPARE_BYTE, 0, 16, KIND_NATIVE)
+  m.a.branch(.NotEqual, exit)
+  m.cache()
+  m.a.immediate(LOAD_WORD, 16, 3, OBJECT_SHAPE)
+  m.a.immediate(LOAD_WORD, 8, 17, CACHE_SHAPE / 4)
+  m.a.three(COMPARE_WORD, 0, 16, 8)
+  m.a.branch(.NotEqual, exit)
+  m.check_epoch(exit)
+  m.a.immediate(LOAD_WORD, 28, 17, CACHE_SLOT / 4)
+  m.a.jump(ready)
   m.a.bind(falsy)
   m.write_boolean(i.a, false)
 }

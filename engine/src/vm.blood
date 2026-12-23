@@ -337,6 +337,7 @@ pub linear struct Vm {
   priv subject: u64 = 0
   priv watching: u32 = 0
   priv ration: u64 = 0
+  priv decimals: Vec<u32> = []
   priv viewed: u32 = 0
   priv variants: Map<u32, Vec<Cache>> = Map.new()
   priv struck: bool = false
@@ -398,7 +399,8 @@ pub struct Stub {
   cache: Cache = Cache {}
 }
 
-priv const STUBS: u64 = 1024
+priv const STUBS: u64 = 4096
+priv const DECIMALS: u64 = 4096
 priv const LEXICAL: u32 = 0xffff_ffff
 priv const VIEW: u32 = 0xffff_fffe
 

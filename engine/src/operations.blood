@@ -135,8 +135,15 @@ priv fn to_text(mut vm: Vm, value: Value) -> Value fails { Throw } {
     let primitive = to_primitive(mut vm, value, .String)?
     return to_text(mut vm, primitive)?
   }
+  if value.is_integer() && value.to_integer() > 9 && value.to_integer() < DECIMALS.to_i32() { return decimal_text(mut vm, value.to_integer().to_u64()) }
   let text = if value.is_bigint() { big_text(vm, value, 10) } else { primitive_text(value) }
   vm.heap.string(text)
+}
+
+priv fn decimal_text(mut vm: Vm, number: u64) -> Value {
+  if vm.decimals.is_empty() { vm.decimals = Vec.filled(DECIMALS, 0) }
+  if vm.decimals[number] == 0 { vm.decimals[number] = vm.heap.string("$number").id() }
+  Value.string(vm.decimals[number])
 }
 
 priv fn primitive_text(value: Value) -> str {

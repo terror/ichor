@@ -88,7 +88,7 @@ pub struct Heap {
   pub symbols: Vec<Symbol>
   pub cells: Vec<Value>
   priv slots: Vec<Value> = [UNDEFINED, UNDEFINED]
-  priv free_slots: Vec<u32> = Vec.filled(33, 0u32)
+  priv free_slots: Vec<Vec<u32>> = empty_lists()
   pub shapes: Vec<Shape>
   priv transitions: Map<Transition, u32>
   priv names: Map<u64, u32>
@@ -243,6 +243,8 @@ pub fn Heap.add_list(mut heap: Heap, move object: Object, values: [Value]) -> u3
   id
 }
 
+priv fn empty_lists() -> Vec<Vec<u32>> { Vec.from_fn(33, |_| []) }
+
 priv fn room_for(size: u64) -> u8 {
   let room: u8 = 1
   while 1u64 << room < size { room += 1 }
@@ -251,11 +253,7 @@ priv fn room_for(size: u64) -> u8 {
 
 pub fn Heap.take_slots(mut heap: Heap, room: u8) -> u32 {
   heap.allocated += 8u64 << room
-  let start = heap.free_slots[room.to_u64()]
-  if start != 0 {
-    heap.free_slots[room.to_u64()] = heap.slots[start.to_u64()].id()
-    return start
-  }
+  if heap.free_slots[room.to_u64()].try_pop() is .Some(start) { return start }
   let start = heap.slots.len().to_u32()
   if room < 6 { for _ in 0u64..1u64 << room { heap.slots.push(UNDEFINED) } } else { heap.slots.append_copy(Vec.filled(1u64 << room, UNDEFINED)) }
   start
@@ -268,8 +266,7 @@ pub fn Heap.drop_slots(mut heap: Heap, id: u64) {
 
 pub fn Heap.release_slots(mut heap: Heap, room: u8, start: u32) {
   heap.allocated -= std.num.min(heap.allocated, 8u64 << room)
-  heap.slots[start.to_u64()] = Value.cell(heap.free_slots[room.to_u64()])
-  heap.free_slots[room.to_u64()] = start
+  heap.free_slots[room.to_u64()].push(start)
 }
 
 @inline(always)

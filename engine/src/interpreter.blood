@@ -1004,12 +1004,22 @@ priv fn keeps_prototype(vm: Vm, shape: u32) -> bool {
 }
 
 priv fn cache_constructor(mut vm: Vm, target: Value, pc: u64) {
+  if kind_of(vm, target) == .Native { cache_native(mut vm, target.id().to_u64(), pc) }
   if kind_of(vm, target) != .Closure { return }
   let id = target.id().to_u64()
   vm.heap.settle(id)
   let shape = vm.heap.objects[id].shape
   if shape == vm.realm.constructor_shape || shape == vm.caches[pc].shape || vm.heap.objects[id].prototype != vm.realm.function || !keeps_prototype(vm, shape) { return }
   if vm.heap.shapes[shape.to_u64()].find(Key.symbol(SYMBOL_HAS_INSTANCE)) == NOT_FOUND { vm.caches[pc] = Cache { shape, slot: PROTOTYPE_SLOT, epoch: vm.heap.epoch } }
+}
+
+priv fn cache_native(mut vm: Vm, id: u64, pc: u64) {
+  let shape = vm.heap.objects[id].shape
+  let source: view Shape = vm.heap.shapes[shape.to_u64()]
+  let slot = source.find(vm.names.prototype)
+  if slot == NOT_FOUND || source.properties[slot.to_u64()].flags & ACCESSOR != 0 || source.find(Key.symbol(SYMBOL_HAS_INSTANCE)) != NOT_FOUND || vm.heap.objects[id].prototype != vm.realm.function { return }
+  vm.heap.objects[id].watched = true
+  vm.caches[pc] = Cache { shape, slot, epoch: vm.heap.epoch }
 }
 
 priv fn construct_simple(mut vm: Vm, callee: Value, start: u64, count: u64, dst: u16, pc: u64) -> bool {

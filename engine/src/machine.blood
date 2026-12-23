@@ -133,7 +133,7 @@ priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
     let address = if vm.natives[vm.routes.len()].id == .FunctionCall { FORWARDS } else if vm.natives[vm.routes.len()].id == .FunctionApply { APPLIES } else if routine < vm.routines.len() { vm.routines[routine] } else { 0 }
     vm.routes.push(address)
   }
-  let size = vm.routes.len() + vm.caches.len() + vm.addresses.len() + vm.targets.len() + vm.windows.len() + vm.spare.len()
+  let size = vm.routes.len() + vm.caches.len() + vm.addresses.len() + vm.targets.len() + vm.windows.len() + vm.spare.len() + vm.decimals.len()
   if size != vm.located || vm.current != vm.located_realm || vm.heap.is_crowded() || vm.closures.len() > RESERVED_CLOSURES {
     vm.located = size
     vm.located_realm = vm.current
@@ -179,6 +179,8 @@ priv fn locate_tables(mut vm: Vm) needs { Machine } {
   vm.context.addresses = Machine.addresses_at(vm.addresses)
   vm.context.lengths = Machine.words_at(vm.heap.lengths)
   vm.context.halves = Machine.addresses_at(vm.heap.halves)
+  if vm.decimals.is_empty() { vm.decimals = Vec.filled(DECIMALS, 0) }
+  vm.context.decimals = Machine.words_at(vm.decimals)
   vm.context.aliases = Machine.words_at(vm.heap.aliases)
   vm.context.places = Machine.addresses_at(vm.heap.places)
   vm.context.types = Machine.values_at(vm.realm.types)
