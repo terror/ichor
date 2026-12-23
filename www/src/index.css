@@ -16,6 +16,32 @@
   --color-soft: #c8c8c6;
   --color-gold: #e8bd58;
   --color-fault: #ff8a7a;
+  --animate-appear: appear 0.35s ease-out;
+  --animate-pour: pour 1.4s linear;
+  --animate-wobble: wobble 0.9s ease-in-out;
+
+  @keyframes appear {
+    from {
+      opacity: 0;
+      transform: translateX(-10px);
+    }
+  }
+
+  @keyframes pour {
+    from {
+      transform: scaleX(0);
+    }
+  }
+
+  @keyframes wobble {
+    25% {
+      transform: rotate(-7deg) scale(1.05);
+    }
+
+    60% {
+      transform: rotate(5deg) scale(1.02);
+    }
+  }
 }
 
 @layer base {
@@ -49,6 +75,7 @@ body {
   }
 
   * {
+    animation: none !important;
     transition-duration: 0.01ms !important;
   }
 }
