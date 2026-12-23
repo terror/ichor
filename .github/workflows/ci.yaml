@@ -80,7 +80,14 @@ jobs:
         just benchmark-check "$PREVIOUS" | tee -a "$GITHUB_STEP_SUMMARY"
 
   machine-code:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+        - macos-latest
+        - ubuntu-24.04-arm
+
+    runs-on: ${{ matrix.os }}
 
     steps:
     - uses: actions/checkout@v7

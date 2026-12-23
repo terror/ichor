@@ -5,8 +5,8 @@
 **ichor** is a JavaScript engine in Blood.
 
 It passes every test in [test262](https://github.com/tc39/test262), the test
-suite of the JavaScript standard, and compiles busy code to machine code on Macs
-with Apple silicon. Try it in the [playground](https://terror.github.io/ichor/).
+suite of the JavaScript standard, and compiles busy code to machine code on
+ARM64. Try it in the [playground](https://terror.github.io/ichor/).
 
 ### Installation
 

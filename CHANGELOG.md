@@ -11,16 +11,16 @@ functions included.
   included
 - Run scripts and modules with `ichor PATH` and `ichor --module PATH`
 - Print the ESTree syntax tree of a program with `ichor parse PATH`
-- Compile busy functions and regular expressions to machine code on Macs with
-  Apple silicon, with `--no-jit` to turn it off
+- Compile busy functions and regular expressions to machine code on ARM64, on
+  macOS and Linux, with `--no-jit` to turn it off
 - Carry locale, time zone and Unicode data in the binary, which is about 9 MB
   and needs no other files
 - Provide binaries for macOS on Apple silicon and for Linux on ARM64 and x86-64
 
 ### Known limits
 
-- Linux builds only interpret, so they are several times slower than the Mac
-  build on long computations
+- The x86-64 build only interprets, so it is several times slower than the
+  others on long computations
 - Programs get the standard library, `console`, timers and `queueMicrotask`,
   but no `fetch`, file access or other host APIs yet
 - Embedding Ichor in other programs has no stable interface yet

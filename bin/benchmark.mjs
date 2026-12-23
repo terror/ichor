@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { argv, exit } from 'node:process'
+import { argv, env, exit } from 'node:process'
 
 const PROGRAMS = [
   ['richards'],
@@ -50,7 +50,12 @@ try {
     for (let run = 0; run < Number(runs); run++) {
       for (const { name, program, rest, scores } of engines) {
         const { stdout, stderr } = spawnSync(program, [...rest, path], { encoding: 'utf8', timeout: 120000 })
-        const results = [...(stdout ?? '').matchAll(/^RESULT (\S+) (\d+)$/gm)]
+        const results = [...(stdout ?? '').matchAll(/^RESULT (\S+) ([\d.]+)$/gm)]
+
+        if (results.length === 0 && Number(minimum) === 0) {
+          console.error(`${name} did not finish ${files[0]}: ${`${stdout}${stderr}`.slice(0, 300)}`)
+          continue
+        }
 
         if (results.length === 0) {
           throw new Error(`${name} did not finish ${files[0]}: ${stdout}${stderr}`)
@@ -66,18 +71,27 @@ try {
   rmSync(directory, { recursive: true })
 }
 
-const benchmarks = [...engines[0].scores.keys()]
+const benchmarks = [...new Set(engines.flatMap(({ scores }) => [...scores.keys()]))]
 const row = (cells) => `| ${cells.join(' | ')} |`
 
 console.log(row(['', ...engines.map(({ name }) => name)]))
 console.log(row(['---', ...engines.map(() => '---:')]))
 
 for (const benchmark of benchmarks) {
-  console.log(row([benchmark, ...engines.map(({ scores }) => scores.get(benchmark))]))
+  console.log(row([benchmark, ...engines.map(({ scores }) => Math.round(scores.get(benchmark) ?? 0) || 'none')]))
 }
 
-const means = engines.map(({ scores }) => mean([...scores.values()]))
-console.log(row(['Mean', ...means.map((value) => Math.round(value))]))
+const means = engines.map(({ scores }) => (scores.size === benchmarks.length ? mean([...scores.values()]) : 0))
+console.log(row(['Mean', ...means.map((value) => Math.round(value) || 'none')]))
+
+if (env.RESULTS !== undefined) {
+  const results = engines.map(({ name, scores }, i) => [
+    name,
+    { ...(means[i] > 0 && { overall: Math.round(means[i]) }), tests: Object.fromEntries(scores) },
+  ])
+
+  writeFileSync(env.RESULTS, `${JSON.stringify(Object.fromEntries(results), null, 2)}\n`)
+}
 
 if (Number(minimum) > 0) {
   const [previous, current] = engines

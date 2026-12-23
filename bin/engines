@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+runs=${1:-5}
+
+cd "$(dirname "$0")/.."
+
+v8=16.0.141
+spidermonkey=162.0.2
+bun=1.5.0
+quickjs=2026-06-04
+quickjs_ng=0.18.0
+hermes=0.13.0
+boa=0.22
+
+engines=vendor/engines
+
+fetch() {
+  mkdir -p "$engines/$1"
+  test -f "$engines/$1/$3" || curl -fsSL --retry 3 "$2" -o "$engines/$1/$3"
+}
+
+fetch v8 "https://storage.googleapis.com/chromium-v8/official/canary/v8-mac-arm64-rel-$v8.zip" v8.zip
+fetch spidermonkey "https://archive.mozilla.org/pub/firefox/releases/$spidermonkey/jsshell/jsshell-mac.zip" js.zip
+fetch bun "https://github.com/oven-sh/bun/releases/download/bun-v$bun/bun-darwin-aarch64.zip" bun.zip
+fetch quickjs "https://bellard.org/quickjs/quickjs-$quickjs.tar.xz" quickjs.tar.xz
+fetch quickjs-ng "https://github.com/quickjs-ng/quickjs/releases/download/v$quickjs_ng/qjs-darwin-arm64" qjs
+fetch hermes "https://github.com/facebook/hermes/releases/download/v$hermes/hermes-cli-darwin.tar.gz" hermes.tar.gz
+fetch boa "https://github.com/boa-dev/boa/releases/download/v$boa/boa-aarch64-apple-darwin" boa
+
+for name in v8 spidermonkey bun; do
+  unzip -qo "$engines/$name"/*.zip -d "$engines/$name"
+done
+
+tar -xf "$engines/quickjs/quickjs.tar.xz" -C "$engines/quickjs" --strip-components 1
+tar -xf "$engines/hermes/hermes.tar.gz" -C "$engines/hermes"
+make -C "$engines/quickjs" qjs > /dev/null
+chmod +x "$engines/quickjs-ng/qjs" "$engines/boa/boa"
+
+{
+  echo "machine $(sysctl -n machdep.cpu.brand_string), macOS $(sw_vers -productVersion)"
+  echo "date $(date -u +%Y-%m-%d)"
+  echo "ichor $(git rev-parse --short HEAD)"
+  echo "v8 $v8"
+  echo "spidermonkey $spidermonkey"
+  echo "jsc Bun $bun"
+  echo "quickjs $quickjs"
+  echo "quickjs-ng $quickjs_ng"
+  echo "hermes $hermes"
+  echo "boa $boa"
+} | tee "$engines/versions.txt"
+
+RESULTS=$engines/octane.json node bin/benchmark.mjs vendor/octane "$runs" 0 \
+  "ichor=vendor/ichor" \
+  "v8=$(find "$engines/v8" -name d8 -type f)" \
+  "spidermonkey=$engines/spidermonkey/js" \
+  "jsc=$engines/bun/bun-darwin-aarch64/bun bin/script.cjs" \
+  "ichor-interpreter=vendor/ichor --no-jit" \
+  "v8-interpreter=$(find "$engines/v8" -name d8 -type f) --jitless" \
+  "spidermonkey-interpreter=$engines/spidermonkey/js --no-jit-backend" \
+  "jsc-interpreter=env BUN_JSC_useJIT=0 $engines/bun/bun-darwin-aarch64/bun bin/script.cjs" \
+  "quickjs=$engines/quickjs/qjs" \
+  "quickjs-ng=$engines/quickjs-ng/qjs --script" \
+  "hermes=$(find "$engines/hermes" -name hermes -type f)" \
+  "boa=$engines/boa/boa"

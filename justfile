@@ -31,6 +31,10 @@ benchmark-check previous='HEAD~1': build fetch-octane
   git worktree remove --force vendor/previous
   node bin/benchmark.mjs vendor/octane 3 0.9 'previous=vendor/ichor-previous run' 'current=vendor/ichor run'
 
+[group: 'test']
+benchmark-engines runs='5': build fetch-octane
+  ./bin/engines {{ runs }}
+
 [group: 'check']
 ci: lint test generate-check conformance estree
 

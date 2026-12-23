@@ -3,6 +3,9 @@ namespace ichor.native
 pub shareable extern service Memory {
   fn mmap(hint: u64, bytes: u64, protection: i32, flags: i32, descriptor: i32, offset: u64) -> u64 = "mmap";
   fn munmap(address: u64, bytes: u64) -> i32 = "munmap";
+  fn mprotect(address: u64, bytes: u64, protection: i32) -> i32 = "mprotect";
+  fn page_bytes() -> i32 = "getpagesize";
+  fn clear_cache(start: u64, end: u64) = "__clear_cache";
   fn copy(target: u64, source: [u8]) -> u64 = "memcpy";
   fn objects_at(objects: [ichor.Object], count: u64) -> u64 = "memset";
   fn bytes_at(bytes: [u8], count: u64) -> u64 = "memset";
@@ -30,17 +33,33 @@ pub shareable extern service Code {
 @c_fn("ichor_compute")
 fn compute(magic: u64, first: f64, second: f64) -> f64 { ichor.compute(magic, first, second) }
 
-priv const PROTECTION: i32 = 7
-priv const FLAGS: i32 = 0x1802
+priv const ALL: i32 = 7
+priv const RUNNING: i32 = 5
+priv const WRITING: i32 = 3
+priv const MAC_FLAGS: i32 = 0x1802
+priv const LINUX_FLAGS: i32 = 0x4022
 priv const FAILED: u64 = 0xffff_ffff_ffff_ffff
 
-pub fn supported() -> bool { std.os.target() is .MacOs && std.os.host_cpu() is .Aarch64 }
+pub fn supported() -> bool { (std.os.target() is .MacOs || std.os.target() is .Linux) && std.os.host_cpu() is .Aarch64 }
+
+priv fn protect_pages(address: u64, bytes: u64, protection: i32) -> bool needs { Memory } {
+  let page = Memory.page_bytes().to_u64()
+  let start = address / page * page
+  let end = (address + bytes + page - 1) / page * page
+  Memory.mprotect(start, end - start, protection) == 0
+}
 
 pub layer Native: ichor.Machine needs { Code, Memory } {
   fn reserve(bytes: u64) -> u64 {
     if std.os.target() is .MacOs {
-      let address = Memory.mmap(0, bytes, PROTECTION, FLAGS, -1, 0)
+      let address = Memory.mmap(0, bytes, ALL, MAC_FLAGS, -1, 0)
       return if address == FAILED { 0 } else { address }
+    }
+    if std.os.target() is .Linux {
+      let address = Memory.mmap(0, bytes, WRITING, LINUX_FLAGS, -1, 0)
+      if address == FAILED { return 0 }
+      if protect_pages(address, bytes, RUNNING) { return address }
+      let _ = Memory.munmap(address, bytes)
     }
     0
   }
@@ -51,6 +70,12 @@ pub layer Native: ichor.Machine needs { Code, Memory } {
       let _ = Memory.copy(address, code)
       Memory.protect(1)
       Memory.invalidate(address, code.len())
+    }
+    if std.os.target() is .Linux {
+      assert protect_pages(address, code.len(), WRITING)
+      let _ = Memory.copy(address, code)
+      assert protect_pages(address, code.len(), RUNNING)
+      Memory.clear_cache(address, address + code.len())
     }
   }
   fn objects_at(objects: [ichor.Object]) -> u64 { Memory.objects_at(objects, 0) }
@@ -65,7 +90,7 @@ pub layer Native: ichor.Machine needs { Code, Memory } {
   fn stubs_at(stubs: [ichor.Stub]) -> u64 { Memory.stubs_at(stubs, 0) }
   fn windows_at(windows: [ichor.Window]) -> u64 { Memory.windows_at(windows, 0) }
   fn search(address: u64, mut search: ichor.Search, mut slots: [i64], mut stack: [u64]) { Code.search(address, mut search, mut slots, mut stack) }
-  fn compute_at() -> u64 { if std.os.target() is .MacOs { Memory.compute().raw() } else { 0 } }
+  fn compute_at() -> u64 { if std.os.target() is .MacOs || std.os.target() is .Linux { Memory.compute().raw() } else { 0 } }
   fn run(address: u64, mut context: ichor.Context, mut stack: [ichor.Value], mut slots: [ichor.Value], mut frames: [ichor.Frame], mut cells: [ichor.Value]) {
     Code.enter(address, mut context, mut stack, mut slots, mut frames, mut cells)
   }
