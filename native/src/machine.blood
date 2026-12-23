@@ -43,14 +43,18 @@ priv const FAILED: u64 = 0xffff_ffff_ffff_ffff
 pub fn supported() -> bool { (std.os.target() is .MacOs || std.os.target() is .Linux) && std.os.host_cpu() is .Aarch64 }
 
 priv fn protect_pages(address: u64, bytes: u64, protection: i32) -> bool needs { Memory } {
-  let page = Memory.page_bytes().to_u64()
-  let start = address / page * page
-  let end = (address + bytes + page - 1) / page * page
-  Memory.mprotect(start, end - start, protection) == 0
+  if std.os.target() is .Linux {
+    let page = Memory.page_bytes().to_u64()
+    let start = address / page * page
+    let end = (address + bytes + page - 1) / page * page
+    return Memory.mprotect(start, end - start, protection) == 0
+  }
+  false
 }
 
 pub layer Native: ichor.Machine needs { Code, Memory } {
   fn reserve(bytes: u64) -> u64 {
+    if !supported() { return 0 }
     if std.os.target() is .MacOs {
       let address = Memory.mmap(0, bytes, ALL, MAC_FLAGS, -1, 0)
       return if address == FAILED { 0 } else { address }
@@ -63,7 +67,7 @@ pub layer Native: ichor.Machine needs { Code, Memory } {
     }
     0
   }
-  fn release(address: u64, bytes: u64) { let _ = Memory.munmap(address, bytes) }
+  fn release(address: u64, bytes: u64) { if std.os.target() is .MacOs || std.os.target() is .Linux { let _ = Memory.munmap(address, bytes) } }
   fn install(address: u64, code: [u8]) {
     if std.os.target() is .MacOs {
       Memory.protect(0)

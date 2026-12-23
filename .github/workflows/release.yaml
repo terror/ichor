@@ -69,9 +69,14 @@ jobs:
         path: vendor/package/*.tar.gz
         if-no-files-found: error
 
+  windows:
+    uses: ./.github/workflows/windows.yaml
+
   publish:
     if: github.ref_type == 'tag'
-    needs: package
+    needs:
+    - package
+    - windows
     runs-on: ubuntu-latest
 
     permissions:
@@ -83,6 +88,7 @@ jobs:
     - uses: actions/download-artifact@v4
       with:
         path: packages
+        pattern: '*-*-*'
         merge-multiple: true
 
     - name: Publish
@@ -97,5 +103,5 @@ jobs:
         [[ -s notes.md ]]
 
         cd packages
-        sha256sum *.tar.gz > SHA256SUMS
-        gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file ../notes.md --verify-tag ./*.tar.gz SHA256SUMS
+        sha256sum *.tar.gz *.zip > SHA256SUMS
+        gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file ../notes.md --verify-tag ./*.tar.gz ./*.zip SHA256SUMS

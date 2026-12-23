@@ -49,6 +49,7 @@ priv fn execute(mut vm: ichor.Vm, source: [u8], path: str, module: bool, compile
   vm.compiles = compiles && ichor.native.supported()
   vm.seed = vm.now.to_bits() | 1
   vm.set_zone(zone_name(), -(std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0).to_f64() / 60.0)
+  let path = if std.os.target() is .Windows { path.replace("\\", "/") } else { path }
   if vm.start(std.path.normalize(path), source, module) is .Some(failure) {
     std.sys.Stdio.eprintln("$path:${failure.start}: ${failure.message}")
     return 1

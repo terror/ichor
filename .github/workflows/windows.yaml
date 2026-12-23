@@ -1,0 +1,79 @@
+name: Windows
+
+on:
+  push:
+    branches:
+    - master
+  pull_request:
+    branches:
+    - '*'
+  workflow_call:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  BLOOD_VERSION: 0.0.19
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install Blood
+      run: |
+        curl -fsSLO "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
+        sh install.sh --version "$BLOOD_VERSION"
+        rm install.sh
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+    - name: Compile
+      run: |
+        ./bin/windows compile ichor.shell.main objects/shell
+        ./bin/windows compile ichor.test262.main objects/test262
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: windows-objects
+        path: objects
+        retention-days: 1
+
+  test:
+    needs: compile
+    runs-on: windows-latest
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: extractions/setup-just@v3
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: windows-objects
+        path: objects
+
+    - name: Link
+      run: |
+        mkdir -p vendor
+        ./bin/windows link objects/shell vendor/ichor.exe
+        ./bin/windows link objects/test262 vendor/ichor-test262.exe
+
+    - name: Package
+      run: ./bin/package x86_64-pc-windows-msvc
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: x86_64-pc-windows-msvc
+        path: vendor/package/*.zip
+        if-no-files-found: error
+
+    - name: Conformance
+      run: |
+        just fetch-test262
+        ./vendor/ichor-test262.exe run vendor/test262 test262/failures.txt language built-ins annexB intl402 staging harness

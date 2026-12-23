@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+target=x86_64-pc-windows-msvc
+
+compile() {
+  rm -rf "$2"
+  blood build "$1" --emit ir --target "$target" -o "$2"
+  read -ra flags <<< "$(sed -n 's/^cflags: //p' "$2/MANIFEST.txt")"
+  flags+=(-c -g0)
+  find "$2" -name '*.ll' -print0 | xargs -0 -P "$(getconf _NPROCESSORS_ONLN)" -I {} "${BLOOD_CC:-clang}" "${flags[@]}" {} -o {}.obj
+  find "$2" -type f ! -name '*.obj' -delete
+}
+
+link() {
+  find "$1" -name '*.obj' > "$1/objects.rsp"
+  clang --target="$target" -fuse-ld=lld -fms-runtime-lib=static -o "$2" "@$1/objects.rsp" \
+    -Wl,-Brepro -Wl,-NODEFAULTLIB:msvcrt -Wl,-STACK:8388608 -Wl,-OPT:REF -Wl,-OPT:SAFEICF -Wl,-DEBUG:NONE \
+    -lkernel32 -lsynchronization -lbcrypt -lws2_32 -llegacy_stdio_definitions -llibcmt -llibucrt -llibvcruntime
+}
+
+"$@"
