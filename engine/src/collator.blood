@@ -1,0 +1,94 @@
+namespace ichor
+
+priv struct CollatorRecord {
+  locale: str
+  usage: str
+  sensitivity: u64
+  punctuation: bool
+  collation: str
+  numeric: bool
+  case_first: str
+  table: u64
+}
+
+priv const SENSITIVITIES: [str; 4] = ["base", "accent", "case", "variant"]
+
+priv fn read_collator(mut vm: Vm, locales: Value, options: Value) -> CollatorRecord fails { Throw } {
+  let requested = canonical_locales(mut vm, locales)?
+  let options = coerce_options(mut vm, options)?
+  let usage = read_word(mut vm, options, "usage", ["sort", "search"], "sort")?
+  read_matcher(mut vm, options)?
+  let collation = read_type_option(mut vm, options, "collation")?
+  let numeric = read_boolean_option(mut vm, options, "numeric")?
+  let numeric: Option<str> = if numeric is .Some(value) { .Some(if value { "true" } else { "false" }) } else { .None }
+  let first = read_word(mut vm, options, "caseFirst", ["upper", "lower", "false"], "")?
+  let first: Option<str> = if first.is_empty() { .None } else { .Some(first) }
+  let resolved = resolve_locale(vm, requested, ["co", "kf", "kn"], [collation, first, numeric])
+  let kind = if usage == "search" { "search" } else { resolved.values[0].clone() ?? "" }
+  let table = load_collation(mut vm, collation_name(vm, resolved.chain, kind))
+  let sensitivity = read_choice(mut vm, options, "sensitivity", SENSITIVITIES, 3)?
+  let punctuation = read_boolean_option(mut vm, options, "ignorePunctuation")? ?? vm.collation.tables[table].shifted
+  let natural = ["false", "lower", "upper"][vm.collation.tables[table].case_first.to_u64()].clone()
+  CollatorRecord {
+    locale: resolved.locale.clone()
+    usage
+    sensitivity
+    punctuation
+    collation: resolved.values[0].clone() ?? "default"
+    numeric: (resolved.values[2].clone() ?? "false") == "true"
+    case_first: resolved.values[1].clone() ?? natural
+    table
+  }
+}
+
+priv fn collator_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let fallback = vm.realm.intls[call.magic.to_u64()]
+  let prototype = if call.target == UNDEFINED { fallback } else { prototype_from(mut vm, call.target, fallback)? }
+  let collator = read_collator(mut vm, argument(vm, call, 0), argument(vm, call, 1))?
+  wrap_intl(mut vm, prototype, .Collator(collator))
+}
+
+priv fn collator_record(vm: Vm, value: Value) -> Option<CollatorRecord> {
+  let index = find_intl(vm, value) ?? { return .None }
+  match vm.intls[index] {
+    .Collator(collator) => .Some(collator.clone())
+    _ => .None
+  }
+}
+
+priv fn collator_get(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  if collator_record(vm, call.receiver) is .None { fail incompatible(mut vm, "get Intl.Collator.prototype.compare", call.receiver) }
+  bound_format(mut vm, call.receiver, vm.realm.collator_comparer)
+}
+
+priv fn collator_call(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let collator = collator_record(vm, call.receiver) ?? fail incompatible(mut vm, "Intl.Collator.prototype.resolvedOptions", call.receiver)
+  if call.magic == 1 {
+    let left = to_text(mut vm, argument(vm, call, 0))?
+    let right = to_text(mut vm, argument(vm, call, 1))?
+    return Value.integer(compare_texts(mut vm, collator, left, right))
+  }
+  let result = plain_object(mut vm)
+  put_text(mut vm, result, "locale", collator.locale)
+  put_text(mut vm, result, "usage", collator.usage)
+  put_text(mut vm, result, "sensitivity", SENSITIVITIES[collator.sensitivity])
+  put_value(mut vm, result, "ignorePunctuation", Value.boolean(collator.punctuation))
+  put_text(mut vm, result, "collation", collator.collation)
+  put_value(mut vm, result, "numeric", Value.boolean(collator.numeric))
+  put_text(mut vm, result, "caseFirst", collator.case_first)
+  result
+}
+
+priv fn build_collator(mut vm: Vm) {
+  let prototype = vm.realm.intls[INTL_COLLATOR]
+  getter(mut vm, prototype, "compare", .CollatorGet, 0)
+  method(mut vm, prototype, "resolvedOptions", 0, .CollatorCall, 0)
+  vm.realm.collator_comparer = native(mut vm, "", 2, .CollatorCall, 1, false)
+}
+
+priv fn default_collator(mut vm: Vm) -> CollatorRecord fails { Throw } {
+  if vm.collation.standard is .Some(collator) { return collator.clone() }
+  let collator = read_collator(mut vm, UNDEFINED, UNDEFINED)?
+  vm.collation.standard = .Some(collator.clone())
+  collator
+}

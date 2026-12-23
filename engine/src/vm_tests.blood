@@ -37,7 +37,7 @@ priv fn text_of(lines: Vec<Line>) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 121] = [
+  let cases: [(str, str); 126] = [
     ("console.log('foo', 1 + 2, [1, 'bar'], { baz: null })", "foo 3 [ 1, 'bar' ] { baz: null }"),
     ("let n = 0; for (let i = 0; i < 5; i++) { if (i === 3) continue; n += i } console.log(n)", "7"),
     ("const f = []; for (let i = 0; i < 3; i++) f.push(() => i); console.log(f.map((g) => g()))", "[ 0, 1, 2 ]"),
@@ -158,6 +158,11 @@ test "programs" {
     ("const foo = (type, code, bar) => new Intl.DisplayNames('en', { type, ...bar }).of(code); console.log(foo('language', 'en-MM'), '|', foo('language', 'en-US'), '|', foo('language', 'en-US', { languageDisplay: 'standard' }), '|', foo('region', 'us', { style: 'short' }), '|', foo('currency', 'usd'), '|', foo('calendar', 'roc'), '|', foo('script', 'Xxxx'), foo('script', 'Xxxx', { fallback: 'none' }))", "English (Myanmar [Burma]) | American English | English (United States) | US | US Dollar | Minguo Calendar | Xxxx undefined"),
     ("const foo = (granularity, text) => [...new Intl.Segmenter('en', { granularity }).segment(text)].map((bar) => bar.segment + (bar.isWordLike ? '!' : '')).join('|'); console.log(foo('word', \"can't 1,234.5\"), foo('sentence', 'Foo. Bar? 1.5'), foo('grapheme', 'e\\u0301\\r\\na').length, foo('grapheme', '\\u{1f468}\\u200d\\u{1f469}\\u{1f1fa}\\u{1f1f8}\\u{1f1fa}').length)", "can't!| |1,234.5! Foo. |Bar? |1.5 7 13"),
     ("const foo = new Intl.Segmenter('en', { granularity: 'word' }).segment('foo bar'); console.log(JSON.stringify(foo.containing(5)), foo.containing(7), foo[Symbol.iterator]().toString())", "{\"segment\":\"bar\",\"index\":4,\"input\":\"foo bar\",\"isWordLike\":true} undefined [object Segmenter String Iterator]"),
+    ("console.log(['z', 'ä', 'a', 'Z', 'é', 'e'].sort(new Intl.Collator('de').compare).join(''), ['z', 'ä', 'a'].sort(new Intl.Collator('sv').compare).join(''), 'ä'.localeCompare('ad', 'de-u-co-phonebk'), 'ä'.localeCompare('ad', 'de'))", "aäeézZ azä 1 -1"),
+    ("console.log(['10', '9', '①', '010'].sort(new Intl.Collator('en', { numeric: true }).compare), ['base', 'accent', 'case', 'variant'].map((sensitivity) => ['A', 'á', 'b'].map((x) => new Intl.Collator('en', { sensitivity }).compare('a', x)).join()))", "[ '9', '10', '010', '①' ] [ '0,0,-1', '0,-1,-1', '-1,0,-1', '-1,-1,-1' ]"),
+    ("console.log(['b', 'B', 'a', 'A'].sort(new Intl.Collator('da').compare).join(''), ['文', '中', '一', '㐀'].sort(new Intl.Collator('zh').compare).join(''), ['文', '中', 'あ', 'a', 'α'].sort(new Intl.Collator('ja').compare).join(''), ['côte', 'coté'].sort(new Intl.Collator('fr-CA').compare).join())", "AaBb 文一中㐀 aあ中文α côte,coté"),
+    ("console.log(new Intl.Collator('th').resolvedOptions(), new Intl.Collator('en', { ignorePunctuation: true }).compare('a-b', 'ab'), new Intl.Collator('de', { usage: 'search', sensitivity: 'base' }).compare('ä', 'ae'))", "{\n  locale: 'th',\n  usage: 'sort',\n  sensitivity: 'variant',\n  ignorePunctuation: true,\n  collation: 'default',\n  numeric: false,\n  caseFirst: 'false'\n} 0 0"),
+    ("console.log(['I\\u0307', 'I', 'İ', 'i'].map((x) => escape(x.toLocaleLowerCase('tr')) + escape(x.toLocaleUpperCase('tr'))), escape('Ì\\u0303J\\u0300'.toLocaleLowerCase('lt')), escape('i\\u0307'.toLocaleUpperCase('lt')))", "[ 'iI%u0307', '%u0131I', 'i%u0130', 'i%u0130' ] i%u0307%u0300%u0303j%u0307%u0300 I"),
     ("let x; let x", "SyntaxError: `x` has already been declared"),
   ]
   for case in cases { assert printed(case.0) == case.1 }

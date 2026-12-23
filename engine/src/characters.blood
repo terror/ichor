@@ -212,3 +212,76 @@ priv fn change_case(mut vm: Vm, text: Value, upper: bool) -> Value {
   }
   vm.heap.string_of_units(move result)
 }
+
+priv fn is_dotted_before(tables: Characters, points: Vec<u32>, at: u64, wanted: Vec<u32>) -> bool {
+  let before = at
+  while before > 0 {
+    before -= 1
+    let class = class_of(tables, points[before])
+    if class == 0 { return in_bounds(wanted, points[before]) }
+    if class == class_of(tables, 0x307) { return false }
+  }
+  false
+}
+
+priv fn has_mark_after(tables: Characters, points: Vec<u32>, at: u64, dot: bool) -> bool {
+  for i in at + 1..points.len() {
+    let class = class_of(tables, points[i])
+    if class == 0 { return false }
+    if class == class_of(tables, 0x307) { return !dot || points[i] == 0x307 }
+  }
+  false
+}
+
+priv fn turkic_points(tables: Characters, points: Vec<u32>, upper: bool) -> Vec<u32> {
+  let result = Vec.with_capacity<u32>(points.len())
+  for i in 0..points.len() {
+    let point = points[i]
+    if upper {
+      result.push(if point == 'i' { 0x130 } else { point })
+    } else if point == 0x130 {
+      result.push('i')
+    } else if point == 'I' {
+      result.push(if has_mark_after(tables, points, i, true) { 'i' } else { 0x131 })
+    } else if point != 0x307 || !is_dotted_before(tables, points, i, ['I', 'J']) {
+      result.push(point)
+    }
+  }
+  result
+}
+
+priv fn lithuanian_points(tables: Characters, points: Vec<u32>, upper: bool) -> Vec<u32> {
+  let result = Vec.with_capacity<u32>(points.len() + 4)
+  let dotted: Vec<u32> = if upper { unpack_bounds(BINARY_RANGES[45]) } else { [] }
+  for i in 0..points.len() {
+    let point = points[i]
+    if upper {
+      if point != 0x307 || !is_dotted_before(tables, points, i, dotted) { result.push(point) }
+      continue
+    }
+    let mark: u32 = match point {
+      0xcc => 0x300
+      0xcd => 0x301
+      0x128 => 0x303
+      _ => 0
+    }
+    if mark != 0 {
+      result.append_copy(['i', 0x307, mark])
+      continue
+    }
+    result.push(point)
+    if (point == 'I' || point == 'J' || point == 0x12e) && has_mark_after(tables, points, i, false) { result.push(0x307) }
+  }
+  result
+}
+
+priv fn change_locale_case(mut vm: Vm, text: Value, upper: bool, locales: Value) -> Value fails { Throw } {
+  let requested = canonical_locales(mut vm, locales)?
+  let language = (if requested.is_empty() { vm.locale.clone() } else { requested[0].clone() }).split("-")[0].clone()
+  if language != "tr" && language != "az" && language != "lt" { return change_case(mut vm, text, upper) }
+  load_decompositions(mut vm.characters)
+  let points = points_of(vm.heap.units(text))
+  let points = if language == "lt" { lithuanian_points(vm.characters, points, upper) } else { turkic_points(vm.characters, points, upper) }
+  let text = vm.heap.string_of_units(units_of(points))
+  change_case(mut vm, text, upper)
+}

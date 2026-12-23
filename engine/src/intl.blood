@@ -89,6 +89,8 @@ priv const SANCTIONED_UNITS: [str; 45] = [
   "year",
 ]
 
+priv const INTL_COLLATOR: u64 = 1
+
 priv const INTL_NUMBER_FORMAT: u64 = 6
 
 priv enum IntlRecord {
@@ -98,6 +100,7 @@ priv enum IntlRecord {
   Plural(PluralRecord)
   Relative(RelativeRecord)
   List(ListRecord)
+  Collator(CollatorRecord)
   Segmenter(SegmenterRecord)
   Segments(u64)
   Cursor(SegmentCursor)
@@ -440,6 +443,7 @@ priv fn intl_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
     .PluralRules => plural_constructor(mut vm, call)?
     .RelativeTimeFormat => relative_constructor(mut vm, call)?
     .ListFormat => list_constructor(mut vm, call)?
+    .Collator => collator_constructor(mut vm, call)?
     .Segmenter => segmenter_constructor(mut vm, call)?
     .DisplayNames => names_constructor(mut vm, call)?
     .DurationFormat => duration_constructor(mut vm, call)?
@@ -454,7 +458,7 @@ priv fn intl_prototype(mut vm: Vm, call: Call) -> Value fails { Throw } {
 
 priv fn is_ready(kind: IntlKind) -> bool {
   match kind {
-    .Locale | .NumberFormat | .PluralRules | .RelativeTimeFormat | .ListFormat | .Segmenter | .DisplayNames | .DurationFormat => true
+    .Locale | .NumberFormat | .PluralRules | .RelativeTimeFormat | .ListFormat | .Collator | .Segmenter | .DisplayNames | .DurationFormat => true
     _ => false
   }
 }
@@ -495,6 +499,7 @@ priv fn build_intl(mut vm: Vm) {
   }
   build_locale(mut vm)
   build_number_format(mut vm)
+  build_collator(mut vm)
   build_methods(mut vm, "PluralRules", PLURAL_METHODS, .PluralCall)
   build_methods(mut vm, "RelativeTimeFormat", RELATIVE_METHODS, .RelativeCall)
   build_methods(mut vm, "ListFormat", LIST_METHODS, .ListCall)

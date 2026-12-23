@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { argv } from 'node:process'
+import { collations as tailorings } from './collations.mjs'
 
 const [, , packages, common, zones, output] = argv
 
@@ -228,16 +229,38 @@ function available() {
 }
 
 function collations() {
+  const { collations: parents } = supplemental('parentLocales').parentLocales
+  const owners = { ...parents, 'zh-Hant': 'zh' }
+  const types = new Map([['und', []]])
+
+  for (const [name, value] of tailorings(common)) {
+    put(`@u/${name}`, value)
+    const [locale, type] = name.split('/')
+
+    if (type !== undefined && !types.has(locale)) {
+      types.set(locale, [])
+    }
+
+    if (type !== undefined && type !== 'search' && type !== 'standard') {
+      types.get(locale).push(type)
+    }
+  }
+
   for (const file of readdirSync(join(common, 'collation'))) {
-    const text = readFileSync(join(common, 'collation', file), 'utf8')
+    const standard = readFileSync(join(common, 'collation', file), 'utf8').match(/<defaultCollation>(\w+)<\/defaultCollation>/)?.[1]
 
-    const types = [...text.matchAll(/<collation type=["']([\w-]+)["']/g)]
-      .map((match) => match[1])
-      .map((name) => ({ phonebook: 'phonebk', traditional: 'trad', dictionary: 'dict' })[name] ?? name)
-      .filter((name) => !/^private-|^search|^standard$/.test(name))
+    if (standard !== undefined && standard !== 'standard') {
+      put(`@v/${file.replace('.xml', '').replaceAll('_', '-')}`, standard)
+    }
+  }
 
-    const locale = file.replace('.xml', '').replaceAll('_', '-')
-    put(`@o/${locale === 'root' ? 'und' : locale}`, [...new Set(['emoji', 'eor', ...types])].sort().join('|'))
+  for (const [locale, owner] of Object.entries(owners)) {
+    put(`@r/${locale}`, owner)
+    types.set(locale, [...(types.get(locale) ?? []), ...(types.get(owner) ?? [])])
+  }
+
+  for (const [locale, names] of types) {
+    put(`@o/${locale}`, [...new Set(['emoji', 'eor', ...names])].sort().join('|'))
   }
 }
 

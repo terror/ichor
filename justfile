@@ -83,7 +83,7 @@ fetch-locales:
   curl --fail --silent --show-error --location \
     --output vendor/cldr/common.zip \
     https://unicode.org/Public/cldr/{{ cldr-version }}/cldr-common-{{ cldr-version }}.zip
-  unzip -q -o vendor/cldr/common.zip 'common/collation/*' common/main/root.xml -d vendor/cldr
+  unzip -q -o vendor/cldr/common.zip 'common/collation/*' common/main/root.xml common/uca/FractionalUCA.txt -d vendor/cldr
 
 [group: 'dev']
 fetch-segments:

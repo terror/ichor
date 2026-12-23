@@ -6,6 +6,10 @@ export function encode(numbers) {
   let result = ''
 
   for (let number of numbers) {
+    if (!Number.isInteger(number) || number < 0) {
+      throw new Error(`cannot encode ${number}`)
+    }
+
     do {
       const digit = number % 32
       number = Math.floor(number / 32)

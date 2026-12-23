@@ -1,0 +1,426 @@
+namespace ichor
+
+priv struct Contraction {
+  prefix: Vec<u32>
+  suffix: Vec<u32>
+  entry: u32
+}
+
+priv struct ContractionGroup {
+  entry: u32
+  list: Vec<Contraction>
+}
+
+priv struct CollationTable {
+  name: str
+  elements: Vec<u64>
+  stages: Vec<u16>
+  blocks: Vec<u32>
+  groups: Vec<ContractionGroup>
+  moves: Vec<(u32, i64)>
+  backwards: bool = false
+  shifted: bool = false
+  case_first: u32 = 0
+}
+
+@derive(Copy)
+priv struct CollationInfo {
+  variable: u32 = 0
+  han: u32 = 0
+  secondary: u32 = 0
+  tertiary: u32 = 0
+  unassigned: u32 = 0
+  digits: u32 = 0
+}
+
+priv struct CollationState {
+  info: CollationInfo = CollationInfo {}
+  tables: Vec<CollationTable>
+  order: Vec<u32>
+  numerals: Vec<u32>
+  standard: Option<CollatorRecord> = .None
+}
+
+@derive(Copy)
+priv struct ElementReader {
+  at: u64 = 0
+  primary: i64 = 0
+  point: i64 = 0
+}
+
+priv const PRIMARY_GAP: u32 = 8192
+
+priv const SECONDARY_GAP: u32 = 128
+
+priv const TERTIARY_GAP: u32 = 256
+
+priv const GROUP_FLAG: u32 = 0x8000_0000
+
+priv const HAN_BASE: u32 = 0x3400
+
+priv const HAN_LIMIT: u32 = 0x33480
+
+priv fn unzigzag(value: u32) -> i64 { if value % 2 == 1 { -((value / 2).to_i64()) - 1 } else { (value / 2).to_i64() } }
+
+priv fn pack_element(primary: u32, secondary: u32, tertiary: u32, casing: u32) -> u64 {
+  primary.to_u64() << 32 | secondary.to_u64() << 16 | casing.to_u64() << 14 | tertiary.to_u64()
+}
+
+priv fn read_elements(numbers: [u32], mut reader: ElementReader, scaled: bool, mut table: CollationTable) -> u32 {
+  let count = numbers[reader.at].to_u64()
+  let entry = (table.elements.len() + 1).to_u32() << 5 | count.to_u32()
+  for i in 0..count {
+    let step = numbers[reader.at + 1 + i * 3]
+    let secondary = numbers[reader.at + 2 + i * 3]
+    let tertiary = numbers[reader.at + 3 + i * 3]
+    let primary: u32 = if step == 0 { 0 } else {
+      reader.primary += unzigzag(step - 1)
+      reader.primary.to_u32()
+    }
+    let element = if scaled { pack_element(primary, secondary, tertiary / 4, tertiary % 4) } else {
+      pack_element(primary * PRIMARY_GAP, secondary * SECONDARY_GAP, tertiary / 4 * TERTIARY_GAP, tertiary % 4)
+    }
+    table.elements.push(element)
+  }
+  reader.at += count * 3 + 1
+  entry
+}
+
+priv fn entry_of(table: CollationTable, point: u32) -> u32 {
+  let block = table.stages[(point >> 6).to_u64()].to_u64()
+  if block == 0 { 0 } else { table.blocks[block * 64 + (point & 63).to_u64()] }
+}
+
+priv fn set_entry(mut table: CollationTable, point: u32, entry: u32) {
+  let stage = (point >> 6).to_u64()
+  if table.stages[stage] == 0 {
+    table.stages[stage] = (table.blocks.len() / 64).to_u16()
+    for _ in 0..64 { table.blocks.push(0) }
+  }
+  table.blocks[table.stages[stage].to_u64() * 64 + (point & 63).to_u64()] = entry
+}
+
+priv fn add_mapping(mut table: CollationTable, move prefix: Vec<u32>, move points: Vec<u32>, entry: u32) {
+  let point = points[0]
+  let current = entry_of(table, point)
+  if prefix.is_empty() && points.len() == 1 {
+    if current & GROUP_FLAG == 0 { set_entry(mut table, point, entry) } else { table.groups[(current ^ GROUP_FLAG).to_u64()].entry = entry }
+    return
+  }
+  let suffix = points[1..points.len()].to_vec()
+  if current & GROUP_FLAG == 0 {
+    set_entry(mut table, point, GROUP_FLAG | table.groups.len().to_u32())
+    table.groups.push(ContractionGroup { entry: current, list: [Contraction { prefix, suffix, entry }] })
+    return
+  }
+  let group = (current ^ GROUP_FLAG).to_u64()
+  for item in mut table.groups[group].list {
+    if item.prefix == prefix && item.suffix == suffix {
+      item.entry = entry
+      return
+    }
+  }
+  table.groups[group].list.push(Contraction { prefix, suffix, entry })
+}
+
+priv fn read_mappings(numbers: [u32], start: u64, scaled: bool, mut table: CollationTable) {
+  let reader = ElementReader { at: start + 1 }
+  for _ in 0..numbers[start] {
+    let sizes = numbers[reader.at].to_u64()
+    reader.point += unzigzag(numbers[reader.at + 1])
+    let points: Vec<u32> = [reader.point.to_u32()]
+    reader.at += 2
+    for _ in 1..sizes % 32 {
+      points.push(numbers[reader.at])
+      reader.at += 1
+    }
+    let prefix: Vec<u32> = []
+    for _ in 0..sizes / 32 {
+      prefix.push(numbers[reader.at])
+      reader.at += 1
+    }
+    let entry = read_elements(numbers, mut reader, scaled, mut table)
+    add_mapping(mut table, move prefix, move points, entry)
+  }
+}
+
+priv fn load_root(mut vm: Vm) {
+  if !vm.collation.tables.is_empty() { return }
+  let info = unpack(record(vm, "@u/info") ?? "")
+  let table = CollationTable { name: "root", elements: [], stages: Vec.filled<u16>(0x4400, 0), blocks: Vec.filled<u32>(64, 0), groups: [], moves: [] }
+  if info.len() > 5 {
+    vm.collation.info = CollationInfo {
+      variable: info[0] * PRIMARY_GAP
+      han: info[1]
+      secondary: info[2] * SECONDARY_GAP
+      tertiary: info[3] * TERTIARY_GAP
+      unassigned: info[4] * PRIMARY_GAP
+      digits: info[5] * PRIMARY_GAP
+    }
+    read_mappings(unpack(record(vm, "@u/root") ?? "0"), 0, false, mut table)
+  }
+  vm.collation.numerals = unpack_bounds(GENERAL_RANGES[6])
+  vm.collation.tables = [table]
+}
+
+priv fn load_han(mut vm: Vm) {
+  if !vm.collation.order.is_empty() { return }
+  let order = Vec.filled<u32>((HAN_LIMIT - HAN_BASE).to_u64(), 0)
+  let numbers = unpack(record(vm, "@u/han") ?? "0")
+  let point: i64 = 0
+  let rank = vm.collation.info.han
+  for i in 0..numbers[0].to_u64() {
+    point += unzigzag(numbers[i * 2 + 1])
+    for _ in 0..numbers[i * 2 + 2] {
+      order[(point.to_u32() - HAN_BASE).to_u64()] = rank * PRIMARY_GAP
+      rank += 1
+      point += 1
+    }
+  }
+  vm.collation.order = order
+}
+
+priv fn load_collation(mut vm: Vm, name: str) -> u64 {
+  load_root(mut vm)
+  for i in 0..vm.collation.tables.len() { if vm.collation.tables[i].name == name { return i } }
+  let numbers = unpack(record(vm, "@u/$name") ?? { return 0 })
+  let table = vm.collation.tables[0].clone()
+  table.name = name.clone()
+  table.backwards = numbers[0] == 1
+  table.shifted = numbers[1] == 1
+  table.case_first = numbers[2]
+  let at: u64 = 4
+  for _ in 0..numbers[3] {
+    table.moves.push((numbers[at], unzigzag(numbers[at + 1]) * PRIMARY_GAP.to_i64()))
+    at += 2
+  }
+  let suppressed = numbers[at].to_u64()
+  for i in 0..suppressed {
+    let point = numbers[at + 1 + i]
+    let entry = entry_of(table, point)
+    if entry & GROUP_FLAG != 0 { set_entry(mut table, point, table.groups[(entry ^ GROUP_FLAG).to_u64()].entry) }
+  }
+  read_mappings(numbers, at + suppressed + 1, true, mut table)
+  vm.collation.tables.push(table)
+  vm.collation.tables.len() - 1
+}
+
+priv fn collation_name(vm: Vm, chain: [str], kind: str) -> str {
+  for locale in chain {
+    let owner = record(vm, "@r/$locale") ?? locale.clone()
+    let suffix = if kind.is_empty() { record(vm, "@v/$locale") ?? "standard" } else { "$kind" }
+    for name in [locale.clone(), owner] { if find_record_key(vm, "@u/$name/$suffix") { return "$name/$suffix" } }
+  }
+  "root"
+}
+
+priv fn find_record_key(vm: Vm, key: str) -> bool {
+  let bytes = std.bytes.of_str(key)
+  let part = part_of(vm, bytes) ?? { return false }
+  find_record(vm.locales[part], bytes) is .Some(_)
+}
+
+priv fn matches_at(points: [u32], at: u64, wanted: [u32]) -> bool {
+  if at + wanted.len() > points.len() { return false }
+  for i in 0..wanted.len() { if points[at + i] != wanted[i] { return false } }
+  true
+}
+
+priv fn best_contraction(group: ContractionGroup, points: [u32], at: u64) -> (u32, u64, bool) {
+  let entry = group.entry
+  let length: u64 = 0
+  let prefixed = false
+  for item in group.list {
+    let before = item.prefix.len()
+    if before > at || before == 0 && prefixed || !matches_at(points, at + 1, item.suffix) { continue }
+    if before > 0 && !matches_at(points, at - before, item.prefix) { continue }
+    if before > 0 && !prefixed || item.suffix.len() >= length {
+      entry = item.entry
+      length = item.suffix.len()
+      prefixed = before > 0
+    }
+  }
+  (entry, length, prefixed)
+}
+
+priv fn extended_contraction(group: ContractionGroup, points: [u32], at: u64, length: u64, mark: u32) -> Option<u32> {
+  for item in group.list {
+    if item.prefix.is_empty() && item.suffix.len() == length + 1 && item.suffix[length] == mark && matches_at(points, at + 1, item.suffix[0..length]) { return .Some(item.entry) }
+  }
+  .None
+}
+
+priv fn contract(characters: Characters, group: ContractionGroup, mut points: Vec<u32>, at: u64) -> (u32, u64) {
+  let (entry, length, prefixed) = best_contraction(group, points, at)
+  if prefixed { return (entry, length) }
+  let next = at + 1 + length
+  let last: u32 = 0
+  while next < points.len() {
+    let class = class_of(characters, points[next])
+    if class == 0 { break }
+    let mark = points[next]
+    if class > last && next > at + 1 + length || next == at + 1 + length {
+      if extended_contraction(group, points, at, length, mark) is .Some(found) {
+        let target = at + 1 + length
+        for i in 0..next - target { points[next - i] = points[next - i - 1] }
+        points[target] = mark
+        entry = found
+        length += 1
+        if next < at + 1 + length { next = at + 1 + length }
+        continue
+      }
+    }
+    last = class
+    next += 1
+  }
+  (entry, length)
+}
+
+priv fn digit_of_point(numerals: Vec<u32>, point: u32) -> Option<u32> {
+  if point < 0x660 { return if point >= '0' && point <= '9' { .Some(point - '0') } else { .None } }
+  let index = bounds_below(numerals, point)
+  if index % 2 == 0 { return .None }
+  .Some((point - numerals[index - 1]) % 10)
+}
+
+priv fn push_number(state: CollationState, points: [u32], start: u64, mut result: Vec<u64>) -> u64 {
+  let digits: Vec<u32> = []
+  let at = start
+  while at < points.len() {
+    let digit = digit_of_point(state.numerals, points[at]) ?? { break }
+    if digit != 0 || !digits.is_empty() { digits.push(digit) }
+    at += 1
+  }
+  let length = std.num.min(digits.len(), PRIMARY_GAP.to_u64() - 1).to_u32()
+  result.push(pack_element(state.info.digits + length, state.info.secondary, state.info.tertiary, 0))
+  for digit in digits { result.push(pack_element((digit + 1) * PRIMARY_GAP, 0, 0, 0)) }
+  at
+}
+
+priv fn collation_elements(mut vm: Vm, units: Vec<u16>, index: u64, numeric: bool) -> Vec<u64> {
+  let points = points_of(units)
+  if units.any({ unit => unit >= 0xc0 }) {
+    load_decompositions(mut vm.characters)
+    points = decompose(vm.characters, points, false)
+  }
+  let result = Vec.with_capacity<u64>(points.len() + 2)
+  let at: u64 = 0
+  while at < points.len() {
+    let point = points[at]
+    if numeric && digit_of_point(vm.collation.numerals, point) is .Some(_) {
+      at = push_number(vm.collation, points, at, mut result)
+      continue
+    }
+    let entry = entry_of(vm.collation.tables[index], point)
+    at += 1
+    if entry & GROUP_FLAG != 0 {
+      let (found, length) = contract(vm.characters, vm.collation.tables[index].groups[(entry ^ GROUP_FLAG).to_u64()], mut points, at - 1)
+      entry = found
+      at += length
+    }
+    if entry != 0 {
+      let start = (entry >> 5).to_u64() - 1
+      for i in start..start + (entry & 31).to_u64() { result.push(vm.collation.tables[index].elements[i]) }
+      continue
+    }
+    let primary = han_primary(mut vm, point) ?? vm.collation.info.unassigned + point
+    result.push(pack_element(primary, vm.collation.info.secondary, vm.collation.info.tertiary, 0))
+  }
+  result
+}
+
+priv fn han_primary(mut vm: Vm, point: u32) -> Option<u32> {
+  if point < HAN_BASE || point >= HAN_LIMIT { return .None }
+  load_han(mut vm)
+  let primary = vm.collation.order[(point - HAN_BASE).to_u64()]
+  if primary == 0 { .None } else { .Some(primary) }
+}
+
+priv fn shift_variables(elements: Vec<u64>, variable: u32) -> Vec<u64> {
+  let result = Vec.with_capacity<u64>(elements.len())
+  let shifted = false
+  for element in elements {
+    let primary = (element >> 32).to_u32()
+    if primary != 0 { shifted = primary < variable && primary >= 2 * PRIMARY_GAP }
+    if !shifted { result.push(element) }
+  }
+  result
+}
+
+priv fn moved_primary(table: CollationTable, primary: u32) -> i64 {
+  for step in table.moves { if primary < step.0 * PRIMARY_GAP { return primary.to_i64() + step.1 } }
+  primary.to_i64()
+}
+
+priv fn level_weights(elements: Vec<u64>, shift: u32, mask: u64) -> Vec<u32> {
+  let result = Vec.with_capacity<u32>(elements.len())
+  for element in elements {
+    let weight = (element >> shift & mask).to_u32()
+    if weight != 0 { result.push(weight) }
+  }
+  result
+}
+
+priv fn case_weights(elements: Vec<u64>, upper: bool) -> Vec<u32> {
+  let result = Vec.with_capacity<u32>(elements.len())
+  for element in elements {
+    if element >> 32 == 0 { continue }
+    let casing = (element >> 14 & 3).to_u32()
+    result.push(if upper { 3 - casing } else { casing + 1 })
+  }
+  result
+}
+
+priv fn tertiary_weights(elements: Vec<u64>, case_first: u32) -> Vec<u32> {
+  if case_first == 0 { return level_weights(elements, 0, 0x3fff) }
+  let result = Vec.with_capacity<u32>(elements.len())
+  for element in elements {
+    let weight = (element & 0xffff).to_u32()
+    if weight & 0x3fff == 0 { continue }
+    result.push(if case_first == 1 { weight } else if element >> 16 != 0 { weight ^ 0xc000 } else { weight + 0x4000 })
+  }
+  result
+}
+
+priv fn compare_weights(left: Vec<u32>, right: Vec<u32>) -> i32 {
+  let count = std.num.min(left.len(), right.len())
+  for i in 0..count { if left[i] != right[i] { return if left[i] < right[i] { -1 } else { 1 } } }
+  if left.len() == right.len() { 0 } else if left.len() < right.len() { -1 } else { 1 }
+}
+
+priv fn compare_primaries(table: CollationTable, left: Vec<u32>, right: Vec<u32>) -> i32 {
+  let count = std.num.min(left.len(), right.len())
+  for i in 0..count { if left[i] != right[i] { return if moved_primary(table, left[i]) < moved_primary(table, right[i]) { -1 } else { 1 } } }
+  if left.len() == right.len() { 0 } else if left.len() < right.len() { -1 } else { 1 }
+}
+
+priv fn compare_elements(vm: Vm, left: Vec<u64>, right: Vec<u64>, collator: CollatorRecord) -> i32 {
+  let primaries = compare_primaries(vm.collation.tables[collator.table], level_weights(left, 32, 0xffff_ffff), level_weights(right, 32, 0xffff_ffff))
+  if primaries != 0 || collator.sensitivity == 0 { return primaries }
+  let first: u32 = match collator.case_first {
+    "upper" => 2
+    "lower" => 1
+    _ => 0
+  }
+  if collator.sensitivity == 2 { return compare_weights(case_weights(left, first == 2), case_weights(right, first == 2)) }
+  let one = level_weights(left, 16, 0xffff)
+  let two = level_weights(right, 16, 0xffff)
+  if vm.collation.tables[collator.table].backwards {
+    one.reverse()
+    two.reverse()
+  }
+  let secondaries = compare_weights(one, two)
+  if secondaries != 0 || collator.sensitivity == 1 { return secondaries }
+  compare_weights(tertiary_weights(left, first), tertiary_weights(right, first))
+}
+
+priv fn compare_texts(mut vm: Vm, collator: CollatorRecord, left: Value, right: Value) -> i32 {
+  if vm.heap.same_text(left, right) { return 0 }
+  let left = collation_elements(mut vm, vm.heap.units(left), collator.table, collator.numeric)
+  let right = collation_elements(mut vm, vm.heap.units(right), collator.table, collator.numeric)
+  if collator.punctuation {
+    let variable = vm.collation.info.variable
+    return compare_elements(vm, shift_variables(left, variable), shift_variables(right, variable), collator)
+  }
+  compare_elements(vm, left, right, collator)
+}

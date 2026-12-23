@@ -178,6 +178,7 @@ pub linear struct Vm {
   priv intls: Vec<IntlRecord>
   priv free_intls: Vec<u32>
   priv breaks: Vec<BreakTable>
+  priv collation: CollationState
   priv temporals: Vec<Temporal>
   priv free_temporals: Vec<u32>
   priv periods: Vec<[f64; 10]>

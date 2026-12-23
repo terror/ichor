@@ -131,8 +131,9 @@ priv fn string_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
       let count = if second == UNDEFINED { length } else { clamp_index(to_integer_or_infinity(mut vm, second)?, length) }
       vm.heap.substring(text, start, std.num.min(start + count, length))
     }
-    12 | 14 => change_case(mut vm, text, true)
-    13 | 15 => change_case(mut vm, text, false)
+    12 => change_case(mut vm, text, true)
+    13 => change_case(mut vm, text, false)
+    14 | 15 => change_locale_case(mut vm, text, call.magic == 14, first)?
     16 | 17 | 18 => {
       let units = vm.heap.units(text)
       let start: u64 = 0
@@ -181,7 +182,8 @@ priv fn string_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
     }
     23 => {
       let other = to_text(mut vm, first)?
-      Value.integer(compare_locale(mut vm, text, other))
+      let collator = if second == UNDEFINED && argument(vm, call, 2) == UNDEFINED { default_collator(mut vm)? } else { read_collator(mut vm, second, argument(vm, call, 2))? }
+      Value.integer(compare_texts(mut vm, collator, text, other))
     }
     24 => {
       let form = if first == UNDEFINED { "NFC" } else { std.text.from_utf8_lossy(to_utf8(mut vm, first)?) }
@@ -202,23 +204,6 @@ priv fn string_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
 }
 
 priv fn is_blank(value: u32) -> bool { ichor.syntax.is_space(value) || ichor.syntax.is_line_terminator(value) }
-
-priv fn compare_locale(mut vm: Vm, left: Value, right: Value) -> i32 {
-  let left = normalize_text(mut vm, left, false, false)
-  let right = normalize_text(mut vm, right, false, false)
-  let a = vm.heap.units(left)
-  let b = vm.heap.units(right)
-  let length = std.num.min(a.len(), b.len())
-  let tie = 0
-  for i in 0..length {
-    let x = fold(a[i].to_u32())
-    let y = fold(b[i].to_u32())
-    if x != y { return if x < y { -1 } else { 1 } }
-    if tie == 0 && a[i] != b[i] { tie = if a[i] > b[i] { -1 } else { 1 } }
-  }
-  if a.len() != b.len() { return if a.len() < b.len() { -1 } else { 1 } }
-  tie
-}
 
 priv fn upper_unit(value: u32) -> u32 {
   if value >= 0xd800 && value < 0xe000 { return value }
