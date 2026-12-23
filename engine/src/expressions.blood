@@ -616,7 +616,8 @@ priv fn assign(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { Compi
   let top = mark(c)
   if e.op == .None || e.op == .Init {
     if left.kind == .ArrayPattern || left.kind == .ObjectPattern {
-      let value = operand(mut c, e.b)?
+      let value = allocate(mut c)
+      expression(mut c, e.b, value)?
       store_target(mut c, e.a, value, false)?
       emit_move(mut c, target, value)
       release(mut c, top)

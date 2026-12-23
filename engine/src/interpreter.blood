@@ -550,10 +550,12 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
               }
             }
           }
+          if object.is_nullish() && key.is_object() { fail type_error(mut vm, "Cannot set properties of ${if object == NULL { "null" } else { "undefined" }}") }
           let key = to_key(mut vm, key)?
           if key.is_name() && has_shared_shape(vm, object) { set_cached(mut vm, object, key, value, strict || i.x == 1, pc - 1)? } else { set(mut vm, object, key, value, strict || i.x == 1)? }
         }
         .DeleteIndex => {
+          if vm.stack[b].is_nullish() { let _ = to_object(mut vm, vm.stack[b])? }
           let key = to_key(mut vm, vm.stack[c])?
           vm.stack[a] = Value.boolean(delete_property(mut vm, vm.stack[b], key, strict || i.x == 1)?)
         }

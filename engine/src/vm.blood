@@ -441,7 +441,7 @@ priv fn deliver(mut vm: Vm, landing: Landing, value: Value) fails { Throw } {
         fail type_error(mut vm, "Iterator result $text is not an object")
       }
       let done = get(mut vm, value, vm.names.done)?
-      deliver_step(mut vm, landing, if to_boolean(vm, done) { UNDEFINED } else { get(mut vm, value, vm.names.value)? }, to_boolean(vm, done))
+      deliver_step(mut vm, landing, if to_boolean(vm, done) || landing.dst == landing.second { UNDEFINED } else { get(mut vm, value, vm.names.value)? }, to_boolean(vm, done))
     }
     .Discard => {}
     .Exit => { vm.result = value }

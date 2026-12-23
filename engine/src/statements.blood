@@ -275,7 +275,13 @@ priv fn declaration(mut c: Compiler, s: ichor.syntax.Node) fails { CompileError 
       c.position = target.span.start
       initialize_name(mut c, declarator.a, value)
     } else {
-      let value = operand(mut c, declarator.b)?
+      let value = if s.op == .Var {
+        let value = allocate(mut c)
+        expression(mut c, declarator.b, value)?
+        value
+      } else {
+        operand_before(mut c, declarator.b, declarator.a)?
+      }
       store_target(mut c, declarator.a, value, true)?
     }
     release(mut c, top)

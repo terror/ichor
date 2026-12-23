@@ -487,6 +487,7 @@ priv fn may_be_uninitialized(mut c: Compiler, id: u32, variable: u32) -> bool {
   }
   if info.kind == .Parameter { return scope_of(c, node(c, scope.node).c) != 0 }
   if locate(mut c, variable) is .Captured(_) { return true }
+  if scope.kind == .Catch { return node(c, id).span.start < node(c, node(c, scope.node).a).span.end }
   scope.kind == .Switch || node(c, id).span.start <= declaration_end(c, info.node)
 }
 
@@ -524,8 +525,24 @@ priv fn load_static(mut c: Compiler, id: u32, target: u16) {
     emit(mut c, .GetGlobal, target, key, 0)
     return
   }
-  load_variable(mut c, target, variable)
-  check_initialized(mut c, id, variable, target)
+  if !may_be_uninitialized(mut c, id, variable) || !is_guarded(c) {
+    load_variable(mut c, target, variable)
+    check_initialized(mut c, id, variable, target)
+    return
+  }
+  let top = mark(c)
+  let value = allocate(mut c)
+  load_variable(mut c, value, variable)
+  check_initialized(mut c, id, variable, value)
+  emit_move(mut c, target, value)
+  release(mut c, top)
+}
+
+priv fn is_guarded(c: Compiler) -> bool {
+  for control in c.states[state(c)].controls {
+    if control.kind == .Catch || control.kind == .Finally { return true }
+  }
+  false
 }
 
 priv fn assign_name(mut c: Compiler, id: u32, source: u16) {

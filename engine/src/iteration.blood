@@ -205,11 +205,18 @@ priv fn enumerate(mut vm: Vm, value: Value) -> Value fails { Throw } {
   let object = if value.is_nullish() { UNDEFINED } else { to_object(mut vm, value)? }
   let seen: Map<Key, bool> = Map.new()
   let current = object
+  let proxied = false
   while current.is_object() {
     let keys = own_keys(mut vm, current.id())?
     let next = prototype_of(mut vm, current)?
     for key in keys {
       if key.is_symbol() || seen.contains(key) { continue }
+      if is_proxy(vm, current.id()) {
+        proxied = true
+        seen.insert(key, true)
+        elements.push(vm.heap.key_text(key))
+        continue
+      }
       if own_slot(mut vm, current.id(), key)? is .Some(slot) {
         seen.insert(key, true)
         if slot.flags & ENUMERABLE != 0 { elements.push(vm.heap.key_text(key)) }
@@ -217,7 +224,16 @@ priv fn enumerate(mut vm: Vm, value: Value) -> Value fails { Throw } {
     }
     current = next
   }
-  Value.object(vm.heap.add_list(Object { kind: .Enumerator, inner: object }, elements))
+  Value.object(vm.heap.add_list(Object { kind: .Enumerator, inner: object, fixed_length: proxied }, elements))
+}
+
+priv fn is_listed(mut vm: Vm, object: Value, key: Key) -> bool fails { Throw } {
+  let current = object
+  while current.is_object() {
+    if own_slot(mut vm, current.id(), key)? is .Some(slot) { return !is_proxy(vm, current.id()) || slot.flags & ENUMERABLE != 0 }
+    current = prototype_of(mut vm, current)?
+  }
+  false
 }
 
 priv fn next_key(mut vm: Vm, enumerator: Value) -> Value fails { Throw } {
@@ -227,7 +243,7 @@ priv fn next_key(mut vm: Vm, enumerator: Value) -> Value fails { Throw } {
     vm.heap.objects[id].data += 1
     let key = vm.heap.key_of_string(value)
     let object = vm.heap.objects[id].inner
-    if has(mut vm, object, key)? { return value }
+    if if vm.heap.objects[id].fixed_length { is_listed(mut vm, object, key)? } else { has(mut vm, object, key)? } { return value }
   }
   HOLE
 }
