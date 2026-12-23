@@ -1,0 +1,773 @@
+namespace ichor
+
+@repr(C)
+@derive(Copy)
+pub struct Search {
+  text: u64 = 0
+  length: u64 = 0
+  start: u64 = 0
+  sticky: u64 = 0
+  found: u64 = 0
+}
+
+priv struct SearchCode {
+  code: Vec<u8>
+  slots: u64
+}
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum StubKind { Choice, Run, Look }
+
+@derive(Copy)
+priv struct SearchStub {
+  kind: StubKind
+  label: ichor.jit.Label
+  target: ichor.jit.Label
+  hint: u32
+}
+
+priv struct SearchTable {
+  label: ichor.jit.Label
+  members: Vec<u8>
+}
+
+priv struct Searcher {
+  a: ichor.jit.Assembler
+  wide: bool
+  supported: bool = true
+  choices: bool = false
+  slots: u64
+  backtrack: ichor.jit.Label
+  restore: ichor.jit.Label
+  quit: ichor.jit.Label
+  labels: Vec<ichor.jit.Label> = []
+  alive: Vec<bool> = []
+  targeted: Vec<bool> = []
+  looks: Vec<u32> = []
+  tables: Vec<SearchTable> = []
+  stubs: Vec<SearchStub> = []
+}
+
+@derive(Copy)
+priv struct UnitRange {
+  low: u32
+  high: u32
+}
+
+priv const SEARCH_SLOTS: u32 = 1
+priv const SEARCH_BASE: u32 = 3
+priv const SEARCH_LIMIT: u32 = 4
+priv const SEARCH_TEXT: u32 = 5
+priv const SEARCH_LENGTH: u32 = 6
+priv const POSITION: u32 = 7
+priv const SEARCH_TOP: u32 = 11
+priv const SEARCH_BUDGET: u32 = 12
+priv const SEARCH_START: u32 = 14
+
+priv const PUSH_ONE: u32 = 0xf800_8400
+priv const POP_ONE: u32 = 0xf85f_8c00
+priv const PUSH_PAIR: u32 = 0xa881_0000
+priv const POP_PAIR: u32 = 0xa9ff_0000
+priv const LOAD_NEAR: u32 = 0xf840_0000
+priv const STORE_NEAR: u32 = 0xf800_0000
+priv const SUBTRACT_IMMEDIATE: u32 = 0xd100_0000
+priv const MINUS_ONE: u32 = 0x9280_0000
+priv const SET_LETTER_CASE: u32 = 0x321b_0000
+
+priv const SEARCH_STACK: u64 = 65536
+priv const SEARCH_MARGIN: u64 = 4096
+priv const SEARCH_STEPS: u64 = 1_000_000_000_000
+priv const MOST_REGEX_STEPS: u64 = 1200
+priv const MOST_SEARCH_SLOTS: u64 = 500
+priv const MOST_WIDE_RANGES: u64 = 40
+
+priv fn build_search(regex: Regex, wide: bool) -> Option<SearchCode> {
+  if regex.flags.unicode || regex.flags.unicode_sets || regex.steps.len() > MOST_REGEX_STEPS || regex.slots.to_u64() > MOST_SEARCH_SLOTS { return .None }
+  let a = ichor.jit.Assembler.new()
+  let backtrack = a.label()
+  let restore = a.label()
+  let quit = a.label()
+  let s = Searcher { a, wide, slots: regex.slots.to_u64(), backtrack, restore, quit }
+  for _ in 0..regex.steps.len() + 1 {
+    let label = s.a.label()
+    s.labels.push(label)
+  }
+  s.targeted = Vec.filled(regex.steps.len() + 1, false)
+  s.looks = Vec.filled(regex.steps.len() + 1, NOT_FOUND)
+  for pc in 0..regex.steps.len() {
+    let step = regex.steps[pc]
+    match step.op {
+      .Split | .Jump => { s.targeted[step.a.to_u64()] = true }
+      .Look => {
+        s.targeted[step.a.to_u64()] = true
+        s.looks[step.a.to_u64() - 1] = pc.to_u32()
+      }
+      .Loop => { s.targeted[pc + 2] = true }
+      _ => {}
+    }
+  }
+  let needed = s.find_alive(regex)
+  if !s.alive[0] {
+    s.a.emit(RETURN)
+    return .Some(SearchCode { code: s.a.bytes(), slots: s.slots })
+  }
+  let begin = s.a.label()
+  let attempt = s.a.label()
+  let exhausted = s.a.label()
+  let leave = s.a.label()
+  s.a.immediate(LOAD, SEARCH_TEXT, 0, 0)
+  s.a.immediate(LOAD, SEARCH_LENGTH, 0, 1)
+  s.a.immediate(LOAD, SEARCH_START, 0, 2)
+  s.a.three(ADD | 3 << 10, SEARCH_LIMIT, SEARCH_BASE, SEARCH_LIMIT)
+  s.a.load(9, SEARCH_MARGIN * 8)
+  s.a.three(SUBTRACT, SEARCH_LIMIT, SEARCH_LIMIT, 9)
+  s.a.load(SEARCH_BUDGET, SEARCH_STEPS)
+  s.a.bind(begin)
+  if needed > 0 {
+    s.a.immediate(ADD_IMMEDIATE, 9, SEARCH_START, needed)
+    s.a.three(COMPARE, 0, 9, SEARCH_LENGTH)
+  } else { s.a.three(COMPARE, 0, SEARCH_START, SEARCH_LENGTH) }
+  s.a.branch(.Higher, leave)
+  if regex.steps[0].op == .Start && regex.steps[0].d & STEP_MULTILINE == 0 { s.a.branch_nonzero(SEARCH_START, leave) }
+  if regex.first.known {
+    s.a.immediate(LOAD, 9, 0, 3)
+    s.a.branch_nonzero(9, attempt)
+    let scan = s.a.label()
+    s.a.bind(scan)
+    s.a.three(COMPARE, 0, SEARCH_START, SEARCH_LENGTH)
+    s.a.branch(.HigherSame, leave)
+    s.unit(8, SEARCH_START)
+    s.a.immediate(ADD_IMMEDIATE, SEARCH_START, SEARCH_START, 1)
+    s.require(first_bounds(regex.first), scan)
+    s.a.immediate(SUBTRACT_IMMEDIATE, SEARCH_START, SEARCH_START, 1)
+  }
+  s.a.bind(attempt)
+  s.a.three(COMBINE, POSITION, ichor.jit.ZERO, SEARCH_START)
+  s.a.three(COMBINE, SEARCH_TOP, ichor.jit.ZERO, SEARCH_BASE)
+  s.a.address(17, exhausted)
+  s.a.two(PUSH_ONE, 17, SEARCH_TOP)
+  let pc: u64 = 0
+  while pc < regex.steps.len() {
+    s.a.bind(s.labels[pc])
+    pc = s.translate(regex, pc)
+  }
+  s.finish_stubs()
+  s.a.bind(s.restore)
+  s.a.two(POP_PAIR | 10 << 10, 9, SEARCH_TOP)
+  s.a.three(0xf820_6800, 9, SEARCH_SLOTS, 10)
+  s.a.bind(s.backtrack)
+  s.a.immediate(SUBTRACT_IMMEDIATE, SEARCH_BUDGET, SEARCH_BUDGET, 1)
+  s.a.branch_zero(SEARCH_BUDGET, s.quit)
+  s.a.two(POP_ONE, 9, SEARCH_TOP)
+  s.a.two(JUMP_REGISTER, 0, 9)
+  s.a.bind(exhausted)
+  s.a.immediate(LOAD, 9, 0, 3)
+  s.a.branch_nonzero(9, leave)
+  s.a.immediate(ADD_IMMEDIATE, SEARCH_START, SEARCH_START, 1)
+  s.a.jump(begin)
+  s.a.bind(s.quit)
+  s.a.load(9, 2)
+  s.a.immediate(STORE, 9, 0, 4)
+  s.a.bind(leave)
+  s.a.emit(RETURN)
+  for table in s.tables {
+    s.a.bind(table.label)
+    for i in 0u64..64 {
+      let word: u32 = 0
+      for k in 0u32..4 { word |= table.members[i * 4 + k.to_u64()].to_u32() << (k * 8) }
+      s.a.emit(word)
+    }
+  }
+  if !s.supported || !s.a.finish() { return .None }
+  .Some(SearchCode { code: s.a.bytes(), slots: s.slots })
+}
+
+priv fn first_bounds(first: FirstUnits) -> Vec<u32> {
+  let bounds: Vec<u32> = []
+  let inside = false
+  for unit in 0u32..256 {
+    if first.contains(unit) != inside {
+      bounds.push(unit)
+      inside = !inside
+    }
+  }
+  if inside != first.wide { bounds.push(256) }
+  bounds
+}
+
+priv fn accepted_units(regex: Regex, step: RegexStep) -> Vec<u32> { if step.op == .Set { regex.sets[step.a.to_u64()].bounds.clone() } else { [step.a, step.a + 1] } }
+
+priv fn disjoint(left: Vec<u32>, right: Vec<u32>) -> bool {
+  for i in 0..left.len() { if i % 2 == 0 && in_bounds(right, left[i]) { return false } }
+  for i in 0..right.len() { if i % 2 == 0 && in_bounds(left, right[i]) { return false } }
+  true
+}
+
+priv fn keeps_run(regex: Regex, item: RegexStep, after: u64) -> bool {
+  let at = after
+  while regex.steps[at].op == .Save || regex.steps[at].op == .Jump { at = if regex.steps[at].op == .Jump { regex.steps[at].a.to_u64() } else { at + 1 } }
+  let next = regex.steps[at]
+  match next.op {
+    .Match => true
+    .End => next.d & STEP_MULTILINE == 0
+    .Character | .Set => next.d & STEP_BACKWARD == 0 && disjoint(accepted_units(regex, item), accepted_units(regex, next))
+    .Run => next.b > 0 && disjoint(accepted_units(regex, item), accepted_units(regex, regex.steps[at + 1]))
+    _ => false
+  }
+}
+
+priv fn may_be_empty(regex: Regex, start: u64, end: u64) -> bool {
+  let at = start
+  while at < end {
+    match regex.steps[at].op {
+      .Character | .Set => return false
+      .Run => {
+        if regex.steps[at].b > 0 { return false }
+        at += 2
+      }
+      .Clear | .Save | .Start | .Boundary | .NotBoundary => { at += 1 }
+      _ => return true
+    }
+  }
+  true
+}
+
+priv fn Searcher.is_possible(s: Searcher, regex: Regex, step: RegexStep) -> bool {
+  let limit = if s.wide { 0x1_0000u32 } else { 256u32 }
+  let bounds = accepted_units(regex, step)
+  !bounds.is_empty() && bounds[0] < limit
+}
+
+priv fn Searcher.find_alive(mut s: Searcher, regex: Regex) -> u32 {
+  let count = regex.steps.len()
+  s.alive = Vec.filled(count + 1, false)
+  let needs: Vec<u64> = Vec.filled(count + 1, 0)
+  for back in 0..count {
+    let pc = count - 1 - back
+    let step = regex.steps[pc]
+    let target = step.a.to_u64()
+    let (alive, need) = match step.op {
+      .Match => (true, 0u64)
+      .Character | .Set => if step.d & STEP_BACKWARD != 0 { (s.is_possible(regex, step) && s.alive[pc + 1], 0u64) } else { (s.is_possible(regex, step) && s.alive[pc + 1], needs[pc + 1] + 1) }
+      .Run => ((step.b == 0 || s.is_possible(regex, regex.steps[pc + 1])) && s.alive[pc + 2], needs[pc + 2] + step.b.to_u64())
+      .Split => (s.alive[pc + 1] || s.alive[target], if !s.alive[target] { needs[pc + 1] } else if !s.alive[pc + 1] { needs[target] } else { std.num.min(needs[pc + 1], needs[target]) })
+      .Jump => (s.alive[target], needs[target])
+      .Loop => if step.b == 0 { (s.alive[pc + 1], needs[pc + 1]) } else { (s.alive[pc + 2], needs[pc + 2]) }
+      .Look => ((step.d & STEP_NEGATED != 0 || s.alive[pc + 1]) && s.alive[target], needs[target])
+      .Fail => (false, 0u64)
+      _ => (s.alive[pc + 1], needs[pc + 1])
+    }
+    s.alive[pc] = alive
+    needs[pc] = std.num.min(need, 4000)
+  }
+  needs[0].to_u32()
+}
+
+priv fn Searcher.unit(mut s: Searcher, d: u32, index: u32) { s.a.three(if s.wide { 0x7860_7800 } else { 0x3860_6800 }, d, SEARCH_TEXT, index) }
+
+priv fn Searcher.compare(mut s: Searcher, n: u32, value: u32) {
+  if value < 4096 { s.a.immediate(COMPARE_BYTE, 0, n, value) } else {
+    s.a.load(17, value.to_u64())
+    s.a.three(COMPARE_WORD, 0, n, 17)
+  }
+}
+
+priv fn Searcher.test_range(mut s: Searcher, range: UnitRange, inside: bool, label: ichor.jit.Label) {
+  let limit = if s.wide { 0x1_0000u32 } else { 256u32 }
+  let condition: ichor.jit.Condition = if range.high - range.low == 1 {
+    s.compare(8, range.low)
+    .Equal
+  } else if range.low == 0 {
+    s.compare(8, range.high)
+    .Lower
+  } else if range.high == limit {
+    s.compare(8, range.low)
+    .HigherSame
+  } else {
+    if range.low < 4096 { s.a.immediate(0x5100_0000, 9, 8, range.low) } else {
+      s.a.load(17, range.low.to_u64())
+      s.a.three(0x4b00_0000, 9, 8, 17)
+    }
+    s.compare(9, range.high - range.low)
+    .Lower
+  }
+  s.a.branch(if inside { condition } else { condition.inverse() }, label)
+}
+
+priv fn Searcher.table(mut s: Searcher, bounds: Vec<u32>) -> ichor.jit.Label {
+  let members: Vec<u8> = Vec.from_fn(256, |unit| if in_bounds(bounds, unit.to_u32()) { 1u8 } else { 0u8 })
+  for table in s.tables { if table.members[..] == members[..] { return table.label } }
+  let label = s.a.label()
+  s.tables.push(SearchTable { label, members })
+  label
+}
+
+priv fn Searcher.require(mut s: Searcher, bounds: Vec<u32>, outside: ichor.jit.Label) {
+  let limit = if s.wide { 0x1_0000u32 } else { 256u32 }
+  let ranges: Vec<UnitRange> = []
+  let gaps: Vec<UnitRange> = []
+  let last: u32 = 0
+  let i: u64 = 0
+  while i < bounds.len() && bounds[i] < limit {
+    let high = if i + 1 < bounds.len() { std.num.min(bounds[i + 1], limit) } else { limit }
+    if bounds[i] > last { gaps.push(UnitRange { low: last, high: bounds[i] }) }
+    ranges.push(UnitRange { low: bounds[i], high })
+    last = high
+    i += 2
+  }
+  if last < limit { gaps.push(UnitRange { low: last, high: limit }) }
+  if ranges.is_empty() {
+    s.a.jump(outside)
+    return
+  }
+  if gaps.is_empty() { return }
+  if ranges.len() == 2 && ranges[0].high - ranges[0].low == 1 && ranges[1].high - ranges[1].low == 1 && ranges[0].low & 0x20 == 0 && ranges[0].low | 0x20 == ranges[1].low {
+    s.a.two(SET_LETTER_CASE, 9, 8)
+    s.compare(9, ranges[1].low)
+    s.a.branch(.NotEqual, outside)
+    return
+  }
+  if gaps.len() < ranges.len() && gaps.len() <= 2 {
+    for gap in gaps { s.test_range(gap, true, outside) }
+    return
+  }
+  let inside = s.a.label()
+  if ranges.len() <= 2 {
+    for k in 0..ranges.len() - 1 { s.test_range(ranges[k], true, inside) }
+    s.test_range(ranges[ranges.len() - 1], false, outside)
+    s.a.bind(inside)
+    return
+  }
+  let table = s.table(bounds)
+  let high = s.a.label()
+  if s.wide {
+    s.compare(8, 255)
+    s.a.branch(.Higher, high)
+  }
+  s.a.address(17, table)
+  s.a.three(0x3860_6800, 9, 17, 8)
+  s.a.branch_zero(9, outside)
+  if s.wide {
+    s.a.jump(inside)
+    s.a.bind(high)
+    let count: u64 = 0
+    for range in ranges {
+      if range.high <= 256 { continue }
+      count += 1
+      s.test_range(UnitRange { low: std.num.max(range.low, 256), high: range.high }, true, inside)
+    }
+    if count > MOST_WIDE_RANGES { s.supported = false }
+    s.a.jump(outside)
+  }
+  s.a.bind(inside)
+}
+
+priv fn Searcher.guard(mut s: Searcher) {
+  s.a.three(COMPARE, 0, SEARCH_TOP, SEARCH_LIMIT)
+  s.a.branch(.Higher, s.quit)
+}
+
+priv fn Searcher.stub(mut s: Searcher, kind: StubKind, target: ichor.jit.Label, hint: u32) {
+  let label = s.a.label()
+  s.stubs.push(SearchStub { kind, label, target, hint })
+  s.a.address(17, label)
+  s.a.two(PUSH_ONE, 17, SEARCH_TOP)
+  s.guard()
+  s.choices = true
+}
+
+priv fn Searcher.choice(mut s: Searcher, target: ichor.jit.Label) {
+  s.a.two(PUSH_ONE, POSITION, SEARCH_TOP)
+  s.stub(.Choice, target, 0)
+}
+
+priv fn Searcher.push_restore(mut s: Searcher, slot: u64) {
+  s.a.load(10, slot * 8)
+  s.a.two(PUSH_PAIR | 10 << 10, 9, SEARCH_TOP)
+  s.a.address(17, s.restore)
+  s.a.two(PUSH_ONE, 17, SEARCH_TOP)
+}
+
+priv fn Searcher.save_slot(mut s: Searcher, slot: u64, value: u32) {
+  if s.choices {
+    s.a.immediate(LOAD, 9, SEARCH_SLOTS, slot.to_u32())
+    s.push_restore(slot)
+  }
+  s.a.immediate(STORE, value, SEARCH_SLOTS, slot.to_u32())
+}
+
+priv fn Searcher.compare_count(mut s: Searcher, count: u32) {
+  if count < 4096 { s.a.immediate(COMPARE_SMALL, 0, 9, count) } else {
+    s.a.load(17, count.to_u64())
+    s.a.three(COMPARE, 0, 9, 17)
+  }
+}
+
+priv fn Searcher.next_unit(mut s: Searcher, backward: bool) {
+  if backward {
+    s.a.branch_zero(POSITION, s.backtrack)
+    s.a.immediate(SUBTRACT_IMMEDIATE, POSITION, POSITION, 1)
+    s.unit(8, POSITION)
+  } else {
+    s.a.three(COMPARE, 0, POSITION, SEARCH_LENGTH)
+    s.a.branch(.HigherSame, s.backtrack)
+    s.unit(8, POSITION)
+  }
+}
+
+priv fn Searcher.literal(mut s: Searcher, units: Vec<u32>) {
+  let size: u64 = if s.wide { 2 } else { 1 }
+  let limit = if s.wide { 0x1_0000u32 } else { 256u32 }
+  let bytes: Vec<u8> = []
+  for unit in units {
+    if unit >= limit {
+      s.a.jump(s.backtrack)
+      return
+    }
+    bytes.push((unit & 0xff).to_u8())
+    if s.wide { bytes.push((unit >> 8).to_u8()) }
+  }
+  s.a.immediate(ADD_IMMEDIATE, 10, POSITION, units.len().to_u32())
+  s.a.three(COMPARE, 0, 10, SEARCH_LENGTH)
+  s.a.branch(.Higher, s.backtrack)
+  s.a.three(ADD | (size.to_u32() - 1) << 10, 16, SEARCH_TEXT, POSITION)
+  let at: u64 = 0
+  while at < bytes.len() {
+    let left = bytes.len() - at
+    let (width, op) = if left >= 8 { (8u64, 0xf840_0000u32) } else if left >= 4 { (4u64, 0xb840_0000u32) } else if left >= 2 { (2u64, 0x7840_0000u32) } else { (1u64, 0x3840_0000u32) }
+    let expected: u64 = 0
+    for k in 0..width { expected |= bytes[at + k].to_u64() << (k * 8) }
+    s.a.two(op | at.to_u32() << 12, 8, 16)
+    if expected < 4096 { s.a.immediate(COMPARE_SMALL, 0, 8, expected.to_u32()) } else {
+      s.a.load(17, expected)
+      s.a.three(COMPARE, 0, 8, 17)
+    }
+    s.a.branch(.NotEqual, s.backtrack)
+    at += width
+  }
+  s.a.three(COMBINE, POSITION, ichor.jit.ZERO, 10)
+}
+
+priv fn Searcher.run(mut s: Searcher, regex: Regex, pc: u64) {
+  let step = regex.steps[pc]
+  let item = regex.steps[pc + 1]
+  let bounds = accepted_units(regex, item)
+  let kept = keeps_run(regex, item, pc + 2)
+  let limit: u32 = if step.c == ichor.syntax.UNLIMITED { SEARCH_LENGTH } else { 15 }
+  if step.c != ichor.syntax.UNLIMITED {
+    s.a.load(15, step.c.to_u64())
+    s.a.three(ADD, 15, POSITION, 15)
+    s.a.three(COMPARE, 0, 15, SEARCH_LENGTH)
+    s.a.three(0x9a80_3000, 15, 15, SEARCH_LENGTH)
+  }
+  if step.b > 0 || !kept {
+    s.a.load(16, step.b.to_u64())
+    s.a.three(ADD, 16, POSITION, 16)
+  }
+  let next = s.a.label()
+  let done = s.a.label()
+  s.a.bind(next)
+  s.a.three(COMPARE, 0, POSITION, limit)
+  s.a.branch(.HigherSame, done)
+  s.unit(8, POSITION)
+  s.require(bounds, done)
+  s.a.immediate(ADD_IMMEDIATE, POSITION, POSITION, 1)
+  s.a.jump(next)
+  s.a.bind(done)
+  if step.b > 0 {
+    s.a.three(COMPARE, 0, POSITION, 16)
+    s.a.branch(.Lower, s.backtrack)
+  }
+  if kept { return }
+  let resume = s.a.label()
+  if step.b == 0 { s.a.three(COMPARE, 0, POSITION, 16) }
+  s.a.branch(.Equal, resume)
+  s.a.immediate(SUBTRACT_IMMEDIATE, 9, POSITION, 1)
+  s.a.two(PUSH_PAIR | 9 << 10, 16, SEARCH_TOP)
+  let after = regex.steps[pc + 2]
+  s.stub(.Run, resume, if after.op == .Character && after.d & STEP_BACKWARD == 0 { after.a } else { NOT_FOUND })
+  s.a.bind(resume)
+}
+
+priv fn Searcher.finish_stubs(mut s: Searcher) {
+  for k in 0..s.stubs.len() {
+    let label = s.stubs[k].label
+    let target = s.stubs[k].target
+    let hint = s.stubs[k].hint
+    s.a.bind(label)
+    if s.stubs[k].kind != .Run {
+      s.a.two(POP_ONE, POSITION, SEARCH_TOP)
+      s.a.jump(target)
+      continue
+    }
+    let last = s.a.label()
+    s.a.two(LOAD_NEAR | 0x1f8 << 12, POSITION, SEARCH_TOP)
+    s.a.two(LOAD_NEAR | 0x1f0 << 12, 16, SEARCH_TOP)
+    if hint != NOT_FOUND {
+      let scan = s.a.label()
+      let found = s.a.label()
+      s.a.bind(scan)
+      s.unit(8, POSITION)
+      s.compare(8, hint)
+      s.a.branch(.Equal, found)
+      s.a.three(COMPARE, 0, POSITION, 16)
+      s.a.immediate(SUBTRACT_IMMEDIATE, POSITION, POSITION, 1)
+      s.a.branch(.NotEqual, scan)
+      s.a.immediate(SUBTRACT_IMMEDIATE, SEARCH_TOP, SEARCH_TOP, 16)
+      s.a.jump(s.backtrack)
+      s.a.bind(found)
+    }
+    s.a.three(COMPARE, 0, POSITION, 16)
+    s.a.branch(.Equal, last)
+    s.a.immediate(SUBTRACT_IMMEDIATE, 9, POSITION, 1)
+    s.a.two(STORE_NEAR | 0x1f8 << 12, 9, SEARCH_TOP)
+    s.a.immediate(ADD_IMMEDIATE, SEARCH_TOP, SEARCH_TOP, 8)
+    s.a.jump(target)
+    s.a.bind(last)
+    s.a.immediate(SUBTRACT_IMMEDIATE, SEARCH_TOP, SEARCH_TOP, 16)
+    s.a.jump(target)
+  }
+}
+
+priv fn Searcher.finish_look(mut s: Searcher, regex: Regex, pc: u64) {
+  let look = s.looks[pc].to_u64()
+  let step = regex.steps[look]
+  let held = regex.slots + step.b
+  s.a.immediate(LOAD, SEARCH_TOP, SEARCH_SLOTS, held)
+  s.a.immediate(LOAD, POSITION, SEARCH_TOP, 0)
+  for at in look..pc {
+    if regex.steps[at].op != .Save { continue }
+    let slot = regex.steps[at].a
+    s.a.two(MINUS_ONE, 9, 0)
+    if step.d & STEP_NEGATED != 0 { s.a.immediate(STORE, 9, SEARCH_SLOTS, slot) } else { s.push_restore(slot.to_u64()) }
+  }
+  s.guard()
+  s.a.jump(if step.d & STEP_NEGATED != 0 { s.backtrack } else { s.labels[pc + 1] })
+}
+
+priv fn Searcher.word_flag(mut s: Searcher, d: u32) {
+  let done = s.a.label()
+  let table = s.table(['0', '9' + 1, 'A', 'Z' + 1, '_', '_' + 1, 'a', 'z' + 1])
+  if s.wide {
+    s.compare(8, 255)
+    s.a.branch(.Higher, done)
+  }
+  s.a.address(17, table)
+  s.a.three(0x3860_6800, d, 17, 8)
+  s.a.bind(done)
+}
+
+priv fn Searcher.boundary(mut s: Searcher, negated: bool) {
+  let start = s.a.label()
+  let end = s.a.label()
+  s.a.load(15, 0)
+  s.a.load(16, 0)
+  s.a.branch_zero(POSITION, start)
+  s.a.immediate(SUBTRACT_IMMEDIATE, 9, POSITION, 1)
+  s.unit(8, 9)
+  s.word_flag(15)
+  s.a.bind(start)
+  s.a.three(COMPARE, 0, POSITION, SEARCH_LENGTH)
+  s.a.branch(.HigherSame, end)
+  s.unit(8, POSITION)
+  s.word_flag(16)
+  s.a.bind(end)
+  s.a.three(COMPARE, 0, 15, 16)
+  s.a.branch(if negated { .NotEqual } else { .Equal }, s.backtrack)
+}
+
+priv fn Searcher.reference(mut s: Searcher, step: RegexStep) {
+  let next = s.a.label()
+  let done = s.a.label()
+  let skip = s.a.label()
+  s.a.immediate(LOAD, 9, SEARCH_SLOTS, step.a * 2)
+  s.a.immediate(LOAD, 10, SEARCH_SLOTS, step.a * 2 + 1)
+  s.a.immediate(COMPARE_SMALL, 0, 9, 0)
+  s.a.branch(.Less, skip)
+  s.a.three(COMPARE, 0, 10, 9)
+  s.a.branch(.Less, skip)
+  s.a.three(SUBTRACT, 10, 10, 9)
+  if step.d & STEP_BACKWARD != 0 {
+    s.a.three(COMPARE, 0, POSITION, 10)
+    s.a.branch(.Lower, s.backtrack)
+    s.a.three(SUBTRACT, 15, POSITION, 10)
+    s.a.three(COMBINE, 16, ichor.jit.ZERO, 15)
+  } else {
+    s.a.three(ADD, 15, POSITION, 10)
+    s.a.three(COMPARE, 0, 15, SEARCH_LENGTH)
+    s.a.branch(.Higher, s.backtrack)
+    s.a.three(COMBINE, 16, ichor.jit.ZERO, POSITION)
+  }
+  s.a.bind(next)
+  s.a.branch_zero(10, done)
+  s.unit(8, 9)
+  s.unit(17, 16)
+  s.a.three(COMPARE_WORD, 0, 8, 17)
+  s.a.branch(.NotEqual, s.backtrack)
+  s.a.immediate(ADD_IMMEDIATE, 9, 9, 1)
+  s.a.immediate(ADD_IMMEDIATE, 16, 16, 1)
+  s.a.immediate(SUBTRACT_IMMEDIATE, 10, 10, 1)
+  s.a.jump(next)
+  s.a.bind(done)
+  s.a.three(COMBINE, POSITION, ichor.jit.ZERO, 15)
+  s.a.bind(skip)
+}
+
+priv fn Searcher.enter_loop(mut s: Searcher, regex: Regex, pc: u64) {
+  let step = regex.steps[pc]
+  let exit = s.labels[pc + 1]
+  if step.b == 0 && !s.alive[pc + 2] {
+    s.a.jump(exit)
+    return
+  }
+  let body = s.labels[pc + 2]
+  let saves = may_be_empty(regex, pc + 2, regex.steps[pc + 1].a.to_u64() - 1)
+  let slot = step.a.to_u64()
+  let forced = s.a.label()
+  let lazy = step.d & STEP_LAZY != 0
+  s.choices = true
+  if !is_plain_loop(step) {
+    s.a.immediate(LOAD, 9, SEARCH_SLOTS, step.a)
+    if step.c != ichor.syntax.UNLIMITED {
+      s.compare_count(step.c)
+      s.a.branch(.HigherSame, exit)
+    }
+    if step.b > 0 {
+      s.compare_count(step.b)
+      s.a.branch(.Lower, forced)
+    }
+  }
+  if lazy && saves { s.save_slot(slot + 1, POSITION) }
+  s.choice(if lazy { body } else { exit })
+  if lazy { s.a.jump(exit) }
+  if lazy && (step.b == 0 || is_plain_loop(step)) { return }
+  s.a.bind(forced)
+  if saves { s.save_slot(slot + 1, POSITION) }
+  s.a.jump(body)
+}
+
+priv fn is_plain_loop(step: RegexStep) -> bool { step.b == 0 && (step.c == ichor.syntax.UNLIMITED || step.c == 1) }
+
+priv fn Searcher.advance(mut s: Searcher, regex: Regex, pc: u64) {
+  let step = regex.steps[pc]
+  let head = step.b.to_u64()
+  let loop_step = regex.steps[head]
+  let slot = step.a.to_u64()
+  let saves = may_be_empty(regex, head + 2, pc)
+  if is_plain_loop(loop_step) {
+    if saves {
+      s.a.immediate(LOAD, 9, SEARCH_SLOTS, step.a + 1)
+      s.a.three(COMPARE, 0, 9, POSITION)
+      s.a.branch(.Equal, s.backtrack)
+    }
+    s.a.jump(s.labels[if loop_step.c == 1 { pc + 1 } else { head }])
+    return
+  }
+  s.a.immediate(LOAD, 9, SEARCH_SLOTS, step.a)
+  s.a.immediate(ADD_IMMEDIATE, 16, 9, 1)
+  if saves {
+    let moved = s.a.label()
+    s.compare_count(step.c)
+    s.a.branch(.Lower, moved)
+    s.a.immediate(LOAD, 9, SEARCH_SLOTS, step.a + 1)
+    s.a.three(COMPARE, 0, 9, POSITION)
+    s.a.branch(.Equal, s.backtrack)
+    s.a.bind(moved)
+  }
+  s.save_slot(slot, 16)
+  s.guard()
+  s.a.jump(s.labels[head])
+}
+
+priv fn Searcher.newline(mut s: Searcher) { s.require([10, 11, 13, 14, 0x2028, 0x202a], s.backtrack) }
+
+priv fn Searcher.translate(mut s: Searcher, regex: Regex, pc: u64) -> u64 {
+  let step = regex.steps[pc]
+  let backward = step.d & STEP_BACKWARD != 0
+  match step.op {
+    .Match => {
+      if s.looks[pc] != NOT_FOUND {
+        s.finish_look(regex, pc)
+        return pc + 1
+      }
+      s.a.two(STORE, SEARCH_START, SEARCH_SLOTS)
+      s.a.immediate(STORE, POSITION, SEARCH_SLOTS, 1)
+      s.a.load(9, 1)
+      s.a.immediate(STORE, 9, 0, 4)
+      s.a.emit(RETURN)
+    }
+    .Character if !backward => {
+      let units: Vec<u32> = [step.a]
+      let at = pc + 1
+      while units.len() < 64 && regex.steps[at].op == .Character && regex.steps[at].d & STEP_BACKWARD == 0 && !s.targeted[at] {
+        units.push(regex.steps[at].a)
+        at += 1
+      }
+      s.literal(units)
+      return at
+    }
+    .Character | .Set => {
+      s.next_unit(backward)
+      s.require(accepted_units(regex, step), s.backtrack)
+      if !backward { s.a.immediate(ADD_IMMEDIATE, POSITION, POSITION, 1) }
+    }
+    .Run => {
+      s.run(regex, pc)
+      return pc + 2
+    }
+    .Start => {
+      if step.d & STEP_MULTILINE == 0 { s.a.branch_nonzero(POSITION, s.backtrack) } else {
+        let first = s.a.label()
+        s.a.branch_zero(POSITION, first)
+        s.a.immediate(SUBTRACT_IMMEDIATE, 9, POSITION, 1)
+        s.unit(8, 9)
+        s.newline()
+        s.a.bind(first)
+      }
+    }
+    .End => {
+      s.a.three(COMPARE, 0, POSITION, SEARCH_LENGTH)
+      if step.d & STEP_MULTILINE == 0 { s.a.branch(.NotEqual, s.backtrack) } else {
+        let last = s.a.label()
+        s.a.branch(.Equal, last)
+        s.unit(8, POSITION)
+        s.newline()
+        s.a.bind(last)
+      }
+    }
+    .Boundary => s.boundary(false)
+    .NotBoundary => s.boundary(true)
+    .Split => if !s.alive[pc + 1] { s.a.jump(s.labels[step.a.to_u64()]) } else if s.alive[step.a.to_u64()] { s.choice(s.labels[step.a.to_u64()]) }
+    .Jump => s.a.jump(s.labels[step.a.to_u64()])
+    .Save => s.save_slot(step.a.to_u64(), POSITION)
+    .Clear => {
+      s.a.two(MINUS_ONE, 16, 0)
+      for slot in step.a * 2..(step.b + 1) * 2 { s.save_slot(slot.to_u64(), 16) }
+      s.guard()
+    }
+    .Store => {
+      if !is_plain_loop(regex.steps[pc + 1]) {
+        s.a.load(16, 0)
+        s.save_slot(step.a.to_u64(), 16)
+      }
+    }
+    .Loop => s.enter_loop(regex, pc)
+    .Advance => s.advance(regex, pc)
+    .Look => {
+      if !s.alive[pc + 1] {
+        s.a.jump(s.labels[step.a.to_u64()])
+        return pc + 1
+      }
+      let held = regex.slots + step.b
+      s.slots = std.num.max(s.slots, held.to_u64() + 1)
+      s.a.immediate(STORE, SEARCH_TOP, SEARCH_SLOTS, held)
+      s.a.two(PUSH_ONE, POSITION, SEARCH_TOP)
+      s.stub(.Look, if step.d & STEP_NEGATED != 0 { s.labels[step.a.to_u64()] } else { s.backtrack }, 0)
+    }
+    .Reference => if step.d & STEP_IGNORE_CASE != 0 { s.supported = false } else { s.reference(step) }
+    .Fail => s.a.jump(s.backtrack)
+    .Strings | .LastLine => { s.supported = false }
+  }
+  pc + 1
+}

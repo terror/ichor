@@ -304,6 +304,7 @@ priv fn collect_step(mut vm: Vm, budget: u64) {
   vm.context.spare_objects = 0
   vm.context.spare_cells = 0
   vm.context.spare_strings = 0
+  vm.primed.pattern = ENDLESS
   match vm.phase {
     .Idle => if vm.heap.allocated >= vm.heap.full_at { start_marking(mut vm) } else { collect_young(mut vm) }
     .Marking => mark_slice(mut vm, budget)

@@ -99,6 +99,8 @@ pub fn Assembler.branch(mut a: Assembler, condition: Condition, label: Label) { 
 
 pub fn Assembler.branch_zero(mut a: Assembler, n: u32, label: Label) { a.conditional(0xb400_0000 | n, label) }
 
+pub fn Assembler.address(mut a: Assembler, d: u32, label: Label) { a.conditional(0x1000_0000 | d, label) }
+
 pub fn Assembler.branch_nonzero(mut a: Assembler, n: u32, label: Label) { a.conditional(0xb500_0000 | n, label) }
 
 priv fn Assembler.conditional(mut a: Assembler, word: u32, label: Label) {

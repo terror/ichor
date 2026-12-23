@@ -169,6 +169,23 @@ function divide(foo, bar) { let last = 0; for (let i = 0; i < 30; i++) last = fo
 for (const [foo, bar] of [[5.5, 2], [-5.5, 2], [-4, 2], [7, -3], [1e17, 7], [0.3, 0.1], [-0, 5], [5, Infinity], [5, 0], [1, 0.1]]) console.log(divide(foo, bar));
 function waves(foo) { let last = 0; for (let i = 0; i < 30; i++) last = Math.sin(foo) === Math.sin(foo + 0) && Math.pow(foo, 2); return String(last); }
 console.log(waves(1.5), waves(3), waves(-0.25));
+const patterns = [/a+b/g, /(a|b)+?c/, /^(..|-{0,2})+?\\1c/, /(?=(b+))c?\\1/g, /(?<!a)b|(?<=c)$$/gm, /\\bfoo\\b|\\B-\\B/g, /[^\\s"]{2,3}\\n/, /((a)|(b))*x/, /(?:a|(b)){2,}?(?!c)/g, /\\Bbar$$/m, /FoO/gi, /[Ā-ſx]+/g, /(a?)*?z/, /x{0}|q*/g, /(\\w+) (\\w+)/, /b/y, /abcabcabcabcx|foo bar/];
+const subjects = ['', 'aabaab', 'abcabcabcabcx', 'foo - foobar "x\\nfoo bar', 'cabcabc', 'ĀxŁfooé b\\u2028ac', 'bbbac'];
+function explore() {
+  let text = '';
+  for (const pattern of patterns) {
+    for (const subject of subjects) {
+      pattern.lastIndex = 0;
+      const found = pattern.exec(subject);
+      text += [found && found.index, found, pattern.lastIndex, pattern.test(subject), subject.search(pattern), subject.match(pattern), subject.split(pattern), subject.replace(pattern, '<$$1>'), subject.replace(pattern, (...all) => all.length)].join();
+    }
+  }
+  return text;
+}
+const total = (text) => { let sum = 7; for (let i = 0; i < text.length; i++) sum = (sum * 31 + text.charCodeAt(i)) | 0; return text.length + ' ' + sum; };
+const explored = explore();
+for (let i = 0; i < 4; i++) if (explore() !== explored) console.log('foo');
+console.log(total(explored));
 """
 
 priv const EXPECTED: str = """
@@ -277,6 +294,7 @@ undefined,object,boolean,number,number,string,symbol,bigint,object,object,functi
 NaN
 0.09999999999999995
 2.25 9 0.0625
+6052 -1308821597
 """
 
 priv fn run(compiled: bool) -> str needs { ichor.Machine } {

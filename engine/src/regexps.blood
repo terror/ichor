@@ -43,6 +43,14 @@ priv fn plain_pattern(vm: Vm, regexp: Value) -> Option<PlainPattern> {
 }
 
 priv fn find_match(mut vm: Vm, index: u64, text: Value, start: u64, sticky: bool) -> bool fails { Throw } {
+  if vm.primed.pattern == index && vm.primed.text == text && vm.primed.sticky == sticky && vm.primed.next < vm.primed.starts.len() && vm.primed.starts[vm.primed.next] == start {
+    let width = (vm.patterns[index].regex.pattern.captures.to_u64() + 1) * 2
+    let at = vm.primed.next * width
+    vm.primed.next += 1
+    vm.matcher.slots.clear()
+    for k in at..at + width { vm.matcher.slots.push(vm.primed.slots[k]) }
+    return vm.matcher.slots[1] >= 0
+  }
   let complex = false
   let found = try { search_regex(vm.patterns[index].regex, vm.heap.strings[text.id().to_u64()], mut vm.matcher, start, sticky)? } catch {
     TooComplex {} => {

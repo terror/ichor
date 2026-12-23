@@ -23,6 +23,8 @@ pub shareable extern service Memory {
 pub shareable extern service Code {
   @indirect
   fn enter(address: u64, mut context: ichor.Context, mut stack: [ichor.Value], mut slots: [ichor.Value], mut frames: [ichor.Frame], mut cells: [ichor.Value]);
+  @indirect
+  fn search(address: u64, mut search: ichor.Search, mut slots: [i64], mut stack: [u64]);
 }
 
 @c_fn("ichor_compute")
@@ -62,6 +64,7 @@ pub layer Native: ichor.Machine needs { Code, Memory } {
   fn words_at(words: [u32]) -> u64 { Memory.words_at(words, 0) }
   fn stubs_at(stubs: [ichor.Stub]) -> u64 { Memory.stubs_at(stubs, 0) }
   fn windows_at(windows: [ichor.Window]) -> u64 { Memory.windows_at(windows, 0) }
+  fn search(address: u64, mut search: ichor.Search, mut slots: [i64], mut stack: [u64]) { Code.search(address, mut search, mut slots, mut stack) }
   fn compute_at() -> u64 { if std.os.target() is .MacOs { Memory.compute().raw() } else { 0 } }
   fn run(address: u64, mut context: ichor.Context, mut stack: [ichor.Value], mut slots: [ichor.Value], mut frames: [ichor.Frame], mut cells: [ichor.Value]) {
     Code.enter(address, mut context, mut stack, mut slots, mut frames, mut cells)

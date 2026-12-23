@@ -52,7 +52,7 @@ pub struct Regex {
 }
 
 @derive(Copy)
-priv struct FirstUnits {
+pub struct FirstUnits {
   known: bool = true
   wide: bool = false
   low: u64 = 0
@@ -65,6 +65,7 @@ priv struct RegexCompiler {
   slots: u32
   unicode: bool
   sets: bool
+  looks: u32 = 0
   sets_used: Vec<CharacterSet>
   folds: Folds
 }
@@ -150,7 +151,7 @@ priv fn find_first(steps: Vec<RegexStep>, sets: Vec<CharacterSet>, entry: u64, m
 }
 
 @inline
-priv fn FirstUnits.contains(first: FirstUnits, unit: u32) -> bool {
+pub fn FirstUnits.contains(first: FirstUnits, unit: u32) -> bool {
   if unit < 64 { return first.low >> unit & 1 == 1 }
   if unit < 128 { return first.high >> (unit - 64) & 1 == 1 }
   first.wide
@@ -232,7 +233,8 @@ priv fn regex_node(mut c: RegexCompiler, id: u32, options: u32) {
     .Lookahead | .NotLookahead | .Lookbehind | .NotLookbehind => {
       let behind = node.kind == .Lookbehind || node.kind == .NotLookbehind
       let negated = node.kind == .NotLookahead || node.kind == .NotLookbehind
-      let look = regex_step(mut c, RegexStep { op: .Look, d: if negated { STEP_NEGATED } else { 0 } })
+      let look = regex_step(mut c, RegexStep { op: .Look, b: c.looks, d: if negated { STEP_NEGATED } else { 0 } })
+      c.looks += 1
       regex_node(mut c, node.a, if behind { options | STEP_BACKWARD } else { options & ~STEP_BACKWARD })
       let _ = regex_step(mut c, RegexStep { op: .Match })
       c.steps[look].a = c.steps.len().to_u32()
@@ -549,13 +551,13 @@ priv fn run_regex(regex: Regex, text: Text, mut m: Matcher, entry: u64) -> bool 
         let count = m.slots[step.a.to_u64()]
         let body = pc + 1
         if count >= step.c.to_i64() { true } else {
+          store_slot(mut m, step.a + 1, m.position.to_i64())
           if count < step.b.to_i64() { pc = body } else if step.d & STEP_LAZY != 0 {
             m.branches.push(Backtrack { pc: body.to_u32(), position: m.position, trail: m.trail.len(), low: m.position })
           } else {
             m.branches.push(Backtrack { pc: pc.to_u32(), position: m.position, trail: m.trail.len(), low: m.position })
             pc = body
           }
-          store_slot(mut m, step.a + 1, m.position.to_i64())
           true
         }
       }

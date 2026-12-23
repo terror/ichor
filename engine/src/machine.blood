@@ -16,6 +16,7 @@ pub shareable service Machine {
   fn stubs_at(stubs: [Stub]) -> u64
   fn windows_at(windows: [Window]) -> u64
   fn compute_at() -> u64
+  fn search(address: u64, mut search: Search, mut slots: [i64], mut stack: [u64])
   fn run(address: u64, mut context: Context, mut stack: [Value], mut slots: [Value], mut frames: [Frame], mut cells: [Value])
 }
 
@@ -35,12 +36,15 @@ pub layer Interpreted: Machine {
   fn stubs_at(stubs: [Stub]) -> u64 { 0 }
   fn windows_at(windows: [Window]) -> u64 { 0 }
   fn compute_at() -> u64 { 0 }
+  fn search(address: u64, mut search: Search, mut slots: [i64], mut stack: [u64]) {}
   fn run(address: u64, mut context: Context, mut stack: [Value], mut slots: [Value], mut frames: [Frame], mut cells: [Value]) {}
 }
 
 priv const CODE_BYTES: u64 = 67_108_864
 priv const HOT: u32 = 4
 priv const COLD_STEPS: u64 = 100
+priv const WARM_PATTERN: u32 = 2
+priv const MOST_PRIMED: u64 = 100_000
 priv const ENDLESS: u64 = 0xffff_ffff_ffff_ffff
 
 priv fn drive(mut vm: Vm, pending: bool) -> Signal needs { Machine } fails { Throw } {
@@ -86,6 +90,7 @@ priv fn observe(mut vm: Vm) -> Signal needs { Machine } fails { Throw } {
 
 priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
   let index = vm.frames.len() - 1
+  if vm.frames.list[index].code <= AWAIT_CODE { return 1 }
   let pc = vm.frames.list[index].pc.to_u64()
   if pc >= vm.addresses.len() || vm.addresses[pc] == 0 {
     let code = vm.frames.list[index].code.to_u64()
@@ -152,6 +157,7 @@ priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
     strike(mut vm, host)
   } else if vm.context.fuel <= 1 && vm.fuel > 1 { sample(mut vm, code) }
   if i.op == .New || i.op == .NewObject || i.op == .NewArray || i.op == .NewCell || i.op == .WrapCell || i.op == .CopyCell || i.op == .Arguments || i.op == .Closure || i.op == .Add || i.op == .Call || i.op == .SetIndex || i.op == .SetProperty || i.op == .ArrayPush || i.op == .DefineProperty { restock(mut vm) }
+  if i.op == .Call { prime(mut vm, vm.frames.list[index].base.to_u64(), i) }
   if i.op == .Call || i.op == .GetIndex { place_text(mut vm, vm.stack[vm.frames.list[index].base.to_u64() + i.b.to_u64() + (if i.op == .Call { 1 } else { 0 })]) }
   if i.op == .StrictEqual || i.op == .StrictNotEqual || i.op == .Equal || i.op == .NotEqual || i.op == .TestEqual || i.op == .TestStrictEqual {
     let base = vm.frames.list[index].base.to_u64()
@@ -241,6 +247,77 @@ priv fn place_text(mut vm: Vm, value: Value) needs { Machine } {
   vm.heap.places[id] = if vm.heap.strings[id].units.is_empty() { Machine.bytes_at(vm.heap.strings[id].bytes) } else { Machine.units_at(vm.heap.strings[id].units) | 1 << 63 }
 }
 
+priv fn prime(mut vm: Vm, base: u64, i: Instruction) needs { Machine } {
+  let at = base + i.b.to_u64()
+  if i.c == 0 || kind_of(vm, vm.stack[at]) != .Native { return }
+  let native = vm.natives[vm.heap.objects[vm.stack[at].id().to_u64()].data]
+  let direct = native.id == .RegExpExec || native.id == .RegExpMethod && native.magic == 0
+  let reversed = native.id == .Replace && native.magic < 2 || native.id == .TextMatcher && native.magic != 1
+  if !direct && !reversed && (native.id != .Replace && native.id != .RegExpMethod || native.magic != 2 && native.magic != 4 && native.magic != 5) { return }
+  let regexp = vm.stack[at + if reversed { 2 } else { 1 }]
+  let subject = vm.stack[at + if reversed { 1 } else { 2 }]
+  if !subject.is_string() { return }
+  let plain = plain_pattern(vm, regexp) ?? return
+  if plain.unicode || plain.sticky && !direct { return }
+  let searches = native.id == .TextMatcher && native.magic == 2 || native.id == .RegExpMethod && native.magic == 4
+  let splits = native.id == .TextMatcher && native.magic == 3 || native.id == .RegExpMethod && native.magic == 5
+  let start = if direct && (plain.global || plain.sticky) { vm.heap.slot_of(regexp.id().to_u64(), 0).to_integer().to_u64() } else { 0 }
+  prime_matches(mut vm, plain, subject, start, !direct && !searches && (plain.global || splits))
+}
+
+priv fn prime_matches(mut vm: Vm, plain: PlainPattern, subject: Value, first: u64, repeats: bool) needs { Machine } {
+  place_text(mut vm, subject)
+  let place = vm.heap.places[subject.id().to_u64()]
+  if place == 0 && vm.heap.length_of(subject) > 0 { return }
+  let wide = place >> 63 == 1
+  let form: u64 = if wide { 1 } else { 0 }
+  if vm.patterns[plain.index].searches[form].state == .Fresh { compile_search(mut vm, plain.index, wide) }
+  let routine = vm.patterns[plain.index].searches[form]
+  if routine.state != .Ready { return }
+  let length = vm.heap.length_of(subject).to_u64()
+  let width = (plain.captures + 1) * 2
+  if vm.search_stack.is_empty() { vm.search_stack = Vec.filled(SEARCH_STACK, 0) }
+  vm.primed.starts.clear()
+  vm.primed.slots.clear()
+  let start = first
+  while start <= length && vm.primed.starts.len() < MOST_PRIMED {
+    vm.search = Search { text: place & ~(1u64 << 63), length, start, sticky: if plain.sticky { 1 } else { 0 } }
+    vm.search_slots.clear()
+    for _ in 0..routine.slots { vm.search_slots.push(-1) }
+    Machine.search(routine.address, mut vm.search, mut vm.search_slots, mut vm.search_stack)
+    if vm.search.found == 2 { break }
+    vm.primed.starts.push(start)
+    if vm.search.found == 0 {
+      for _ in 0..width { vm.primed.slots.push(-1) }
+      break
+    }
+    for k in 0..width { vm.primed.slots.push(vm.search_slots[k]) }
+    if !repeats { break }
+    let end = vm.search_slots[1].to_u64()
+    start = if vm.search_slots[0].to_u64() == end { end + 1 } else { end }
+  }
+  vm.primed.pattern = plain.index
+  vm.primed.text = subject
+  vm.primed.sticky = plain.sticky
+  vm.primed.next = 0
+}
+
+priv fn compile_search(mut vm: Vm, pattern: u64, wide: bool) needs { Machine } {
+  let form: u64 = if wide { 1 } else { 0 }
+  if !vm.eager && vm.patterns[pattern].heat < WARM_PATTERN {
+    vm.patterns[pattern].heat += 1
+    return
+  }
+  vm.patterns[pattern].searches[form].state = .Refused
+  if build_search(vm.patterns[pattern].regex, wide) is .Some(built) {
+    if vm.code_used + built.code.len() > CODE_BYTES { return }
+    let address = vm.code_start + vm.code_used
+    Machine.install(address, built.code)
+    vm.code_used += built.code.len()
+    vm.patterns[pattern].searches[form] = SearchRoutine { state: .Ready, address, slots: built.slots }
+  }
+}
+
 priv fn open_window(mut vm: Vm, value: Value) needs { Machine } {
   if kind_of(vm, value) != .TypedArray { return }
   let data = vm.heap.objects[value.id().to_u64()].data
@@ -305,6 +382,8 @@ pub fn Vm.release_code(mut vm: Vm) needs { Machine } {
   if vm.code_start == 0 { return }
   Machine.release(vm.code_start, CODE_BYTES)
   vm.code_start = 0
+  vm.primed.pattern = ENDLESS
+  for pattern in mut vm.patterns { pattern.searches = [SearchRoutine {}, SearchRoutine {}] }
   vm.addresses.clear()
   vm.targets.clear()
   vm.routes.clear()
