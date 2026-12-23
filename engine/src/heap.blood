@@ -45,6 +45,7 @@ pub enum ObjectKind {
   RawJson
   DisposableStack
   AsyncDisposableStack
+  Temporal
   Free
 }
 

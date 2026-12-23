@@ -1,0 +1,271 @@
+namespace ichor
+
+@derive(Copy)
+priv struct DateSpan {
+  years: i64 = 0
+  months: i64 = 0
+  weeks: i64 = 0
+  days: i64 = 0
+}
+
+@derive(Copy)
+priv struct Period {
+  date: DateSpan = DateSpan {}
+  time: Span = Span {}
+}
+
+@derive(Copy)
+priv struct Anchor {
+  civil: CivilTime
+  zone: Option<Zone>
+  calendar: Calendar
+  origin: Span
+}
+
+priv struct Nudge {
+  period: Period
+  epoch: Span
+  expanded: bool
+  total: f64 = 0.0
+}
+
+priv struct NudgeWindow {
+  first: i64
+  second: i64
+  start: DateSpan
+  end: DateSpan
+  start_epoch: Span
+  end_epoch: Span
+}
+
+priv fn date_sign(date: DateSpan) -> i64 {
+  if date.years != 0 { sign_of(date.years) } else if date.months != 0 { sign_of(date.months) } else if date.weeks != 0 { sign_of(date.weeks) } else { sign_of(date.days) }
+}
+
+priv fn period_sign(period: Period) -> i64 {
+  let sign = date_sign(period.date)
+  if sign != 0 { sign } else { span_sign(period.time) }
+}
+
+priv fn check_span(mut vm: Vm, span: Span) -> Span fails { Throw } {
+  if !is_span_valid(span) { fail range_error(mut vm, "Duration is outside the supported range") }
+  span
+}
+
+priv fn check_date_span(mut vm: Vm, date: DateSpan) -> DateSpan fails { Throw } {
+  let fields: [f64; 10] = [date.years.to_f64(), date.months.to_f64(), date.weeks.to_f64(), date.days.to_f64(), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  let _ = check_period_fields(mut vm, fields)?
+  date
+}
+
+priv fn anchor_epoch(mut vm: Vm, anchor: Anchor, date: DateSpan) -> Span fails { Throw } {
+  let day = calendar_add(mut vm, anchor.calendar, anchor.civil.date, date, false)?
+  let civil = CivilTime { date: day, time: anchor.civil.time }
+  let zone = anchor.zone ?? { return epoch_of(civil) }
+  zone_epoch(mut vm, zone, civil, 0)?
+}
+
+priv fn civil_difference(one: CivilTime, two: CivilTime, calendar: Calendar, largest: u64) -> Period {
+  let time = two.time - one.time
+  let sign = sign_of(time)
+  let crossed = sign != 0 && compare_dates(one.date, two.date) == sign
+  let date = if crossed { add_days(two.date, sign) } else { two.date }
+  let time = new_span(0, if crossed { time - sign * DAY_NANOS } else { time })
+  let span = calendar_until(calendar, one.date, date, std.num.min(largest, UNIT_DAY))
+  if largest > UNIT_DAY { return Period { time: plus_span(time, days_span(span.days)) } }
+  Period { date: span, time }
+}
+
+priv fn zoned_difference(mut vm: Vm, from: Span, to: Span, zone: Zone, calendar: Calendar, largest: u64) -> Period fails { Throw } {
+  let gap = minus_span(to, from)
+  let sign = -span_sign(gap)
+  if sign == 0 { return Period {} }
+  let start = zone_civil(zone, from)
+  let end = zone_civil(zone, to)
+  if start.date == end.date { return Period { time: gap } }
+  let most: i64 = if sign == -1 { 2 } else { 1 }
+  let correction: i64 = if sign_of(end.time - start.time) == sign { 1 } else { 0 }
+  let middle = end.date
+  let time = Span {}
+  while correction <= most {
+    middle = add_days(end.date, correction * sign)
+    time = minus_span(to, zone_epoch(mut vm, zone, CivilTime { date: middle, time: start.time }, 0)?)
+    if span_sign(time) != sign { break }
+    correction += 1
+  }
+  Period { date: calendar_until(calendar, start.date, middle, std.num.min(largest, UNIT_DAY)), time }
+}
+
+priv fn nudge_window(mut vm: Vm, sign: i64, period: Period, anchor: Anchor, rounding: Rounding, shifted: bool) -> NudgeWindow fails { Throw } {
+  let date = period.date
+  let step = rounding.increment * sign
+  let shift = if shifted { step } else { 0 }
+  let window = match rounding.smallest {
+    0 => {
+      let first = round_number(date.years, rounding.increment, ROUND_TRUNC) + shift
+      NudgeWindow { first, second: first + step, start: DateSpan { years: first }, end: DateSpan { years: first + step }, start_epoch: Span {}, end_epoch: Span {} }
+    }
+    1 => {
+      let first = round_number(date.months, rounding.increment, ROUND_TRUNC) + shift
+      NudgeWindow { first, second: first + step, start: DateSpan { years: date.years, months: first }, end: DateSpan { years: date.years, months: first + step }, start_epoch: Span {}, end_epoch: Span {} }
+    }
+    2 => {
+      let first = round_number(date.weeks + date.days / 7, rounding.increment, ROUND_TRUNC)
+      NudgeWindow { first, second: first + step, start: DateSpan { years: date.years, months: date.months, weeks: first }, end: DateSpan { years: date.years, months: date.months, weeks: first + step }, start_epoch: Span {}, end_epoch: Span {} }
+    }
+    _ => {
+      let first = round_number(date.days, rounding.increment, ROUND_TRUNC)
+      NudgeWindow { first, second: first + step, start: DateSpan { years: date.years, months: date.months, weeks: date.weeks, days: first }, end: DateSpan { years: date.years, months: date.months, weeks: date.weeks, days: first + step }, start_epoch: Span {}, end_epoch: Span {} }
+    }
+  }
+  let _ = check_date_span(mut vm, window.start)?
+  let _ = check_date_span(mut vm, window.end)?
+  window.start_epoch = if date_sign(window.start) == 0 { anchor.origin } else { anchor_epoch(mut vm, anchor, window.start)? }
+  window.end_epoch = anchor_epoch(mut vm, anchor, window.end)?
+  window
+}
+
+priv fn nudge_calendar(mut vm: Vm, sign: i64, period: Period, target: Span, anchor: Anchor, rounding: Rounding) -> Nudge fails { Throw } {
+  let window = nudge_window(mut vm, sign, period, anchor, rounding, false)?
+  let outside = compare_spans(window.start_epoch, target) * sign > 0 || compare_spans(target, window.end_epoch) * sign > 0
+  let window = if outside { nudge_window(mut vm, sign, period, anchor, rounding, true)? } else { window }
+  let part = minus_span(target, window.start_epoch)
+  let whole = minus_span(window.end_epoch, window.start_epoch)
+  let half = compare_spans(span_size(plus_span(part, part)), span_size(whole))
+  let odd = window.first / rounding.increment % 2 != 0
+  let up = span_sign(part) != 0 && (part == whole || rounds_away(rounding.mode, sign < 0, half, odd))
+  let expanded = outside || up
+  let total = if rounding.increment == 1 {
+    let denominator = span_big(whole)
+    let numerator = denominator.mul(std.bigint.BigInt.from_i64(window.first)).add(span_big(part).mul(std.bigint.BigInt.from_i64(sign)))
+    big_ratio(numerator, denominator)
+  } else { 0.0 }
+  Nudge { period: Period { date: if up { window.end } else { window.start } }, epoch: if expanded { window.end_epoch } else { window.start_epoch }, expanded, total }
+}
+
+priv fn nudge_zoned(mut vm: Vm, sign: i64, period: Period, anchor: Anchor, zone: Zone, rounding: Rounding) -> Nudge fails { Throw } {
+  let start = calendar_add(mut vm, anchor.calendar, anchor.civil.date, period.date, false)?
+  let time = anchor.civil.time
+  let first = zone_epoch(mut vm, zone, CivilTime { date: start, time }, 0)?
+  let second = zone_epoch(mut vm, zone, CivilTime { date: add_days(start, sign), time }, 0)?
+  let day = minus_span(second, first)
+  if span_sign(day) != sign { fail range_error(mut vm, "Time zone day has no length") }
+  let step = unit_span(rounding.smallest, rounding.increment)
+  let rounded = round_span(period.time, step, rounding.mode)
+  let beyond = minus_span(rounded, day)
+  let expanded = span_sign(beyond) != -sign
+  let rounded = if expanded { round_span(beyond, step, rounding.mode) } else { rounded }
+  let date = DateSpan { years: period.date.years, months: period.date.months, weeks: period.date.weeks, days: period.date.days + (if expanded { sign } else { 0 }) }
+  Nudge { period: Period { date: check_date_span(mut vm, date)?, time: rounded }, epoch: plus_span(if expanded { second } else { first }, rounded), expanded }
+}
+
+priv fn nudge_time(mut vm: Vm, period: Period, target: Span, rounding: Rounding) -> Nudge fails { Throw } {
+  let time = check_span(mut vm, plus_span(period.time, days_span(period.date.days)))?
+  let rounded = check_span(mut vm, round_span(time, unit_span(rounding.smallest, rounding.increment), rounding.mode))?
+  let sign = span_sign(time)
+  let days = sign * (span_size(time).seconds / 86400)
+  let rounded_days = span_sign(rounded) * (span_size(rounded).seconds / 86400)
+  let epoch = plus_span(target, minus_span(rounded, time))
+  let expanded = sign_of(rounded_days - days) == sign
+  let date = DateSpan { years: period.date.years, months: period.date.months, weeks: period.date.weeks, days: if rounding.largest <= UNIT_DAY { rounded_days } else { 0 } }
+  let rest = if rounding.largest <= UNIT_DAY { minus_span(rounded, days_span(rounded_days)) } else { rounded }
+  Nudge { period: Period { date: check_date_span(mut vm, date)?, time: rest }, epoch, expanded }
+}
+
+priv fn bubble_up(mut vm: Vm, sign: i64, period: Period, epoch: Span, anchor: Anchor, largest: u64, smallest: u64) -> Period fails { Throw } {
+  let result = period
+  let unit = smallest
+  while unit > largest {
+    unit -= 1
+    if unit == UNIT_WEEK && largest != UNIT_WEEK { continue }
+    let date = result.date
+    let end = match unit {
+      0 => DateSpan { years: date.years + sign }
+      1 => DateSpan { years: date.years, months: date.months + sign }
+      _ => DateSpan { years: date.years, months: date.months, weeks: date.weeks + sign }
+    }
+    let _ = check_date_span(mut vm, end)?
+    if compare_spans(epoch, anchor_epoch(mut vm, anchor, end)?) == -sign { break }
+    result = Period { date: end }
+  }
+  result
+}
+
+priv fn round_period(mut vm: Vm, period: Period, target: Span, anchor: Anchor, rounding: Rounding) -> Period fails { Throw } {
+  let sign: i64 = if period_sign(period) < 0 { -1 } else { 1 }
+  let nudge = if rounding.smallest <= UNIT_WEEK || rounding.smallest == UNIT_DAY && anchor.zone is .Some(_) {
+    nudge_calendar(mut vm, sign, period, target, anchor, rounding)?
+  } else if anchor.zone is .Some(zone) {
+    nudge_zoned(mut vm, sign, period, anchor, zone, rounding)?
+  } else {
+    nudge_time(mut vm, period, target, rounding)?
+  }
+  if !nudge.expanded || rounding.smallest == UNIT_WEEK { return nudge.period }
+  bubble_up(mut vm, sign, nudge.period, nudge.epoch, anchor, rounding.largest, std.num.min(rounding.smallest, UNIT_DAY))?
+}
+
+priv fn total_period(mut vm: Vm, period: Period, target: Span, anchor: Anchor, unit: u64) -> f64 fails { Throw } {
+  if unit <= UNIT_WEEK || unit == UNIT_DAY && anchor.zone is .Some(_) {
+    let sign: i64 = if period_sign(period) < 0 { -1 } else { 1 }
+    return nudge_calendar(mut vm, sign, period, target, anchor, Rounding { largest: unit, smallest: unit })?.total
+  }
+  span_total(check_span(mut vm, plus_span(period.time, days_span(period.date.days)))?, unit)
+}
+
+priv fn check_civil(mut vm: Vm, civil: CivilTime) -> CivilTime fails { Throw } {
+  if !is_civil_valid(civil) { fail range_error(mut vm, "${civil_text(civil, PRECISION_AUTO)} is outside the supported range") }
+  civil
+}
+
+priv fn check_date(mut vm: Vm, date: IsoDate) -> IsoDate fails { Throw } {
+  if !is_date_valid(date) { fail range_error(mut vm, "${civil_date_text(date)} is outside the supported range") }
+  date
+}
+
+priv fn check_month(mut vm: Vm, date: IsoDate) -> IsoDate fails { Throw } {
+  if !is_month_valid(date) { fail range_error(mut vm, "${civil_date_text(date)} is outside the supported range") }
+  date
+}
+
+priv fn civil_period(mut vm: Vm, one: CivilTime, two: CivilTime, calendar: Calendar, rounding: Rounding) -> Period fails { Throw } {
+  if one == two { return Period {} }
+  let _ = check_civil(mut vm, one)?
+  let _ = check_civil(mut vm, two)?
+  let period = civil_difference(one, two, calendar, rounding.largest)
+  if is_exact(rounding) { return period }
+  round_period(mut vm, period, epoch_of(two), Anchor { civil: one, zone: .None, calendar, origin: epoch_of(one) }, rounding)?
+}
+
+priv fn civil_total(mut vm: Vm, one: CivilTime, two: CivilTime, calendar: Calendar, unit: u64) -> f64 fails { Throw } {
+  if one == two { return 0.0 }
+  let _ = check_civil(mut vm, one)?
+  let _ = check_civil(mut vm, two)?
+  let period = civil_difference(one, two, calendar, unit)
+  total_period(mut vm, period, epoch_of(two), Anchor { civil: one, zone: .None, calendar, origin: epoch_of(one) }, unit)?
+}
+
+priv fn epoch_period(mut vm: Vm, one: Span, two: Span, rounding: Rounding) -> Period fails { Throw } {
+  let time = round_span(minus_span(two, one), unit_span(rounding.smallest, rounding.increment), rounding.mode)
+  Period { time: check_span(mut vm, time)? }
+}
+
+priv fn zoned_period(mut vm: Vm, one: Span, two: Span, zone: Zone, calendar: Calendar, rounding: Rounding) -> Period fails { Throw } {
+  if rounding.largest > UNIT_DAY { return epoch_period(mut vm, one, two, rounding)? }
+  let period = zoned_difference(mut vm, one, two, zone, calendar, rounding.largest)?
+  if is_exact(rounding) { return period }
+  round_period(mut vm, period, two, Anchor { civil: zone_civil(zone, one), zone: .Some(zone), calendar, origin: one }, rounding)?
+}
+
+priv fn zoned_total(mut vm: Vm, one: Span, two: Span, zone: Zone, calendar: Calendar, unit: u64) -> f64 fails { Throw } {
+  if unit > UNIT_DAY { return span_total(minus_span(two, one), unit) }
+  let period = zoned_difference(mut vm, one, two, zone, calendar, unit)?
+  total_period(mut vm, period, two, Anchor { civil: zone_civil(zone, one), zone: .Some(zone), calendar, origin: one }, unit)?
+}
+
+priv fn add_zoned(mut vm: Vm, epoch: Span, zone: Zone, calendar: Calendar, period: Period, reject: bool) -> Span fails { Throw } {
+  if date_sign(period.date) == 0 { return check_epoch(mut vm, plus_span(epoch, period.time))? }
+  let civil = zone_civil(zone, epoch)
+  let date = calendar_add(mut vm, calendar, civil.date, period.date, reject)?
+  let middle = zone_epoch(mut vm, zone, CivilTime { date, time: civil.time }, 0)?
+  check_epoch(mut vm, plus_span(middle, period.time))?
+}

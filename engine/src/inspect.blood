@@ -179,6 +179,7 @@ priv fn inspect_object(mut vm: Vm, value: Value, depth: u32, indent: u64) -> Sho
       let text = date_text(inner.to_double())
       shown.add(.Symbol, text)
     }
+    .Temporal => shown.add(.Symbol, inspect_temporal(vm, value))
     .Boolean | .Number | .String | .Symbol | .BigInt => {
       shown.add(.Function, "[$name: ")
       shown.append(inspect(mut vm, inner, depth, indent))

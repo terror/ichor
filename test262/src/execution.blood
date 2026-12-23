@@ -4,8 +4,7 @@ priv const MAX_SLICES: u64 = 2000
 priv const PATIENCE: f64 = 30000.0
 priv const COMPLETE: str = "Test262:AsyncTestComplete"
 
-priv const MISSING: [str; 15] = [
-  "Temporal",
+priv const MISSING: [str; 14] = [
   "Intl.DateTimeFormat-datetimestyle",
   "Intl.DateTimeFormat-dayPeriod",
   "Intl.DateTimeFormat-extend-timezonename",
@@ -194,7 +193,7 @@ test "execution verdicts" {
     assert check_execution("foo/bar.js", "/*---\nflags: [async]\n---*/ print('Test262:AsyncTestComplete')", suite) is .Pass
     assert check_execution("foo/bar.js", "/*---\nflags: [async]\n---*/", suite) is .Fail(_)
     assert check_execution("foo/bar.js", "/*---\nflags: [module]\n---*/ import foo from './baz.js'; if (foo !== 'bar') throw foo", suite) is .Pass
-    assert check_execution("foo/bar.js", "/*---\nfeatures: [Temporal]\n---*/ foo", suite) is .Skip
+    assert check_execution("foo/bar.js", "/*---\nfeatures: [Intl.Locale]\n---*/ foo", suite) is .Skip
     assert check_execution("foo/bar.js", "$$262.agent.start('$$262.agent.report(\"foo\")'); let foo; while ((foo = $$262.agent.getReport()) === null) $$262.agent.sleep(1); if (foo !== 'foo') throw foo", suite) is .Pass
   }
 }

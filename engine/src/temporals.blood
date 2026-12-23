@@ -1,0 +1,571 @@
+namespace ichor
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum TemporalKind { Duration, Instant, PlainDate, PlainDateTime, PlainMonthDay, PlainTime, PlainYearMonth, ZonedDateTime }
+
+priv const TEMPORAL_KINDS: [TemporalKind; 8] = [.Duration, .Instant, .PlainDate, .PlainDateTime, .PlainMonthDay, .PlainTime, .PlainYearMonth, .ZonedDateTime]
+
+priv const TEMPORAL_NAMES: [(str, u32); 8] = [
+  ("Duration", 0),
+  ("Instant", 1),
+  ("PlainDate", 3),
+  ("PlainDateTime", 3),
+  ("PlainMonthDay", 2),
+  ("PlainTime", 0),
+  ("PlainYearMonth", 2),
+  ("ZonedDateTime", 2),
+]
+
+priv const PERIOD_NAMES: [str; 10] = ["years", "months", "weeks", "days", "hours", "minutes", "seconds", "milliseconds", "microseconds", "nanoseconds"]
+
+priv const PERIOD_ORDER: [u64; 10] = [3, 4, 8, 7, 5, 1, 9, 6, 2, 0]
+
+@derive(Copy)
+priv struct Temporal {
+  kind: TemporalKind
+  calendar: Calendar = .Iso
+  zone: Zone = Zone {}
+  date: IsoDate = IsoDate { year: 1972, month: 1, day: 1 }
+  time: i64 = 0
+  epoch: Span = Span {}
+  fields: u32 = 0
+}
+
+priv fn kind_index(kind: TemporalKind) -> u64 {
+  match kind {
+    .Duration => 0
+    .Instant => 1
+    .PlainDate => 2
+    .PlainDateTime => 3
+    .PlainMonthDay => 4
+    .PlainTime => 5
+    .PlainYearMonth => 6
+    .ZonedDateTime => 7
+  }
+}
+
+priv fn has_calendar(kind: TemporalKind) -> bool { kind != .Duration && kind != .Instant && kind != .PlainTime }
+
+priv fn find_temporal(vm: Vm, value: Value) -> Option<Temporal> {
+  if kind_of(vm, value) != .Temporal { return .None }
+  .Some(vm.temporals[vm.heap.objects[value.id().to_u64()].data])
+}
+
+priv fn wrap_temporal(mut vm: Vm, prototype: Value, temporal: Temporal) -> Value {
+  let data = if vm.free_temporals.try_pop() is .Some(id) {
+    vm.temporals[id.to_u64()] = temporal
+    id.to_u64()
+  } else {
+    vm.temporals.push(temporal)
+    vm.temporals.len() - 1
+  }
+  Value.object(vm.heap.add_object(Object { kind: .Temporal, prototype, data }))
+}
+
+priv fn new_temporal(mut vm: Vm, temporal: Temporal) -> Value {
+  let prototype = vm.realm.temporals[kind_index(temporal.kind)]
+  wrap_temporal(mut vm, prototype, temporal)
+}
+
+priv fn drop_temporal(mut vm: Vm, data: u64) {
+  if vm.temporals[data].kind == .Duration { vm.free_periods.push(vm.temporals[data].fields) }
+  vm.free_temporals.push(data.to_u32())
+}
+
+priv fn civil_part(temporal: Temporal) -> CivilTime { CivilTime { date: temporal.date, time: temporal.time } }
+
+priv fn local_civil(temporal: Temporal) -> CivilTime { if temporal.kind == .ZonedDateTime { zone_civil(temporal.zone, temporal.epoch) } else { civil_part(temporal) } }
+
+priv fn plain_date(mut vm: Vm, calendar: Calendar, date: IsoDate) -> Temporal fails { Throw } {
+  Temporal { kind: .PlainDate, calendar, date: check_date(mut vm, date)? }
+}
+
+priv fn plain_time(time: i64) -> Temporal { Temporal { kind: .PlainTime, time } }
+
+priv fn plain_civil(mut vm: Vm, calendar: Calendar, civil: CivilTime) -> Temporal fails { Throw } {
+  let civil = check_civil(mut vm, civil)?
+  Temporal { kind: .PlainDateTime, calendar, date: civil.date, time: civil.time }
+}
+
+priv fn plain_month(mut vm: Vm, calendar: Calendar, date: IsoDate) -> Temporal fails { Throw } {
+  Temporal { kind: .PlainYearMonth, calendar, date: check_month(mut vm, date)? }
+}
+
+priv fn plain_day(mut vm: Vm, calendar: Calendar, date: IsoDate) -> Temporal fails { Throw } {
+  Temporal { kind: .PlainMonthDay, calendar, date: check_date(mut vm, date)? }
+}
+
+priv fn instant_at(mut vm: Vm, epoch: Span) -> Temporal fails { Throw } { Temporal { kind: .Instant, epoch: check_epoch(mut vm, epoch)? } }
+
+priv fn zoned_at(mut vm: Vm, epoch: Span, zone: Zone, calendar: Calendar) -> Temporal fails { Throw } {
+  Temporal { kind: .ZonedDateTime, calendar, zone, epoch: check_epoch(mut vm, epoch)? }
+}
+
+priv fn check_period_fields(mut vm: Vm, fields: [f64; 10]) -> [f64; 10] fails { Throw } {
+  let sign: f64 = 0.0
+  let result = fields
+  for i in 0..10 {
+    let value = fields[i] + 0.0
+    result[i] = value
+    if value == 0.0 { continue }
+    if sign * value < 0.0 { fail range_error(mut vm, "Duration fields must share one sign") }
+    sign = if value > 0.0 { 1.0 } else { -1.0 }
+  }
+  let limit: f64 = 4294967296.0
+  if std.f64.abs(fields[0]) >= limit || std.f64.abs(fields[1]) >= limit || std.f64.abs(fields[2]) >= limit || fields_span(result, UNIT_DAY) is .None {
+    fail range_error(mut vm, "Duration is outside the supported range")
+  }
+  result
+}
+
+priv fn wrap_period(mut vm: Vm, prototype: Value, fields: [f64; 10]) -> Value fails { Throw } {
+  let fields = check_period_fields(mut vm, fields)?
+  let id = if vm.free_periods.try_pop() is .Some(id) {
+    vm.periods[id.to_u64()] = fields
+    id
+  } else {
+    vm.periods.push(fields)
+    (vm.periods.len() - 1).to_u32()
+  }
+  wrap_temporal(mut vm, prototype, Temporal { kind: .Duration, fields: id })
+}
+
+priv fn new_period(mut vm: Vm, fields: [f64; 10]) -> Value fails { Throw } {
+  let prototype = vm.realm.temporals[0]
+  wrap_period(mut vm, prototype, fields)?
+}
+
+priv fn negate_fields(fields: [f64; 10]) -> [f64; 10] {
+  let result = fields
+  for i in 0..10 { result[i] = -fields[i] }
+  result
+}
+
+priv fn largest_field(fields: [f64; 10]) -> u64 {
+  for i in 0..9 {
+    if fields[i] != 0.0 { return i }
+  }
+  UNIT_NANOSECOND
+}
+
+priv fn fields_sign(fields: [f64; 10]) -> i64 {
+  let first = fields[largest_field(fields)]
+  if first > 0.0 { 1 } else if first < 0.0 { -1 } else { 0 }
+}
+
+priv fn exact_period(fields: [f64; 10]) -> Period {
+  Period {
+    date: DateSpan { years: fields[0].to_i64(), months: fields[1].to_i64(), weeks: fields[2].to_i64(), days: fields[3].to_i64() },
+    time: fields_span(fields, UNIT_HOUR) ?? Span {},
+  }
+}
+
+priv fn daily_period(fields: [f64; 10]) -> Period {
+  Period {
+    date: DateSpan { years: fields[0].to_i64(), months: fields[1].to_i64(), weeks: fields[2].to_i64() },
+    time: fields_span(fields, UNIT_DAY) ?? Span {},
+  }
+}
+
+priv fn period_fields(period: Period, largest: u64) -> [f64; 10] {
+  let size = span_size(period.time)
+  let sign: f64 = if period.time.seconds < 0 { -1.0 } else { 1.0 }
+  let fields: [f64; 10] = [period.date.years.to_f64(), period.date.months.to_f64(), period.date.weeks.to_f64(), period.date.days.to_f64(), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  if largest <= UNIT_SECOND {
+    let seconds = size.seconds
+    if largest <= UNIT_DAY {
+      fields[3] += sign * (seconds / 86400).to_f64()
+      seconds %= 86400
+    }
+    if largest <= UNIT_HOUR {
+      fields[4] = sign * (seconds / 3600).to_f64()
+      seconds %= 3600
+    }
+    if largest <= UNIT_MINUTE {
+      fields[5] = sign * (seconds / 60).to_f64()
+      seconds %= 60
+    }
+    fields[6] = sign * seconds.to_f64()
+    fields[7] = sign * (size.nanos / 1_000_000).to_f64()
+    fields[8] = sign * (size.nanos / 1000 % 1000).to_f64()
+    fields[9] = sign * (size.nanos % 1000).to_f64()
+    return fields
+  }
+  if largest == UNIT_MILLISECOND {
+    fields[7] = sign * span_count(size, 1000)
+    fields[8] = sign * (size.nanos / 1000 % 1000).to_f64()
+    fields[9] = sign * (size.nanos % 1000).to_f64()
+  } else if largest == UNIT_MICROSECOND {
+    fields[8] = sign * span_count(size, 1_000_000)
+    fields[9] = sign * (size.nanos % 1000).to_f64()
+  } else {
+    fields[9] = sign * span_count(size, BILLION)
+  }
+  fields
+}
+
+priv fn finish_period(mut vm: Vm, period: Period, largest: u64, negate: bool) -> Value fails { Throw } {
+  let fields = period_fields(period, largest)
+  new_period(mut vm, if negate { negate_fields(fields) } else { fields })?
+}
+
+priv fn count_text(value: f64) -> str { big_of_double(value).to_str() }
+
+priv fn period_text(fields: [f64; 10], precision: i64) -> str {
+  let text = if fields_sign(fields) < 0 { "-P" } else { "P" }
+  let letters = ["Y", "M", "W", "D", "H", "M"]
+  let clock = ""
+  for i in 0..6 {
+    if fields[i] == 0.0 { continue }
+    let part = "${count_text(std.f64.abs(fields[i]))}${letters[i]}"
+    if i < UNIT_HOUR { text.push(part) } else { clock.push(part) }
+  }
+  let seconds = span_size(fields_span(fields, UNIT_SECOND) ?? Span {})
+  if span_sign(seconds) != 0 || largest_field(fields) >= UNIT_SECOND || precision != PRECISION_AUTO {
+    clock.push("${seconds.seconds}${fraction_text(seconds.nanos, precision)}S")
+  }
+  if clock.is_empty() { text } else { "${text}T$clock" }
+}
+
+priv fn to_period(mut vm: Vm, value: Value) -> [f64; 10] fails { Throw } {
+  if find_temporal(vm, value) is .Some(temporal) {
+    if temporal.kind == .Duration { return vm.periods[temporal.fields.to_u64()] }
+  }
+  if value.is_object() {
+    let base: [f64; 10] = [0.0; 10]
+    return read_period(mut vm, value, base)?
+  }
+  let text = require_text(mut vm, value, "Duration")?
+  let fields = parse_period(text) ?? fail bad_text(mut vm, "duration", text)
+  check_period_fields(mut vm, fields)?
+}
+
+priv fn read_period(mut vm: Vm, value: Value, base: [f64; 10]) -> [f64; 10] fails { Throw } {
+  if !value.is_object() { fail type_error(mut vm, "A duration must be an object or a string") }
+  let fields = base
+  let any = false
+  for i in 0..10 {
+    let unit = PERIOD_ORDER[i]
+    let item = read_property(mut vm, value, PERIOD_NAMES[unit])?
+    if item == UNDEFINED { continue }
+    any = true
+    fields[unit] = integral_number(mut vm, item, PERIOD_NAMES[unit])?
+  }
+  if !any { fail type_error(mut vm, "No duration fields were found") }
+  check_period_fields(mut vm, fields)?
+}
+
+priv fn integral_number(mut vm: Vm, value: Value, name: str) -> f64 fails { Throw } {
+  let number = to_number(mut vm, value)?
+  if !number.is_finite() || std.f64.trunc(number) != number { fail range_error(mut vm, "$name must be an integer") }
+  number
+}
+
+priv fn require_text(mut vm: Vm, value: Value, name: str) -> Vec<u8> fails { Throw } {
+  if value.is_string() { return vm.heap.text(value) }
+  let shown = display(mut vm, value)
+  fail type_error(mut vm, "Cannot convert $shown to a Temporal.$name")
+}
+
+priv fn bad_text(mut vm: Vm, kind: str, text: [u8]) -> Throw { range_error(mut vm, "Invalid $kind: ${std.text.from_utf8_lossy(text)}") }
+
+priv fn find_calendar(mut vm: Vm, text: [u8]) -> Calendar fails { Throw } { calendar_of_text(text) ?? fail bad_text(mut vm, "calendar", text) }
+
+priv fn calendar_note(mut vm: Vm, text: IsoText) -> Calendar fails { Throw } {
+  if text.calendar.is_empty() { return .Iso }
+  find_calendar(mut vm, std.bytes.of_str(text.calendar))?
+}
+
+priv fn to_calendar(mut vm: Vm, value: Value) -> Calendar fails { Throw } {
+  if find_temporal(vm, value) is .Some(temporal) {
+    if has_calendar(temporal.kind) { return temporal.calendar }
+  }
+  if !value.is_string() { fail type_error(mut vm, "calendar must be a string") }
+  let text = vm.heap.text(value)
+  if calendar_of_text(text) is .Some(calendar) { return calendar }
+  let parsed = parse_civil(text) ?? { parse_clock_text(text) ?? { parse_month_text(text) ?? { parse_day_text(text) ?? fail bad_text(mut vm, "calendar", text) } } }
+  calendar_note(mut vm, parsed)?
+}
+
+priv fn read_calendar(mut vm: Vm, object: Value) -> Calendar fails { Throw } {
+  if find_temporal(vm, object) is .Some(temporal) {
+    if has_calendar(temporal.kind) { return temporal.calendar }
+  }
+  let value = read_property(mut vm, object, "calendar")?
+  if value == UNDEFINED { .Iso } else { to_calendar(mut vm, value)? }
+}
+
+priv fn calendar_argument(mut vm: Vm, value: Value) -> Calendar fails { Throw } {
+  if value == UNDEFINED { return .Iso }
+  if !value.is_string() { fail type_error(mut vm, "calendar must be a string") }
+  let text = vm.heap.text(value)
+  find_calendar(mut vm, text)?
+}
+
+priv fn find_zone(mut vm: Vm, text: [u8]) -> Zone fails { Throw } { zone_of_text(text) ?? fail bad_text(mut vm, "time zone", text) }
+
+priv fn to_zone(mut vm: Vm, value: Value) -> Zone fails { Throw } {
+  if find_temporal(vm, value) is .Some(temporal) {
+    if temporal.kind == .ZonedDateTime { return temporal.zone }
+  }
+  if !value.is_string() { fail type_error(mut vm, "timeZone must be a string") }
+  let text = vm.heap.text(value)
+  if is_zone_text(text) { return find_zone(mut vm, text)? }
+  let parsed = parse_civil(text) ?? fail bad_text(mut vm, "time zone", text)
+  if !parsed.zone.is_empty() { return find_zone(mut vm, std.bytes.of_str(parsed.zone))? }
+  if parsed.utc { return Zone {} }
+  let offset = parsed.offset ?? fail bad_text(mut vm, "time zone", text)
+  if offset.seconds { fail bad_text(mut vm, "time zone", text) }
+  offset_zone(offset.nanos / 60_000_000_000)
+}
+
+priv fn to_instant(mut vm: Vm, value: Value) -> Temporal fails { Throw } {
+  if find_temporal(vm, value) is .Some(temporal) {
+    if temporal.kind == .Instant || temporal.kind == .ZonedDateTime { return Temporal { kind: .Instant, epoch: temporal.epoch } }
+  }
+  let value = if value.is_object() { to_primitive(mut vm, value, .String)? } else { value }
+  let text = require_text(mut vm, value, "Instant")?
+  let parsed = parse_civil(text) ?? fail bad_text(mut vm, "instant", text)
+  let time = parsed.time ?? fail bad_text(mut vm, "instant", text)
+  let offset = if parsed.offset is .Some(offset) { offset.nanos } else if parsed.utc { 0 } else { fail bad_text(mut vm, "instant", text) }
+  Temporal { kind: .Instant, epoch: exact_epoch(mut vm, CivilTime { date: parsed.date, time }, offset)? }
+}
+
+priv fn to_plain_date(mut vm: Vm, value: Value, options: Value) -> Temporal fails { Throw } {
+  if find_temporal(vm, value) is .Some(temporal) {
+    if temporal.kind == .PlainDate || temporal.kind == .PlainDateTime || temporal.kind == .ZonedDateTime {
+      let date = local_civil(temporal).date
+      let _ = read_overflow(mut vm, options)?
+      return plain_date(mut vm, temporal.calendar, date)?
+    }
+  }
+  if value.is_object() {
+    let calendar = read_calendar(mut vm, value)?
+    let fields = read_fields(mut vm, calendar, value, DATE_FIELDS, .Nothing)?
+    let reject = read_overflow(mut vm, options)?
+    let date = date_of_fields(mut vm, calendar, fields, reject)?
+    return plain_date(mut vm, calendar, date)?
+  }
+  let text = require_text(mut vm, value, "PlainDate")?
+  let parsed = parse_civil(text) ?? fail bad_text(mut vm, "date", text)
+  if parsed.utc { fail bad_text(mut vm, "date", text) }
+  let calendar = calendar_note(mut vm, parsed)?
+  let _ = read_overflow(mut vm, options)?
+  plain_date(mut vm, calendar, parsed.date)?
+}
+
+priv fn to_plain_civil(mut vm: Vm, value: Value, options: Value) -> Temporal fails { Throw } {
+  if find_temporal(vm, value) is .Some(temporal) {
+    if temporal.kind == .PlainDate || temporal.kind == .PlainDateTime || temporal.kind == .ZonedDateTime {
+      let civil = local_civil(temporal)
+      let _ = read_overflow(mut vm, options)?
+      return plain_civil(mut vm, temporal.calendar, civil)?
+    }
+  }
+  if value.is_object() {
+    let calendar = read_calendar(mut vm, value)?
+    let fields = read_fields(mut vm, calendar, value, DATE_FIELDS | TIME_FIELDS, .Nothing)?
+    let reject = read_overflow(mut vm, options)?
+    let civil = civil_of_fields(mut vm, calendar, fields, reject)?
+    return plain_civil(mut vm, calendar, civil)?
+  }
+  let text = require_text(mut vm, value, "PlainDateTime")?
+  let parsed = parse_civil(text) ?? fail bad_text(mut vm, "date and time", text)
+  if parsed.utc { fail bad_text(mut vm, "date and time", text) }
+  let calendar = calendar_note(mut vm, parsed)?
+  let _ = read_overflow(mut vm, options)?
+  plain_civil(mut vm, calendar, CivilTime { date: parsed.date, time: parsed.time ?? 0 })?
+}
+
+priv fn read_clock(mut vm: Vm, object: Value, base: Option<i64>) -> [i64; 6] fails { Throw } {
+  let parts: [i64; 6] = [0; 6]
+  let any = false
+  if base is .Some(time) { for i in 0..6 { parts[i] = clock_part(time, UNIT_HOUR + i) } }
+  for unit in [4u64, 8u64, 7u64, 5u64, 9u64, 6u64] {
+    let value = read_property(mut vm, object, UNIT_NAMES[unit])?
+    if value == UNDEFINED { continue }
+    any = true
+    parts[unit - UNIT_HOUR] = whole_number(mut vm, value, UNIT_NAMES[unit])?
+  }
+  if !any { fail type_error(mut vm, "No time fields were found") }
+  parts
+}
+
+priv fn to_plain_time(mut vm: Vm, value: Value, options: Value) -> Temporal fails { Throw } {
+  if find_temporal(vm, value) is .Some(temporal) {
+    if temporal.kind == .PlainTime || temporal.kind == .PlainDateTime || temporal.kind == .ZonedDateTime {
+      let time = local_civil(temporal).time
+      let _ = read_overflow(mut vm, options)?
+      return plain_time(time)
+    }
+  }
+  if value.is_object() {
+    let parts = read_clock(mut vm, value, .None)?
+    let reject = read_overflow(mut vm, options)?
+    return plain_time(time_of_parts(mut vm, parts, reject)?)
+  }
+  let text = require_text(mut vm, value, "PlainTime")?
+  let parsed = parse_clock_text(text) ?? fail bad_text(mut vm, "time", text)
+  let _ = read_overflow(mut vm, options)?
+  plain_time(parsed.time ?? 0)
+}
+
+priv fn to_plain_month(mut vm: Vm, value: Value, options: Value) -> Temporal fails { Throw } {
+  if find_temporal(vm, value) is .Some(temporal) {
+    if temporal.kind == .PlainYearMonth {
+      let _ = read_overflow(mut vm, options)?
+      return temporal
+    }
+  }
+  if value.is_object() {
+    let calendar = read_calendar(mut vm, value)?
+    let fields = read_fields(mut vm, calendar, value, MONTH_FIELDS, .Nothing)?
+    let reject = read_overflow(mut vm, options)?
+    let date = month_of_fields(mut vm, calendar, fields, reject)?
+    return plain_month(mut vm, calendar, date)?
+  }
+  let text = require_text(mut vm, value, "PlainYearMonth")?
+  let parsed = parse_month_text(text) ?? fail bad_text(mut vm, "year and month", text)
+  let calendar = calendar_note(mut vm, parsed)?
+  let _ = read_overflow(mut vm, options)?
+  let date = check_month(mut vm, parsed.date)?
+  let date = month_of_fields(mut vm, calendar, date_fields(calendar, date, MONTH_FIELDS), false)?
+  plain_month(mut vm, calendar, date)?
+}
+
+priv fn to_plain_day(mut vm: Vm, value: Value, options: Value) -> Temporal fails { Throw } {
+  if find_temporal(vm, value) is .Some(temporal) {
+    if temporal.kind == .PlainMonthDay {
+      let _ = read_overflow(mut vm, options)?
+      return temporal
+    }
+  }
+  if value.is_object() {
+    let calendar = read_calendar(mut vm, value)?
+    let fields = read_fields(mut vm, calendar, value, DATE_FIELDS, .Nothing)?
+    let reject = read_overflow(mut vm, options)?
+    let date = day_of_fields(mut vm, calendar, fields, reject)?
+    return plain_day(mut vm, calendar, date)?
+  }
+  let text = require_text(mut vm, value, "PlainMonthDay")?
+  let parsed = parse_day_text(text) ?? fail bad_text(mut vm, "month and day", text)
+  let calendar = calendar_note(mut vm, parsed)?
+  let _ = read_overflow(mut vm, options)?
+  if calendar == .Iso { return plain_day(mut vm, calendar, IsoDate { year: 1972, month: parsed.date.month, day: parsed.date.day })? }
+  let date = check_date(mut vm, parsed.date)?
+  let date = day_of_fields(mut vm, calendar, date_fields(calendar, date, field_bit(FIELD_DAY)), false)?
+  plain_day(mut vm, calendar, date)?
+}
+
+priv fn offset_rule(parsed: IsoText) -> OffsetRule {
+  if parsed.utc { return OffsetRule { source: .Exact } }
+  let offset = parsed.offset ?? { return OffsetRule { source: .Wall } }
+  OffsetRule { source: .Option, offset: offset.nanos, rounded: !offset.seconds }
+}
+
+priv fn to_zoned(mut vm: Vm, value: Value, options: Value) -> Temporal fails { Throw } {
+  if find_temporal(vm, value) is .Some(temporal) {
+    if temporal.kind == .ZonedDateTime {
+      let options = read_options(mut vm, options)?
+      let _ = read_disambiguation(mut vm, options)?
+      let _ = read_offset_rule(mut vm, options, 3)?
+      let _ = read_reject(mut vm, options)?
+      return temporal
+    }
+  }
+  if value.is_object() {
+    let calendar = read_calendar(mut vm, value)?
+    let fields = read_fields(mut vm, calendar, value, DATE_FIELDS | TIME_FIELDS | OFFSET_FIELDS | ZONE_FIELDS, .Zone)?
+    let options = read_options(mut vm, options)?
+    let choice = read_disambiguation(mut vm, options)?
+    let rule = read_offset_rule(mut vm, options, 3)?
+    let reject = read_reject(mut vm, options)?
+    let civil = civil_of_fields(mut vm, calendar, fields, reject)?
+    let source: OffsetSource = if has_field(fields, FIELD_OFFSET) { .Option } else { .Wall }
+    let epoch = epoch_with_offset(mut vm, fields.zone, civil.date, .Some(civil.time), OffsetRule { source, offset: fields.values[FIELD_OFFSET], choice, rule })?
+    return zoned_at(mut vm, epoch, fields.zone, calendar)?
+  }
+  let text = require_text(mut vm, value, "ZonedDateTime")?
+  let parsed = parse_civil(text) ?? fail bad_text(mut vm, "date and time", text)
+  if parsed.zone.is_empty() { fail bad_text(mut vm, "date and time with a time zone", text) }
+  let zone = find_zone(mut vm, std.bytes.of_str(parsed.zone))?
+  let calendar = calendar_note(mut vm, parsed)?
+  let options = read_options(mut vm, options)?
+  let rule = offset_rule(parsed)
+  rule.choice = read_disambiguation(mut vm, options)?
+  rule.rule = read_offset_rule(mut vm, options, 3)?
+  let _ = read_reject(mut vm, options)?
+  let epoch = epoch_with_offset(mut vm, zone, parsed.date, parsed.time, rule)?
+  zoned_at(mut vm, epoch, zone, calendar)?
+}
+
+priv fn read_relative(mut vm: Vm, options: Value) -> Option<Temporal> fails { Throw } {
+  let value = read_property(mut vm, options, "relativeTo")?
+  if value == UNDEFINED { return .None }
+  if find_temporal(vm, value) is .Some(temporal) {
+    if temporal.kind == .ZonedDateTime || temporal.kind == .PlainDate { return .Some(temporal) }
+    if temporal.kind == .PlainDateTime { return .Some(plain_date(mut vm, temporal.calendar, temporal.date)?) }
+  }
+  if value.is_object() {
+    let calendar = read_calendar(mut vm, value)?
+    let fields = read_fields(mut vm, calendar, value, DATE_FIELDS | TIME_FIELDS | OFFSET_FIELDS | ZONE_FIELDS, .Nothing)?
+    let civil = civil_of_fields(mut vm, calendar, fields, false)?
+    if !has_field(fields, FIELD_ZONE) { return .Some(plain_date(mut vm, calendar, civil.date)?) }
+    let source: OffsetSource = if has_field(fields, FIELD_OFFSET) { .Option } else { .Wall }
+    let epoch = epoch_with_offset(mut vm, fields.zone, civil.date, .Some(civil.time), OffsetRule { source, offset: fields.values[FIELD_OFFSET] })?
+    return .Some(zoned_at(mut vm, epoch, fields.zone, calendar)?)
+  }
+  if !value.is_string() { fail type_error(mut vm, "relativeTo must be an object or a string") }
+  let text = vm.heap.text(value)
+  let parsed = parse_civil(text) ?? fail bad_text(mut vm, "relativeTo", text)
+  if parsed.zone.is_empty() {
+    if parsed.utc { fail bad_text(mut vm, "relativeTo", text) }
+    let calendar = calendar_note(mut vm, parsed)?
+    return .Some(plain_date(mut vm, calendar, parsed.date)?)
+  }
+  let zone = find_zone(mut vm, std.bytes.of_str(parsed.zone))?
+  let calendar = calendar_note(mut vm, parsed)?
+  let epoch = epoch_with_offset(mut vm, zone, parsed.date, parsed.time, offset_rule(parsed))?
+  .Some(zoned_at(mut vm, epoch, zone, calendar)?)
+}
+
+priv fn to_epoch(mut vm: Vm, value: Value) -> Span fails { Throw } {
+  let value = to_bigint(mut vm, value)?
+  let epoch = big_span(vm.heap.bigints[value.id().to_u64()].value) ?? fail range_error(mut vm, "Time is outside the supported range")
+  check_epoch(mut vm, epoch)?
+}
+
+priv fn calendar_suffix(calendar: Calendar, display: u64) -> str {
+  if display == 2 || display == 0 && calendar == .Iso { return "" }
+  "[${if display == 3 { "!" } else { "" }}u-ca=${calendar_text(calendar)}]"
+}
+
+priv fn temporal_text(vm: Vm, temporal: Temporal, precision: i64, display: u64) -> str {
+  let suffix = calendar_suffix(temporal.calendar, display)
+  let full = display == 1 || display == 3 || temporal.calendar != .Iso
+  match temporal.kind {
+    .Duration => period_text(vm.periods[temporal.fields.to_u64()], precision)
+    .Instant => "${civil_text(civil_of(temporal.epoch, 0), precision)}Z"
+    .PlainDate => "${civil_date_text(temporal.date)}$suffix"
+    .PlainDateTime => "${civil_text(civil_part(temporal), precision)}$suffix"
+    .PlainTime => clock_text(temporal.time, precision)
+    .PlainMonthDay => {
+      let text = civil_date_text(temporal.date)
+      "${text[if full { 0 } else { text.len() - 5 }..text.len()]}$suffix"
+    }
+    .PlainYearMonth => {
+      let text = civil_date_text(temporal.date)
+      "${text[0..if full { text.len() } else { text.len() - 3 }]}$suffix"
+    }
+    .ZonedDateTime => {
+      let offset = zone_offset(temporal.zone, temporal.epoch)
+      "${civil_text(civil_of(temporal.epoch, offset), precision)}${rounded_offset_text(offset)}[${zone_text(temporal.zone)}]$suffix"
+    }
+  }
+}
+
+priv fn inspect_temporal(vm: Vm, value: Value) -> str {
+  let temporal = find_temporal(vm, value) ?? { return "" }
+  "Temporal.${TEMPORAL_NAMES[kind_index(temporal.kind)].0} ${temporal_text(vm, temporal, PRECISION_AUTO, 0)}"
+}

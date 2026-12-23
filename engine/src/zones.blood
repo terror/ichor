@@ -1,0 +1,107 @@
+namespace ichor
+
+priv const OFFSET_ZONE: u32 = 0xffff_ffff
+
+@derive(Copy, Eq)
+priv struct Zone {
+  id: u32 = 0
+  minutes: i32 = 0
+}
+
+priv const UTC_NAMES: [str; 1] = ["UTC"]
+
+priv fn offset_zone(minutes: i64) -> Zone { Zone { id: OFFSET_ZONE, minutes: minutes.to_i32() } }
+
+priv fn zone_of_text(text: [u8]) -> Option<Zone> {
+  if !text.is_empty() && (text[0] == '+' || text[0] == '-') {
+    let minutes = zone_minutes(text) ?? { return .None }
+    return .Some(offset_zone(minutes))
+  }
+  let name = ascii_lower(text)
+  for i in 0..UTC_NAMES.len() {
+    if ascii_lower(std.bytes.of_str(UTC_NAMES[i])) == name { return .Some(Zone { id: i.to_u32() }) }
+  }
+  .None
+}
+
+priv fn zone_text(zone: Zone) -> str { if zone.id == OFFSET_ZONE { offset_text(zone.minutes.to_i64() * 60_000_000_000) } else { UTC_NAMES[zone.id.to_u64()] } }
+
+priv fn same_zone(a: Zone, b: Zone) -> bool { a == b }
+
+priv fn zone_offset(zone: Zone, _epoch: Span) -> i64 { zone.minutes.to_i64() * 60_000_000_000 }
+
+priv fn zone_civil(zone: Zone, epoch: Span) -> CivilTime { civil_of(epoch, zone_offset(zone, epoch)) }
+
+priv fn zone_transition(_zone: Zone, _epoch: Span, _next: bool) -> Option<Span> { .None }
+
+priv fn check_epoch(mut vm: Vm, epoch: Span) -> Span fails { Throw } {
+  if !is_epoch_valid(epoch) { fail range_error(mut vm, "Time is outside the supported range") }
+  epoch
+}
+
+priv fn exact_epoch(mut vm: Vm, civil: CivilTime, offset: i64) -> Span fails { Throw } {
+  let balanced = balance_civil(civil.date, civil.time - offset)
+  let days = days_of(balanced.date)
+  if days < -LAST_DAY || days > LAST_DAY { fail range_error(mut vm, "Time is outside the supported range") }
+  check_epoch(mut vm, epoch_of(balanced))?
+}
+
+priv fn possible_epochs(mut vm: Vm, zone: Zone, civil: CivilTime) -> Vec<Span> fails { Throw } {
+  let epoch = exact_epoch(mut vm, civil, zone.minutes.to_i64() * 60_000_000_000)?
+  [epoch]
+}
+
+priv fn choose_epoch(mut vm: Vm, possible: Vec<Span>, zone: Zone, civil: CivilTime, choice: u64) -> Span fails { Throw } {
+  if possible.len() == 1 { return possible[0] }
+  if choice == 3 { fail range_error(mut vm, "${civil_text(civil, PRECISION_AUTO)} is ambiguous in ${zone_text(zone)}") }
+  if !possible.is_empty() { return possible[if choice == 2 { possible.len() - 1 } else { 0 }] }
+  let utc = epoch_of(civil)
+  let before = zone_offset(zone, check_epoch(mut vm, minus_span(utc, days_span(1)))?)
+  let after = zone_offset(zone, check_epoch(mut vm, plus_span(utc, days_span(1)))?)
+  let shift = if choice == 1 { before - after } else { after - before }
+  let possible = possible_epochs(mut vm, zone, balance_civil(civil.date, civil.time + shift))?
+  possible[if choice == 1 { 0 } else { possible.len() - 1 }]
+}
+
+priv fn zone_epoch(mut vm: Vm, zone: Zone, civil: CivilTime, choice: u64) -> Span fails { Throw } {
+  let possible = possible_epochs(mut vm, zone, civil)?
+  choose_epoch(mut vm, possible, zone, civil, choice)?
+}
+
+priv fn day_start(mut vm: Vm, zone: Zone, date: IsoDate) -> Span fails { Throw } {
+  let possible = possible_epochs(mut vm, zone, CivilTime { date })?
+  if !possible.is_empty() { return possible[0] }
+  let before = check_epoch(mut vm, minus_span(epoch_of(CivilTime { date }), days_span(1)))?
+  zone_transition(zone, before, true) ?? before
+}
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum OffsetSource { Option, Exact, Wall }
+
+@derive(Copy)
+priv struct OffsetRule {
+  source: OffsetSource
+  offset: i64 = 0
+  choice: u64 = 0
+  rule: u64 = 3
+  rounded: bool = false
+}
+
+priv fn epoch_with_offset(mut vm: Vm, zone: Zone, date: IsoDate, time: Option<i64>, rule: OffsetRule) -> Span fails { Throw } {
+  let time = time ?? { return day_start(mut vm, zone, date)? }
+  let civil = CivilTime { date, time }
+  if rule.source == .Wall || rule.rule == 2 { return zone_epoch(mut vm, zone, civil, rule.choice)? }
+  if rule.source == .Exact || rule.rule == 1 { return exact_epoch(mut vm, civil, rule.offset)? }
+  let days = days_of(date)
+  if days < -LAST_DAY || days > LAST_DAY { fail range_error(mut vm, "Time is outside the supported range") }
+  let utc = epoch_of(civil)
+  let possible = possible_epochs(mut vm, zone, civil)?
+  for epoch in possible {
+    let gap = minus_span(utc, epoch)
+    let offset = gap.seconds * BILLION + gap.nanos
+    if offset == rule.offset || rule.rounded && round_number(offset, 60_000_000_000, ROUND_HALF_EXPAND) == rule.offset { return epoch }
+  }
+  if rule.rule == 3 { fail range_error(mut vm, "Offset ${offset_text(rule.offset)} is invalid for ${civil_text(civil, PRECISION_AUTO)} in ${zone_text(zone)}") }
+  choose_epoch(mut vm, possible, zone, civil, rule.choice)?
+}

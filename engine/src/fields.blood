@@ -1,0 +1,376 @@
+namespace ichor
+
+priv const FIELD_NAMES: [str; 14] = [
+  "day",
+  "era",
+  "eraYear",
+  "hour",
+  "microsecond",
+  "millisecond",
+  "minute",
+  "month",
+  "monthCode",
+  "nanosecond",
+  "offset",
+  "second",
+  "timeZone",
+  "year",
+]
+
+priv const FIELD_DAY: u64 = 0
+
+priv const FIELD_ERA: u64 = 1
+
+priv const FIELD_ERA_YEAR: u64 = 2
+
+priv const FIELD_HOUR: u64 = 3
+
+priv const FIELD_MICROSECOND: u64 = 4
+
+priv const FIELD_MILLISECOND: u64 = 5
+
+priv const FIELD_MINUTE: u64 = 6
+
+priv const FIELD_MONTH: u64 = 7
+
+priv const FIELD_CODE: u64 = 8
+
+priv const FIELD_NANOSECOND: u64 = 9
+
+priv const FIELD_OFFSET: u64 = 10
+
+priv const FIELD_SECOND: u64 = 11
+
+priv const FIELD_ZONE: u64 = 12
+
+priv const FIELD_YEAR: u64 = 13
+
+priv const DATE_FIELDS: u32 = 0x2181
+
+priv const MONTH_FIELDS: u32 = 0x2180
+
+priv const TIME_FIELDS: u32 = 0x0a78
+
+priv const OFFSET_FIELDS: u32 = 0x0400
+
+priv const ZONE_FIELDS: u32 = 0x1000
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum Demand { Nothing, Something, Zone }
+
+priv struct Fields {
+  present: u32 = 0
+  values: [i64; 14] = [0; 14]
+  era: str = ""
+  zone: Zone = Zone {}
+}
+
+priv fn field_bit(field: u64) -> u32 { 1u32 << field.to_u32() }
+
+priv fn has_field(fields: Fields, field: u64) -> bool { fields.present & field_bit(field) != 0 }
+
+priv fn set_field(mut fields: Fields, field: u64, value: i64) {
+  fields.present |= field_bit(field)
+  fields.values[field] = value
+}
+
+priv fn read_property(mut vm: Vm, object: Value, name: str) -> Value fails { Throw } {
+  if object == UNDEFINED { return UNDEFINED }
+  let key = vm.heap.name(name)
+  get(mut vm, object, key)?
+}
+
+priv fn whole_number(mut vm: Vm, value: Value, name: str) -> i64 fails { Throw } {
+  let number = to_number(mut vm, value)?
+  if !number.is_finite() { fail range_error(mut vm, "$name must be a finite number") }
+  let number = std.f64.trunc(number)
+  if std.f64.abs(number) <= 1000000000.0 { return number.to_i64() }
+  let rest = remainder(number, 400.0).to_i64()
+  if number > 0.0 { 1_000_000_000 + rest } else { rest - 1_000_000_000 }
+}
+
+priv fn read_fields(mut vm: Vm, calendar: Calendar, object: Value, wanted: u32, demand: Demand) -> Fields fails { Throw } {
+  let wanted = if wanted & field_bit(FIELD_YEAR) != 0 && has_eras(calendar) { wanted | field_bit(FIELD_ERA) | field_bit(FIELD_ERA_YEAR) } else { wanted }
+  let fields = Fields {}
+  for i in 0..FIELD_NAMES.len() {
+    if wanted & field_bit(i) == 0 { continue }
+    let name = FIELD_NAMES[i]
+    let value = read_property(mut vm, object, name)?
+    if value == UNDEFINED {
+      if i == FIELD_ZONE && demand == .Zone { fail type_error(mut vm, "timeZone is required") }
+      continue
+    }
+    fields.present |= field_bit(i)
+    match i {
+      1 => { fields.era = std.text.from_utf8_lossy(to_utf8(mut vm, value)?) }
+      8 => { fields.values[i] = read_month_code(mut vm, value)? }
+      10 => { fields.values[i] = read_offset_field(mut vm, value)? }
+      12 => { fields.zone = to_zone(mut vm, value)? }
+      _ => { fields.values[i] = whole_number(mut vm, value, name)? }
+    }
+    if (i == FIELD_DAY || i == FIELD_MONTH) && fields.values[i] < 1 { fail range_error(mut vm, "$name must be positive") }
+  }
+  if demand == .Something && fields.present == 0 { fail type_error(mut vm, "No Temporal fields were found") }
+  fields
+}
+
+priv fn read_string(mut vm: Vm, value: Value, name: str) -> Vec<u8> fails { Throw } {
+  let value = to_primitive(mut vm, value, .String)?
+  if !value.is_string() { fail type_error(mut vm, "$name must be a string") }
+  vm.heap.text(value)
+}
+
+priv fn read_month_code(mut vm: Vm, value: Value) -> i64 fails { Throw } {
+  let text = read_string(mut vm, value, "monthCode")?
+  let leap = text.len() == 4 && text[3] == 'L'
+  if (text.len() == 3 || leap) && text[0] == 'M' && is_digit(text[1]) && is_digit(text[2]) {
+    let number = (text[1] - '0').to_i64() * 10 + (text[2] - '0').to_i64()
+    if number > 0 || leap { return month_code(number, leap) }
+  }
+  fail range_error(mut vm, "Invalid month code: ${std.text.from_utf8_lossy(text)}")
+}
+
+priv fn read_offset_field(mut vm: Vm, value: Value) -> i64 fails { Throw } {
+  let text = read_string(mut vm, value, "offset")?
+  let offset = parse_offset(text) ?? fail range_error(mut vm, "Invalid offset: ${std.text.from_utf8_lossy(text)}")
+  offset.nanos
+}
+
+priv fn month_code(number: i64, leap: bool) -> i64 { number * 2 + (if leap { 1 } else { 0 }) }
+
+priv fn month_code_text(code: i64) -> str { "M${digits_text(code / 2, 2)}${if code % 2 == 1 { "L" } else { "" }}" }
+
+priv fn merge_fields(base: Fields, extra: Fields) -> Fields {
+  let months = field_bit(FIELD_MONTH) | field_bit(FIELD_CODE)
+  let years = field_bit(FIELD_YEAR) | field_bit(FIELD_ERA) | field_bit(FIELD_ERA_YEAR)
+  let dropped = extra.present | (if extra.present & months != 0 { months } else { 0 }) | (if extra.present & years != 0 { years } else { 0 })
+  let kept = base.present & ~dropped
+  let result = Fields { present: kept | extra.present, era: extra.era.clone(), zone: if has_field(extra, FIELD_ZONE) { extra.zone } else { base.zone } }
+  for i in 0..14 { result.values[i] = if extra.present & field_bit(i) != 0 { extra.values[i] } else { base.values[i] } }
+  result
+}
+
+priv fn date_fields(calendar: Calendar, date: IsoDate, wanted: u32) -> Fields {
+  let whole = calendar_date(calendar, date)
+  let fields = Fields {}
+  set_field(mut fields, FIELD_CODE, whole.code)
+  if wanted & field_bit(FIELD_DAY) != 0 { set_field(mut fields, FIELD_DAY, whole.day) }
+  if wanted & field_bit(FIELD_YEAR) != 0 { set_field(mut fields, FIELD_YEAR, whole.year) }
+  fields
+}
+
+priv const CLOCK_FIELDS: [u64; 6] = [3, 6, 11, 5, 4, 9]
+
+priv const CLOCK_LIMITS: [i64; 6] = [23, 59, 59, 999, 999, 999]
+
+priv fn set_clock(mut fields: Fields, time: i64) {
+  for i in 0..6 { set_field(mut fields, CLOCK_FIELDS[i], clock_part(time, UNIT_HOUR + i)) }
+}
+
+priv fn time_of_parts(mut vm: Vm, parts: [i64; 6], reject: bool) -> i64 fails { Throw } {
+  let result = parts
+  for i in 0..6 {
+    if parts[i] < 0 || parts[i] > CLOCK_LIMITS[i] {
+      if reject { fail range_error(mut vm, "${FIELD_NAMES[CLOCK_FIELDS[i]]} is out of range") }
+      result[i] = constrain(parts[i], 0, CLOCK_LIMITS[i])
+    }
+  }
+  clock_time(result)
+}
+
+priv fn time_of_fields(mut vm: Vm, fields: Fields, reject: bool) -> i64 fails { Throw } {
+  let parts: [i64; 6] = [0; 6]
+  for i in 0..6 { parts[i] = fields.values[CLOCK_FIELDS[i]] }
+  time_of_parts(mut vm, parts, reject)?
+}
+
+priv fn civil_of_fields(mut vm: Vm, calendar: Calendar, fields: Fields, reject: bool) -> CivilTime fails { Throw } {
+  let date = date_of_fields(mut vm, calendar, fields, reject)?
+  CivilTime { date, time: time_of_fields(mut vm, fields, reject)? }
+}
+
+priv fn read_options(mut vm: Vm, value: Value) -> Value fails { Throw } {
+  if value == UNDEFINED || value.is_object() { return value }
+  fail type_error(mut vm, "Options must be an object")
+}
+
+priv fn read_shorthand(mut vm: Vm, value: Value, name: str) -> Value fails { Throw } {
+  if value == UNDEFINED { fail type_error(mut vm, "$name is required") }
+  if !value.is_string() { return read_options(mut vm, value)? }
+  let object = new_object(mut vm, NULL)
+  hidden(mut vm, object, name, value)
+  object
+}
+
+priv fn read_choice(mut vm: Vm, options: Value, name: str, choices: [str], fallback: u64) -> u64 fails { Throw } {
+  let value = read_property(mut vm, options, name)?
+  if value == UNDEFINED { return fallback }
+  let text = std.text.from_utf8_lossy(to_utf8(mut vm, value)?)
+  for i in 0..choices.len() {
+    if text == choices[i] { return i }
+  }
+  fail range_error(mut vm, "Invalid value for $name: $text")
+}
+
+priv fn read_overflow(mut vm: Vm, options: Value) -> bool fails { Throw } {
+  let options = read_options(mut vm, options)?
+  read_reject(mut vm, options)?
+}
+
+priv fn read_reject(mut vm: Vm, options: Value) -> bool fails { Throw } {
+  read_choice(mut vm, options, "overflow", ["constrain", "reject"], 0)? == 1
+}
+
+priv fn read_disambiguation(mut vm: Vm, options: Value) -> u64 fails { Throw } {
+  read_choice(mut vm, options, "disambiguation", ["compatible", "earlier", "later", "reject"], 0)?
+}
+
+priv fn read_offset_rule(mut vm: Vm, options: Value, fallback: u64) -> u64 fails { Throw } {
+  read_choice(mut vm, options, "offset", ["prefer", "use", "ignore", "reject"], fallback)?
+}
+
+priv fn read_mode(mut vm: Vm, options: Value, fallback: u64) -> u64 fails { Throw } {
+  read_choice(mut vm, options, "roundingMode", ["ceil", "floor", "expand", "trunc", "halfCeil", "halfFloor", "halfExpand", "halfTrunc", "halfEven"], fallback)?
+}
+
+priv fn flip_mode(mode: u64) -> u64 {
+  match mode {
+    0 => ROUND_FLOOR
+    1 => ROUND_CEIL
+    4 => ROUND_HALF_FLOOR
+    5 => ROUND_HALF_CEIL
+    _ => mode
+  }
+}
+
+priv fn read_calendar_display(mut vm: Vm, options: Value) -> u64 fails { Throw } {
+  read_choice(mut vm, options, "calendarName", ["auto", "always", "never", "critical"], 0)?
+}
+
+priv const UNIT_NAMES: [str; 21] = [
+  "year",
+  "month",
+  "week",
+  "day",
+  "hour",
+  "minute",
+  "second",
+  "millisecond",
+  "microsecond",
+  "nanosecond",
+  "years",
+  "months",
+  "weeks",
+  "days",
+  "hours",
+  "minutes",
+  "seconds",
+  "milliseconds",
+  "microseconds",
+  "nanoseconds",
+  "auto",
+]
+
+priv fn read_unit(mut vm: Vm, options: Value, name: str) -> u64 fails { Throw } {
+  let choice = read_choice(mut vm, options, name, UNIT_NAMES, 21)?
+  if choice == 21 { UNIT_NONE } else if choice == 20 { UNIT_AUTO } else { choice % 10 }
+}
+
+priv fn read_required_unit(mut vm: Vm, options: Value, name: str) -> u64 fails { Throw } {
+  let unit = read_unit(mut vm, options, name)?
+  if unit == UNIT_NONE { fail range_error(mut vm, "$name is required") }
+  unit
+}
+
+priv fn check_unit(mut vm: Vm, unit: u64, first: u64, last: u64) fails { Throw } {
+  if unit == UNIT_NONE || unit >= first && unit <= last { return () }
+  fail range_error(mut vm, "Unit ${if unit == UNIT_AUTO { "auto" } else { UNIT_NAMES[unit] }} is not allowed here")
+}
+
+priv fn read_increment(mut vm: Vm, options: Value) -> i64 fails { Throw } {
+  let value = read_property(mut vm, options, "roundingIncrement")?
+  if value == UNDEFINED { return 1 }
+  let number = to_number(mut vm, value)?
+  if !number.is_finite() || number < 1.0 || std.f64.trunc(number) > 1000000000.0 { fail range_error(mut vm, "roundingIncrement is out of range") }
+  number.to_i64()
+}
+
+priv fn check_increment(mut vm: Vm, increment: i64, limit: i64, inclusive: bool) fails { Throw } {
+  if increment > (if inclusive { limit } else { limit - 1 }) || limit % increment != 0 { fail range_error(mut vm, "roundingIncrement must divide evenly into $limit") }
+}
+
+priv fn unit_limit(unit: u64) -> i64 {
+  match unit {
+    4 => 24
+    5 | 6 => 60
+    7 | 8 | 9 => 1000
+    _ => 1
+  }
+}
+
+priv fn read_digits_option(mut vm: Vm, options: Value) -> i64 fails { Throw } {
+  let value = read_property(mut vm, options, "fractionalSecondDigits")?
+  if value == UNDEFINED { return PRECISION_AUTO }
+  if !value.is_number() {
+    let text = std.text.from_utf8_lossy(to_utf8(mut vm, value)?)
+    if text == "auto" { return PRECISION_AUTO }
+    fail range_error(mut vm, "Invalid value for fractionalSecondDigits: $text")
+  }
+  let digits = std.f64.floor(value.to_double())
+  if !(digits >= 0.0 && digits <= 9.0) { fail range_error(mut vm, "fractionalSecondDigits must be between 0 and 9") }
+  digits.to_i64()
+}
+
+@derive(Copy)
+priv struct Precision {
+  digits: i64
+  step: Span
+  mode: u64
+}
+
+priv fn precision_of(unit: u64, digits: i64, mode: u64) -> Precision {
+  match unit {
+    5 => Precision { digits: PRECISION_MINUTE, step: unit_span(UNIT_MINUTE, 1), mode }
+    6 | 7 | 8 | 9 => Precision { digits: (unit - UNIT_SECOND).to_i64() * 3, step: unit_span(unit, 1), mode }
+    _ => {
+      if digits < 1 { return Precision { digits, step: unit_span(if digits == 0 { UNIT_SECOND } else { UNIT_NANOSECOND }, 1), mode } }
+      let step: i64 = 1
+      for _ in digits..9 { step *= 10 }
+      Precision { digits, step: new_span(0, step), mode }
+    }
+  }
+}
+
+priv fn read_precision(mut vm: Vm, options: Value, last: u64) -> Precision fails { Throw } {
+  let digits = read_digits_option(mut vm, options)?
+  let mode = read_mode(mut vm, options, ROUND_TRUNC)?
+  let unit = read_unit(mut vm, options, "smallestUnit")?
+  check_unit(mut vm, unit, last, UNIT_NANOSECOND)?
+  precision_of(unit, digits, mode)
+}
+
+@derive(Copy)
+priv struct Rounding {
+  largest: u64
+  smallest: u64
+  increment: i64 = 1
+  mode: u64 = 3
+}
+
+priv fn is_exact(rounding: Rounding) -> bool { rounding.smallest == UNIT_NANOSECOND && rounding.increment == 1 }
+
+priv fn read_difference(mut vm: Vm, options: Value, since: bool, first: u64, last: u64, smallest: u64, largest: u64) -> Rounding fails { Throw } {
+  let options = read_options(mut vm, options)?
+  let wide = read_unit(mut vm, options, "largestUnit")?
+  let increment = read_increment(mut vm, options)?
+  let mode = read_mode(mut vm, options, ROUND_TRUNC)?
+  let narrow = read_unit(mut vm, options, "smallestUnit")?
+  if wide != UNIT_AUTO { check_unit(mut vm, wide, first, last)? }
+  check_unit(mut vm, narrow, first, last)?
+  let narrow = if narrow == UNIT_NONE { smallest } else { narrow }
+  let wide = if wide >= UNIT_AUTO { std.num.min(largest, narrow) } else { wide }
+  if wide > narrow { fail range_error(mut vm, "largestUnit ${UNIT_NAMES[wide]} cannot be smaller than smallestUnit ${UNIT_NAMES[narrow]}") }
+  if narrow >= UNIT_HOUR { check_increment(mut vm, increment, unit_limit(narrow), false)? }
+  Rounding { largest: wide, smallest: narrow, increment, mode: if since { flip_mode(mode) } else { mode } }
+}

@@ -163,6 +163,12 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
     .RegExpFlag => regexp_flag(mut vm, call)?
     .DateConstructor => date_constructor(mut vm, call)?
     .DateNow => Value.number(std.f64.floor(vm.now))
+    .DateInstant => date_instant(mut vm, call)?
+    .TemporalConstructor => temporal_constructor(mut vm, call)?
+    .TemporalGet => temporal_get(mut vm, call)?
+    .TemporalStatic => temporal_static(mut vm, call)?
+    .TemporalCall => temporal_call(mut vm, call)?
+    .TemporalNow => temporal_now(mut vm, call)?
     .DateParse => {
       let text = to_utf8(mut vm, argument(vm, call, 0))?
       Value.number(parse_date(text, vm.zone))

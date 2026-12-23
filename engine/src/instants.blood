@@ -1,0 +1,307 @@
+namespace ichor
+
+@derive(Copy)
+priv struct OffsetText {
+  nanos: i64
+  seconds: bool
+}
+
+priv struct IsoText {
+  date: IsoDate
+  time: Option<i64> = .None
+  utc: bool = false
+  offset: Option<OffsetText> = .None
+  zone: str = ""
+  calendar: str = ""
+}
+
+priv fn peek_byte(reader: DateReader) -> u8 { if reader.at < reader.text.len() { reader.text[reader.at] } else { 0 } }
+
+priv fn is_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
+
+priv fn is_letter(byte: u8) -> bool { byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' }
+
+priv fn at_end(reader: DateReader) -> bool { reader.at == reader.text.len() }
+
+priv fn scan_number(mut reader: DateReader, count: u64) -> Option<i64> {
+  let value: i64 = 0
+  for _ in 0..count {
+    if !is_digit(peek_byte(reader)) { return .None }
+    value = value * 10 + (reader.text[reader.at] - '0').to_i64()
+    reader.at += 1
+  }
+  .Some(value)
+}
+
+priv fn scan_part(mut reader: DateReader, most: i64) -> Option<i64> {
+  let value = scan_number(mut reader, 2) ?? { return .None }
+  if value > most { .None } else { .Some(value) }
+}
+
+priv fn scan_fraction(mut reader: DateReader) -> Option<i64> {
+  if !eat_byte(mut reader, '.') && !eat_byte(mut reader, ',') { return .Some(0) }
+  let value: i64 = 0
+  let count: u64 = 0
+  while is_digit(peek_byte(reader)) {
+    if count == 9 { return .None }
+    value = value * 10 + (reader.text[reader.at] - '0').to_i64()
+    reader.at += 1
+    count += 1
+  }
+  if count == 0 { return .None }
+  for _ in count..9 { value *= 10 }
+  .Some(value)
+}
+
+@derive(Copy)
+priv struct ClockText {
+  time: i64
+  seconds: bool
+}
+
+priv fn scan_clock(mut reader: DateReader, most: i64) -> Option<ClockText> {
+  let hour = scan_part(mut reader, 23) ?? { return .None }
+  let separated = eat_byte(mut reader, ':')
+  if !separated && !is_digit(peek_byte(reader)) { return .Some(ClockText { time: hour * 3600 * BILLION, seconds: false }) }
+  let minute = scan_part(mut reader, 59) ?? { return .None }
+  let total = (hour * 60 + minute) * 60
+  let more = if separated { eat_byte(mut reader, ':') } else { is_digit(peek_byte(reader)) }
+  if !more { return .Some(ClockText { time: total * BILLION, seconds: false }) }
+  let second = scan_part(mut reader, most) ?? { return .None }
+  let fraction = scan_fraction(mut reader) ?? { return .None }
+  .Some(ClockText { time: (total + std.num.min(second, 59)) * BILLION + fraction, seconds: true })
+}
+
+priv fn scan_offset(mut reader: DateReader) -> Option<OffsetText> {
+  let negative = eat_byte(mut reader, '-')
+  if !negative && !eat_byte(mut reader, '+') { return .None }
+  let clock = scan_clock(mut reader, 59) ?? { return .None }
+  .Some(OffsetText { nanos: if negative { -clock.time } else { clock.time }, seconds: clock.seconds })
+}
+
+priv fn scan_year(mut reader: DateReader) -> Option<i64> {
+  let negative = eat_byte(mut reader, '-')
+  if !negative && !eat_byte(mut reader, '+') { return scan_number(mut reader, 4) }
+  let year = scan_number(mut reader, 6) ?? { return .None }
+  if negative && year == 0 { .None } else if negative { .Some(-year) } else { .Some(year) }
+}
+
+priv fn is_zone_text(text: [u8]) -> bool {
+  if text.is_empty() { return false }
+  if text[0] == '+' || text[0] == '-' { return zone_minutes(text) is .Some(_) }
+  let start = true
+  for byte in text {
+    if byte == '/' {
+      if start { return false }
+      start = true
+      continue
+    }
+    let leading = is_letter(byte) || byte == '.' || byte == '_'
+    if !leading && (start || !is_digit(byte) && byte != '-' && byte != '+') { return false }
+    start = false
+  }
+  !start
+}
+
+priv fn zone_minutes(text: [u8]) -> Option<i64> {
+  let reader = DateReader { text: text.to_vec(), at: 0 }
+  let offset = scan_offset(mut reader) ?? { return .None }
+  if offset.seconds || !at_end(reader) { return .None }
+  .Some(offset.nanos / 60_000_000_000)
+}
+
+priv fn is_note(key: [u8], value: [u8]) -> bool {
+  if key.is_empty() || value.is_empty() { return false }
+  for i in 0..key.len() {
+    let leading = key[i] >= 'a' && key[i] <= 'z' || key[i] == '_'
+    if !leading && (i == 0 || !is_digit(key[i]) && key[i] != '-') { return false }
+  }
+  let start = true
+  for byte in value {
+    if byte == '-' {
+      if start { return false }
+      start = true
+      continue
+    }
+    if !is_letter(byte) && !is_digit(byte) { return false }
+    start = false
+  }
+  !start
+}
+
+priv fn scan_notes(mut reader: DateReader, mut result: IsoText) -> bool {
+  let first = true
+  let known = false
+  let critical_calendar = false
+  while eat_byte(mut reader, '[') {
+    let critical = eat_byte(mut reader, '!')
+    let start = reader.at
+    while !at_end(reader) && peek_byte(reader) != ']' { reader.at += 1 }
+    if at_end(reader) { return false }
+    let text = reader.text[start..reader.at].to_vec()
+    reader.at += 1
+    let split = text.index_of('=') ?? text.len()
+    if split == text.len() {
+      if !first || !is_zone_text(text) { return false }
+      result.zone = std.text.from_utf8_lossy(text)
+    } else {
+      let key = text[0..split]
+      let value = text[split + 1..text.len()]
+      if !is_note(key, value) { return false }
+      if key == b"u-ca" {
+        if known {
+          if critical || critical_calendar { return false }
+        } else {
+          known = true
+          critical_calendar = critical
+          result.calendar = std.text.from_utf8_lossy(value)
+        }
+      } else if critical { return false }
+    }
+    first = false
+  }
+  at_end(reader)
+}
+
+priv fn parse_civil(text: [u8]) -> Option<IsoText> {
+  let reader = DateReader { text: text.to_vec(), at: 0 }
+  let year = scan_year(mut reader) ?? { return .None }
+  let separated = eat_byte(mut reader, '-')
+  let month = scan_part(mut reader, 12) ?? { return .None }
+  if separated != eat_byte(mut reader, '-') { return .None }
+  let day = scan_part(mut reader, 31) ?? { return .None }
+  let date = IsoDate { year, month, day }
+  if !is_date(date) { return .None }
+  let result = IsoText { date }
+  if eat_byte(mut reader, 'T') || eat_byte(mut reader, 't') || eat_byte(mut reader, ' ') {
+    if !scan_rest(mut reader, mut result) { return .None }
+  }
+  if scan_notes(mut reader, mut result) { .Some(result) } else { .None }
+}
+
+priv fn scan_rest(mut reader: DateReader, mut result: IsoText) -> bool {
+  let clock = scan_clock(mut reader, 60) ?? { return false }
+  result.time = .Some(clock.time)
+  result.utc = eat_byte(mut reader, 'Z') || eat_byte(mut reader, 'z')
+  if !result.utc && (peek_byte(reader) == '+' || peek_byte(reader) == '-') {
+    result.offset = scan_offset(mut reader)
+    return result.offset is .Some(_)
+  }
+  true
+}
+
+priv fn ascii_lower(text: [u8]) -> str {
+  let result = text.to_vec()
+  for i in 0..result.len() { if result[i] >= 'A' && result[i] <= 'Z' { result[i] += 32 } }
+  std.text.from_utf8_lossy(result)
+}
+
+priv fn is_plain_calendar(name: str) -> bool { name.is_empty() || ascii_lower(std.bytes.of_str(name)) == "iso8601" }
+
+priv fn parse_short_month(text: [u8]) -> Option<IsoText> {
+  let reader = DateReader { text: text.to_vec(), at: 0 }
+  let year = scan_year(mut reader) ?? { return .None }
+  let _ = eat_byte(mut reader, '-')
+  let month = scan_part(mut reader, 12) ?? { return .None }
+  if month == 0 { return .None }
+  let result = IsoText { date: IsoDate { year, month, day: 1 } }
+  if scan_notes(mut reader, mut result) && is_plain_calendar(result.calendar) { .Some(result) } else { .None }
+}
+
+priv fn parse_short_day(text: [u8]) -> Option<IsoText> {
+  let reader = DateReader { text: text.to_vec(), at: 0 }
+  if eat_byte(mut reader, '-') && !eat_byte(mut reader, '-') { return .None }
+  let month = scan_part(mut reader, 12) ?? { return .None }
+  let _ = eat_byte(mut reader, '-')
+  let day = scan_part(mut reader, 31) ?? { return .None }
+  let result = IsoText { date: IsoDate { year: 1972, month, day } }
+  if is_date(result.date) && scan_notes(mut reader, mut result) && is_plain_calendar(result.calendar) { .Some(result) } else { .None }
+}
+
+priv fn parse_month_text(text: [u8]) -> Option<IsoText> {
+  if parse_short_month(text) is .Some(result) { return .Some(result) }
+  let result = parse_civil(text) ?? { return .None }
+  if result.utc { .None } else { .Some(result) }
+}
+
+priv fn parse_day_text(text: [u8]) -> Option<IsoText> {
+  if parse_short_day(text) is .Some(result) { return .Some(result) }
+  let result = parse_civil(text) ?? { return .None }
+  if result.utc { .None } else { .Some(result) }
+}
+
+priv fn has_time_mark(text: [u8]) -> bool {
+  for i in 2..text.len() {
+    if (text[i - 2] == 'T' || text[i - 2] == 't' || text[i - 2] == ' ') && is_digit(text[i - 1]) && is_digit(text[i]) { return true }
+  }
+  false
+}
+
+priv fn parse_bare_clock(text: [u8]) -> Option<IsoText> {
+  let reader = DateReader { text: text.to_vec(), at: 0 }
+  let _ = eat_byte(mut reader, 'T') || eat_byte(mut reader, 't')
+  let result = IsoText { date: IsoDate { year: 1970, month: 1, day: 1 } }
+  if scan_rest(mut reader, mut result) && scan_notes(mut reader, mut result) { .Some(result) } else { .None }
+}
+
+priv fn parse_clock_text(text: [u8]) -> Option<IsoText> {
+  let result = parse_bare_clock(text) ?? { parse_civil(text) ?? { return .None } }
+  if result.utc || result.time is .None { return .None }
+  if !has_time_mark(text) && (parse_short_day(text) is .Some(_) || parse_short_month(text) is .Some(_)) { return .None }
+  .Some(result)
+}
+
+priv fn parse_offset(text: [u8]) -> Option<OffsetText> {
+  let reader = DateReader { text: text.to_vec(), at: 0 }
+  let offset = scan_offset(mut reader) ?? { return .None }
+  if at_end(reader) { .Some(offset) } else { .None }
+}
+
+priv fn parse_period(text: [u8]) -> Option<[f64; 10]> {
+  let reader = DateReader { text: text.to_vec(), at: 0 }
+  let negative = eat_byte(mut reader, '-')
+  if !negative { let _ = eat_byte(mut reader, '+') }
+  if !eat_byte(mut reader, 'P') && !eat_byte(mut reader, 'p') { return .None }
+  let fields: [f64; 10] = [0.0; 10]
+  let names = b"YMWDHMS"
+  let next: u64 = 0
+  let timed = false
+  let any = false
+  let done = false
+  while !at_end(reader) {
+    if done { return .None }
+    if !timed && (eat_byte(mut reader, 'T') || eat_byte(mut reader, 't')) {
+      timed = true
+      any = false
+      next = UNIT_HOUR
+    }
+    let start = reader.at
+    while is_digit(peek_byte(reader)) { reader.at += 1 }
+    if reader.at == start { return .None }
+    let value = parse_float(reader.text[start..reader.at])
+    let mark = reader.at
+    let fraction = scan_fraction(mut reader) ?? { return .None }
+    let fractional = reader.at != mark
+    let letter = peek_byte(reader)
+    let letter = if letter >= 'a' { letter - 32 } else { letter }
+    let last: u64 = if timed { 7 } else { 4 }
+    while next < last && names[next] != letter { next += 1 }
+    if next >= last || fractional && !timed { return .None }
+    reader.at += 1
+    fields[next] = value
+    if fractional {
+      done = true
+      let excess = fraction * (if next == UNIT_HOUR { 3600 } else if next == UNIT_MINUTE { 60 } else { 1 })
+      fields[9] = (excess % 1000).to_f64()
+      fields[8] = (excess / 1000 % 1000).to_f64()
+      fields[7] = (excess / 1_000_000 % 1000).to_f64()
+      if next < UNIT_SECOND { fields[6] = (excess / BILLION % 60).to_f64() }
+      if next < UNIT_MINUTE { fields[5] = (excess / (BILLION * 60)).to_f64() }
+    }
+    next += 1
+    any = true
+  }
+  if !any { return .None }
+  if negative { for i in 0..10 { fields[i] = -fields[i] } }
+  .Some(fields)
+}

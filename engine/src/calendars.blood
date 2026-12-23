@@ -1,0 +1,116 @@
+namespace ichor
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum Calendar { Iso }
+
+priv struct CalendarDate {
+  year: i64
+  month: i64
+  day: i64
+  code: i64
+  era: str = ""
+  era_year: i64 = 0
+}
+
+priv fn calendar_of_text(text: [u8]) -> Option<Calendar> {
+  match ascii_lower(text) {
+    "iso8601" => .Some(.Iso)
+    _ => .None
+  }
+}
+
+priv fn calendar_text(_calendar: Calendar) -> str { "iso8601" }
+
+priv fn has_eras(calendar: Calendar) -> bool { calendar != .Iso }
+
+priv fn calendar_date(_calendar: Calendar, date: IsoDate) -> CalendarDate {
+  CalendarDate { year: date.year, month: date.month, day: date.day, code: month_code(date.month, false) }
+}
+
+priv fn calendar_month_length(_calendar: Calendar, date: IsoDate) -> i64 { month_length(date.year, date.month) }
+
+priv fn calendar_year_length(_calendar: Calendar, date: IsoDate) -> i64 { if is_leap(date.year) { 366 } else { 365 } }
+
+priv fn calendar_year_months(_calendar: Calendar, _date: IsoDate) -> i64 { 12 }
+
+priv fn calendar_year_day(_calendar: Calendar, date: IsoDate) -> i64 { year_day(date) }
+
+priv fn is_calendar_leap(_calendar: Calendar, date: IsoDate) -> bool { is_leap(date.year) }
+
+priv fn resolve_month(mut vm: Vm, fields: Fields) -> i64 fails { Throw } {
+  if !has_field(fields, FIELD_CODE) {
+    if !has_field(fields, FIELD_MONTH) { fail type_error(mut vm, "month or monthCode is required") }
+    return fields.values[FIELD_MONTH]
+  }
+  let code = fields.values[FIELD_CODE]
+  let month = code / 2
+  if code % 2 == 1 || month > 12 { fail range_error(mut vm, "Month ${month_code_text(code)} does not exist in this calendar") }
+  if has_field(fields, FIELD_MONTH) && fields.values[FIELD_MONTH] != month { fail range_error(mut vm, "month and monthCode must agree") }
+  month
+}
+
+priv fn regulate_date(mut vm: Vm, date: IsoDate, reject: bool) -> IsoDate fails { Throw } {
+  if !reject { return constrain_date(date) }
+  if !is_date(date) { fail range_error(mut vm, "Invalid date: ${civil_date_text(date)}") }
+  date
+}
+
+priv fn require_fields(mut vm: Vm, fields: Fields, year: bool, day: bool) fails { Throw } {
+  if year && !has_field(fields, FIELD_YEAR) { fail type_error(mut vm, "year is required") }
+  if day && !has_field(fields, FIELD_DAY) { fail type_error(mut vm, "day is required") }
+}
+
+priv fn date_of_fields(mut vm: Vm, _calendar: Calendar, fields: Fields, reject: bool) -> IsoDate fails { Throw } {
+  require_fields(mut vm, fields, true, true)?
+  let month = resolve_month(mut vm, fields)?
+  let date = regulate_date(mut vm, IsoDate { year: fields.values[FIELD_YEAR], month, day: fields.values[FIELD_DAY] }, reject)?
+  check_date(mut vm, date)?
+}
+
+priv fn month_of_fields(mut vm: Vm, _calendar: Calendar, fields: Fields, reject: bool) -> IsoDate fails { Throw } {
+  require_fields(mut vm, fields, true, false)?
+  let month = resolve_month(mut vm, fields)?
+  let date = regulate_date(mut vm, IsoDate { year: fields.values[FIELD_YEAR], month, day: 1 }, reject)?
+  check_month(mut vm, date)?
+}
+
+priv fn day_of_fields(mut vm: Vm, _calendar: Calendar, fields: Fields, reject: bool) -> IsoDate fails { Throw } {
+  require_fields(mut vm, fields, false, true)?
+  let month = resolve_month(mut vm, fields)?
+  let year = if has_field(fields, FIELD_YEAR) { fields.values[FIELD_YEAR] } else { 1972 }
+  let date = regulate_date(mut vm, IsoDate { year, month, day: fields.values[FIELD_DAY] }, reject)?
+  IsoDate { year: 1972, month: date.month, day: date.day }
+}
+
+priv fn calendar_add(mut vm: Vm, _calendar: Calendar, date: IsoDate, span: DateSpan, reject: bool) -> IsoDate fails { Throw } {
+  let month = balance_month(date.year + span.years, date.month + span.months)
+  let start = regulate_date(mut vm, IsoDate { year: month.year, month: month.month, day: date.day }, reject)?
+  check_date(mut vm, add_days(start, span.days + span.weeks * 7))?
+}
+
+priv fn surpasses(sign: i64, year: i64, month: i64, day: i64, target: IsoDate) -> bool {
+  let order = if year != target.year { year - target.year } else if month != target.month { month - target.month } else { day - target.day }
+  sign * order > 0
+}
+
+priv fn calendar_until(_calendar: Calendar, one: IsoDate, two: IsoDate, largest: u64) -> DateSpan {
+  let sign = -compare_dates(one, two)
+  if sign == 0 { return DateSpan {} }
+  if largest >= UNIT_WEEK {
+    let days = days_of(two) - days_of(one)
+    return if largest == UNIT_WEEK { DateSpan { weeks: days / 7, days: days % 7 } } else { DateSpan { days } }
+  }
+  let years = two.year - one.year
+  let years = if years != 0 && surpasses(sign, one.year + years, one.month, one.day, two) { years - sign } else { years }
+  let months: i64 = 0
+  while months < 12 && months > -12 {
+    let next = balance_month(one.year + years, one.month + months + sign)
+    if surpasses(sign, next.year, next.month, one.day, two) { break }
+    months += sign
+  }
+  let middle = balance_month(one.year + years, one.month + months)
+  let start = constrain_date(IsoDate { year: middle.year, month: middle.month, day: one.day })
+  let days = days_of(two) - days_of(start)
+  if largest == UNIT_MONTH { DateSpan { months: months + years * 12, days } } else { DateSpan { years, months, days } }
+}

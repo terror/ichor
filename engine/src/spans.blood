@@ -1,0 +1,224 @@
+namespace ichor
+
+priv const BILLION: i64 = 1_000_000_000
+
+priv const DAY_NANOS: i64 = 86_400_000_000_000
+
+priv const MOST_SECONDS: i64 = 9_007_199_254_740_992
+
+priv const EPOCH_LIMIT: i64 = 8_640_000_000_000
+
+@derive(Copy, Eq)
+priv struct Span {
+  seconds: i64 = 0
+  nanos: i64 = 0
+}
+
+priv const UNIT_YEAR: u64 = 0
+
+priv const UNIT_MONTH: u64 = 1
+
+priv const UNIT_WEEK: u64 = 2
+
+priv const UNIT_DAY: u64 = 3
+
+priv const UNIT_HOUR: u64 = 4
+
+priv const UNIT_MINUTE: u64 = 5
+
+priv const UNIT_SECOND: u64 = 6
+
+priv const UNIT_MILLISECOND: u64 = 7
+
+priv const UNIT_MICROSECOND: u64 = 8
+
+priv const UNIT_NANOSECOND: u64 = 9
+
+priv const UNIT_AUTO: u64 = 10
+
+priv const UNIT_NONE: u64 = 11
+
+priv const ROUND_CEIL: u64 = 0
+
+priv const ROUND_FLOOR: u64 = 1
+
+priv const ROUND_EXPAND: u64 = 2
+
+priv const ROUND_TRUNC: u64 = 3
+
+priv const ROUND_HALF_CEIL: u64 = 4
+
+priv const ROUND_HALF_FLOOR: u64 = 5
+
+priv const ROUND_HALF_EXPAND: u64 = 6
+
+priv const ROUND_HALF_TRUNC: u64 = 7
+
+priv fn floor_quotient(a: i64, b: i64) -> i64 {
+  let quotient = a / b
+  if a % b != 0 && (a < 0) != (b < 0) { quotient - 1 } else { quotient }
+}
+
+priv fn floor_rest(a: i64, b: i64) -> i64 { a - floor_quotient(a, b) * b }
+
+priv fn sign_of(value: i64) -> i64 { if value > 0 { 1 } else if value < 0 { -1 } else { 0 } }
+
+priv fn new_span(seconds: i64, nanos: i64) -> Span {
+  let carry = floor_quotient(nanos, BILLION)
+  Span { seconds: seconds + carry, nanos: nanos - carry * BILLION }
+}
+
+priv fn plus_span(a: Span, b: Span) -> Span { new_span(a.seconds + b.seconds, a.nanos + b.nanos) }
+
+priv fn negate_span(span: Span) -> Span { new_span(-span.seconds, -span.nanos) }
+
+priv fn minus_span(a: Span, b: Span) -> Span { new_span(a.seconds - b.seconds, a.nanos - b.nanos) }
+
+priv fn compare_spans(a: Span, b: Span) -> i64 {
+  if a.seconds != b.seconds { sign_of(a.seconds - b.seconds) } else { sign_of(a.nanos - b.nanos) }
+}
+
+priv fn span_sign(span: Span) -> i64 { compare_spans(span, Span {}) }
+
+priv fn span_size(span: Span) -> Span { if span.seconds < 0 { negate_span(span) } else { span } }
+
+priv fn is_span_valid(span: Span) -> bool { span_size(span).seconds < MOST_SECONDS }
+
+priv fn is_epoch_valid(epoch: Span) -> bool {
+  epoch.seconds >= -EPOCH_LIMIT && (epoch.seconds < EPOCH_LIMIT || epoch.seconds == EPOCH_LIMIT && epoch.nanos == 0)
+}
+
+priv fn days_span(days: i64) -> Span { Span { seconds: days * 86400, nanos: 0 } }
+
+priv fn unit_span(unit: u64, count: i64) -> Span {
+  match unit {
+    0 | 1 | 2 | 3 => Span { seconds: 86400 * count, nanos: 0 }
+    4 => Span { seconds: 3600 * count, nanos: 0 }
+    5 => Span { seconds: 60 * count, nanos: 0 }
+    6 => Span { seconds: count, nanos: 0 }
+    7 => new_span(0, count * 1_000_000)
+    8 => new_span(0, count * 1000)
+    _ => new_span(0, count)
+  }
+}
+
+@derive(Copy)
+priv struct SpanRest {
+  rest: Span
+  odd: bool
+}
+
+priv fn span_rest(size: Span, step: Span) -> SpanRest {
+  if step.nanos == 0 {
+    return SpanRest {
+      rest: Span { seconds: size.seconds % step.seconds, nanos: size.nanos },
+      odd: size.seconds / step.seconds % 2 != 0,
+    }
+  }
+  let divisor = (step.seconds * BILLION + step.nanos).to_u64()
+  let wide = std.u64.mul_wide(size.seconds.to_u64(), BILLION.to_u64())
+  let low = std.u64.wrapping_add(wide.lo, size.nanos.to_u64())
+  let high = if low < wide.lo { wide.hi + 1 } else { wide.hi }
+  let (quotient, rest) = std.u64.div_rem_wide(std.u64.Wide { hi: high % divisor, lo: low }, divisor) ?? (0u64, 0u64)
+  SpanRest { rest: new_span(0, rest.to_i64()), odd: quotient % 2 != 0 }
+}
+
+priv fn rounds_away(mode: u64, negative: bool, half: i64, odd: bool) -> bool {
+  match mode {
+    0 => !negative
+    1 => negative
+    2 => true
+    3 => false
+    _ => if half != 0 { half > 0 } else {
+      match mode {
+        4 => !negative
+        5 => negative
+        6 => true
+        7 => false
+        _ => odd
+      }
+    }
+  }
+}
+
+priv fn round_span(span: Span, step: Span, mode: u64) -> Span {
+  let negative = span.seconds < 0
+  let size = span_size(span)
+  let part = span_rest(size, step)
+  if span_sign(part.rest) == 0 { return span }
+  let half = compare_spans(plus_span(part.rest, part.rest), step)
+  let low = minus_span(size, part.rest)
+  let result = if rounds_away(mode, negative, half, part.odd) { plus_span(low, step) } else { low }
+  if negative { negate_span(result) } else { result }
+}
+
+priv fn round_epoch(epoch: Span, step: Span, mode: u64) -> Span {
+  let negative = epoch.seconds < 0
+  let part = span_rest(span_size(epoch), step)
+  if span_sign(part.rest) == 0 { return epoch }
+  let rest = if negative { minus_span(step, part.rest) } else { part.rest }
+  let low = minus_span(epoch, rest)
+  let half = compare_spans(plus_span(rest, rest), step)
+  if rounds_away(mode, false, half, part.odd != negative) { plus_span(low, step) } else { low }
+}
+
+priv fn round_number(value: i64, step: i64, mode: u64) -> i64 {
+  let size = if value < 0 { -value } else { value }
+  let rest = size % step
+  if rest == 0 { return value }
+  let low = size - rest
+  let result = if rounds_away(mode, value < 0, sign_of(rest * 2 - step), size / step % 2 != 0) { low + step } else { low }
+  if value < 0 { -result } else { result }
+}
+
+priv fn span_big(span: Span) -> std.bigint.BigInt {
+  std.bigint.BigInt.from_i64(span.seconds).mul(std.bigint.BigInt.from_i64(BILLION)).add(std.bigint.BigInt.from_i64(span.nanos))
+}
+
+priv fn big_span(value: std.bigint.BigInt) -> Option<Span> {
+  if value.bit_len() > 90 { return .None }
+  let (quotient, rest) = value.div_rem(std.bigint.BigInt.from_i64(BILLION)) ?? { return .None }
+  .Some(new_span(quotient.to_i64_wrapping(), rest.to_i64_wrapping()))
+}
+
+priv fn big_ratio(numerator: std.bigint.BigInt, denominator: std.bigint.BigInt) -> f64 {
+  let negative = numerator.is_neg() != denominator.is_neg()
+  let numerator = numerator.abs()
+  let denominator = denominator.abs()
+  let gap = denominator.bit_len() + 66
+  let shift = if gap > numerator.bit_len() { gap - numerator.bit_len() } else { 0 }
+  let (quotient, rest) = numerator.shl(shift).div_rem(denominator) ?? { return std.f64.NAN }
+  let quotient = if rest.is_zero() { quotient } else { quotient.shl(1).add(std.bigint.BigInt.one()) }
+  let shift = if rest.is_zero() { shift } else { shift + 1 }
+  let result = quotient.to_f64()
+  let scale = std.f64.from_bits((1023 - shift) << 52)
+  if negative { -(result * scale) } else { result * scale }
+}
+
+priv fn span_total(span: Span, unit: u64) -> f64 { big_ratio(span_big(span), span_big(unit_span(unit, 1))) }
+
+priv fn span_count(size: Span, scale: i64) -> f64 {
+  let part = size.nanos / (BILLION / scale)
+  if size.seconds < 9_000_000_000 { return (size.seconds * scale + part).to_f64() }
+  std.bigint.BigInt.from_i64(size.seconds).mul(std.bigint.BigInt.from_i64(scale)).add(std.bigint.BigInt.from_i64(part)).to_f64()
+}
+
+priv fn fields_span(fields: [f64; 10], from: u64) -> Option<Span> {
+  let scales: [f64; 10] = [0.0, 0.0, 0.0, 86400.0, 3600.0, 60.0, 1.0, 1000.0, 1000000.0, 1000000000.0]
+  let total = Span {}
+  for i in from..10 {
+    let scale = scales[i]
+    let value = fields[i]
+    let limit = MOST_SECONDS.to_f64()
+    if i <= UNIT_SECOND {
+      if std.f64.abs(value * scale) > limit { return .None }
+      total = plus_span(total, Span { seconds: value.to_i64() * scale.to_i64(), nanos: 0 })
+    } else {
+      let rest = remainder(value, scale)
+      let whole = (value - rest) / scale
+      if std.f64.abs(whole) > limit { return .None }
+      total = plus_span(total, new_span(whole.to_i64(), rest.to_i64() * (BILLION / scale.to_i64())))
+    }
+  }
+  if is_span_valid(total) { .Some(total) } else { .None }
+}

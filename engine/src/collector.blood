@@ -233,6 +233,7 @@ priv fn sweep_objects(mut vm: Vm) -> u64 {
         vm.free_buffers.push(data.to_u32())
       }
       .TypedArray | .DataView => vm.free_views.push(data.to_u32())
+      .Temporal => drop_temporal(mut vm, data)
       _ => {}
     }
     let shape = vm.heap.objects[i].shape

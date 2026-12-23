@@ -1,0 +1,169 @@
+namespace ichor
+
+priv const FIRST_DAY: i64 = -100_000_001
+
+priv const LAST_DAY: i64 = 100_000_000
+
+priv const PRECISION_AUTO: i64 = -1
+
+priv const PRECISION_MINUTE: i64 = -2
+
+@derive(Copy, Eq)
+priv struct IsoDate {
+  year: i64
+  month: i64
+  day: i64
+}
+
+@derive(Copy, Eq)
+priv struct CivilTime {
+  date: IsoDate
+  time: i64 = 0
+}
+
+priv fn is_leap(year: i64) -> bool { year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) }
+
+priv fn month_length(year: i64, month: i64) -> i64 {
+  match month {
+    2 => if is_leap(year) { 29 } else { 28 }
+    4 | 6 | 9 | 11 => 30
+    _ => 31
+  }
+}
+
+priv fn is_date(date: IsoDate) -> bool {
+  date.month >= 1 && date.month <= 12 && date.day >= 1 && date.day <= month_length(date.year, date.month)
+}
+
+priv fn balance_month(year: i64, month: i64) -> IsoDate {
+  IsoDate { year: year + floor_quotient(month - 1, 12), month: floor_rest(month - 1, 12) + 1, day: 1 }
+}
+
+priv fn constrain(value: i64, low: i64, high: i64) -> i64 { std.num.min(high, std.num.max(low, value)) }
+
+priv fn constrain_date(date: IsoDate) -> IsoDate {
+  let month = constrain(date.month, 1, 12)
+  IsoDate { year: date.year, month, day: constrain(date.day, 1, month_length(date.year, month)) }
+}
+
+priv fn days_of(date: IsoDate) -> i64 {
+  let year = if date.month < 3 { date.year - 1 } else { date.year }
+  let era = floor_quotient(year, 400)
+  let of_era = year - era * 400
+  let shifted = (date.month + 9) % 12
+  era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + (153 * shifted + 2) / 5 + date.day - 1 - 719468
+}
+
+priv fn date_of(days: i64) -> IsoDate {
+  let shifted = days + 719468
+  let era = floor_quotient(shifted, 146097)
+  let of_era = shifted - era * 146097
+  let year = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+  let of_year = of_era - (365 * year + year / 4 - year / 100)
+  let month = (5 * of_year + 2) / 153
+  let day = of_year - (153 * month + 2) / 5 + 1
+  let month = if month < 10 { month + 3 } else { month - 9 }
+  IsoDate { year: year + era * 400 + (if month < 3 { 1 } else { 0 }), month, day }
+}
+
+priv fn add_days(date: IsoDate, days: i64) -> IsoDate { date_of(days_of(date) + days) }
+
+priv fn compare_dates(a: IsoDate, b: IsoDate) -> i64 {
+  if a.year != b.year { sign_of(a.year - b.year) } else if a.month != b.month { sign_of(a.month - b.month) } else { sign_of(a.day - b.day) }
+}
+
+priv fn compare_civil(a: CivilTime, b: CivilTime) -> i64 {
+  let order = compare_dates(a.date, b.date)
+  if order != 0 { order } else { sign_of(a.time - b.time) }
+}
+
+priv fn balance_civil(date: IsoDate, time: i64) -> CivilTime {
+  let days = floor_quotient(time, DAY_NANOS)
+  CivilTime { date: if days == 0 { date } else { add_days(date, days) }, time: time - days * DAY_NANOS }
+}
+
+priv fn epoch_of(civil: CivilTime) -> Span {
+  Span { seconds: days_of(civil.date) * 86400 + civil.time / BILLION, nanos: civil.time % BILLION }
+}
+
+priv fn civil_of(epoch: Span, offset: i64) -> CivilTime {
+  let local = new_span(epoch.seconds, epoch.nanos + offset)
+  let days = floor_quotient(local.seconds, 86400)
+  CivilTime { date: date_of(days), time: (local.seconds - days * 86400) * BILLION + local.nanos }
+}
+
+priv fn is_date_valid(date: IsoDate) -> bool {
+  let days = days_of(date)
+  days >= FIRST_DAY && days <= LAST_DAY
+}
+
+priv fn is_civil_valid(civil: CivilTime) -> bool {
+  is_date_valid(civil.date) && !(civil.time == 0 && days_of(civil.date) == FIRST_DAY)
+}
+
+priv fn is_month_valid(date: IsoDate) -> bool {
+  let month = date.year * 12 + date.month
+  month >= -271821 * 12 + 4 && month <= 275760 * 12 + 9
+}
+
+priv fn clock_time(parts: [i64; 6]) -> i64 {
+  ((parts[0] * 60 + parts[1]) * 60 + parts[2]) * BILLION + parts[3] * 1_000_000 + parts[4] * 1000 + parts[5]
+}
+
+priv fn clock_part(time: i64, unit: u64) -> i64 {
+  match unit {
+    4 => time / 3_600_000_000_000
+    5 => time / 60_000_000_000 % 60
+    6 => time / BILLION % 60
+    7 => time / 1_000_000 % 1000
+    8 => time / 1000 % 1000
+    _ => time % 1000
+  }
+}
+
+priv fn week_day(date: IsoDate) -> i64 { floor_rest(days_of(date) + 3, 7) + 1 }
+
+priv fn year_day(date: IsoDate) -> i64 { days_of(date) - days_of(IsoDate { year: date.year, month: 1, day: 1 }) + 1 }
+
+priv fn iso_week(date: IsoDate) -> IsoDate {
+  let thursday = add_days(date, 4 - week_day(date))
+  IsoDate { year: thursday.year, month: (year_day(thursday) - 1) / 7 + 1, day: 1 }
+}
+
+priv fn digits_text(value: i64, width: u64) -> str {
+  let text = "${value}"
+  let result = ""
+  push_zeros(mut result, width.to_i64() - text.len().to_i64())
+  result.push(text)
+  result
+}
+
+priv fn year_text(year: i64) -> str {
+  if year < 0 { "-${digits_text(-year, 6)}" } else if year > 9999 { "+${digits_text(year, 6)}" } else { digits_text(year, 4) }
+}
+
+priv fn civil_date_text(date: IsoDate) -> str { "${year_text(date.year)}-${digits_text(date.month, 2)}-${digits_text(date.day, 2)}" }
+
+priv fn fraction_text(nanos: i64, precision: i64) -> str {
+  if precision == 0 || precision < 0 && nanos == 0 { return "" }
+  let digits = digits_text(nanos, 9)
+  let length = if precision > 0 { precision.to_u64() } else { 9u64 }
+  if precision < 0 { while digits.byte(length - 1) == '0' { length -= 1 } }
+  ".${digits[0..length]}"
+}
+
+priv fn clock_text(time: i64, precision: i64) -> str {
+  let head = "${digits_text(clock_part(time, UNIT_HOUR), 2)}:${digits_text(clock_part(time, UNIT_MINUTE), 2)}"
+  if precision == PRECISION_MINUTE { return head }
+  "$head:${digits_text(clock_part(time, UNIT_SECOND), 2)}${fraction_text(time % BILLION, precision)}"
+}
+
+priv fn civil_text(civil: CivilTime, precision: i64) -> str { "${civil_date_text(civil.date)}T${clock_text(civil.time, precision)}" }
+
+priv fn offset_text(offset: i64) -> str {
+  let size = if offset < 0 { -offset } else { offset }
+  let precision = if size % 60_000_000_000 == 0 { PRECISION_MINUTE } else { PRECISION_AUTO }
+  "${if offset < 0 { "-" } else { "+" }}${clock_text(size, precision)}"
+}
+
+priv fn rounded_offset_text(offset: i64) -> str { offset_text(round_number(offset, 60_000_000_000, ROUND_HALF_EXPAND)) }

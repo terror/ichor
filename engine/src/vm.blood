@@ -173,6 +173,10 @@ pub linear struct Vm {
   pub can_block: bool = true
   priv views: Vec<View>
   priv free_views: Vec<u32>
+  priv temporals: Vec<Temporal>
+  priv free_temporals: Vec<u32>
+  priv periods: Vec<[f64; 10]>
+  priv free_periods: Vec<u32>
   priv coroutines: Vec<Coroutine>
   priv promises: Vec<Promise>
   priv tables: Vec<Table>
