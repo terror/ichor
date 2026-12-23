@@ -8,6 +8,7 @@ on:
     branches:
     - '*'
   workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -37,6 +38,7 @@ jobs:
       run: |
         ./bin/windows compile ichor.shell.main objects/shell
         ./bin/windows compile ichor.test262.main objects/test262
+        ./bin/windows compile ichor.fuzz.main objects/fuzz
 
     - uses: actions/upload-artifact@v4
       with:
@@ -63,6 +65,7 @@ jobs:
         mkdir -p vendor
         ./bin/windows link objects/shell vendor/ichor.exe
         ./bin/windows link objects/test262 vendor/ichor-test262.exe
+        ./bin/windows link objects/fuzz vendor/ichor-fuzz.exe
 
     - name: Package
       run: ./bin/package x86_64-pc-windows-msvc
@@ -77,3 +80,10 @@ jobs:
       run: |
         just fetch-test262
         ./vendor/ichor-test262.exe run vendor/test262 test262/failures.txt language built-ins annexB intl402 staging harness
+        ./vendor/ichor-test262.exe compiled vendor/test262 test262/failures.txt language built-ins annexB intl402 staging harness
+
+    - name: Fuzz
+      run: |
+        ./vendor/ichor-fuzz.exe run 1 500
+        ./vendor/ichor-fuzz.exe laws 1 50 fuzz/laws.js
+        ./vendor/ichor-fuzz.exe synthesized fuzz/synthesized.txt fuzz/assertions.js
