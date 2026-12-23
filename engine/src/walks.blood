@@ -302,7 +302,7 @@ priv fn begin_algebra(mut vm: Vm, base: u64, kind: u8) -> bool fails { Throw } {
   let probing = kind == 4 || (kind == 1 || kind == 2 || kind == 6) && own <= size
   vm.stack[base + CALLBACK] = has
   vm.stack[base + LIST] = Value.boolean(probing)
-  if probing { vm.stack[base + ITERATOR] = table_iterator(mut vm, this, 0) } else {
+  if !probing {
     let iterator = invoke(mut vm, keys, other, [])?
     if !iterator.is_object() { fail type_error(mut vm, "The keys method must return an object") }
     vm.stack[base + ITERATOR] = iterator
@@ -319,6 +319,7 @@ priv fn begin_algebra(mut vm: Vm, base: u64, kind: u8) -> bool fails { Throw } {
       }
     }
   }
+  if probing { vm.stack[base + ITERATOR] = table_iterator(mut vm, if kind == 2 { vm.stack[base + OUTPUT] } else { this }, 0) }
   false
 }
 

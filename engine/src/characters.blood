@@ -2,6 +2,8 @@ namespace ichor
 
 priv struct Characters {
   uppercase: Map<u32, Vec<u32>>
+  upper: Map<u32, u32>
+  lower: Map<u32, u32>
   cased: Vec<u32>
   ignorable: Vec<u32>
   composites: Map<u64, u32>
@@ -11,7 +13,7 @@ priv struct Characters {
 }
 
 pub fn Characters.new() -> Characters {
-  Characters { uppercase: Map.new(), cased: [], ignorable: [], composites: Map.new(), decompositions: Map.new(), compatible: Map.new(), classes: Map.new() }
+  Characters { uppercase: Map.new(), upper: Map.new(), lower: Map.new(), cased: [], ignorable: [], composites: Map.new(), decompositions: Map.new(), compatible: Map.new(), classes: Map.new() }
 }
 
 priv fn unpack_mappings(text: str) -> Map<u32, Vec<u32>> {
@@ -30,9 +32,22 @@ priv fn unpack_mappings(text: str) -> Map<u32, Vec<u32>> {
   result
 }
 
+priv fn unpack_pairs(text: str) -> Map<u32, u32> {
+  let numbers = unpack(text)
+  let result: Map<u32, u32> = Map.new()
+  let point: u32 = 0
+  for i in 0..numbers.len() / 2 {
+    point += numbers[i * 2]
+    result.insert(point, numbers[i * 2 + 1])
+  }
+  result
+}
+
 priv fn load_casing(mut tables: Characters) {
   if !tables.cased.is_empty() { return }
   tables.uppercase = unpack_mappings(LONG_UPPERCASE)
+  tables.upper = unpack_pairs(SIMPLE_UPPERCASE)
+  tables.lower = unpack_pairs(SIMPLE_LOWERCASE)
   tables.cased = unpack_bounds(CASED_RANGES)
   tables.ignorable = unpack_bounds(IGNORABLE_RANGES)
 }
@@ -185,14 +200,14 @@ priv fn change_case(mut vm: Vm, text: Value, upper: bool) -> Value {
     if upper && value >= 128 && vm.characters.uppercase.lookup(value) is .Some(mapped) {
       for point in mapped { push_unit(mut result, point) }
     } else if upper {
-      push_unit(mut result, upper_unit(value))
+      push_unit(mut result, vm.characters.upper.get(value) ?? value)
     } else if value == 0x130 {
       result.push('i')
       result.push(0x307)
     } else if value == 0x3a3 && is_final_sigma(vm.characters, points, i) {
       result.push(0x3c2)
     } else {
-      push_unit(mut result, lower_unit(value))
+      push_unit(mut result, vm.characters.lower.get(value) ?? value)
     }
   }
   vm.heap.string_of_units(move result)

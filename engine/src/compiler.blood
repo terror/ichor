@@ -63,6 +63,8 @@ priv struct FunctionState {
   initializer: bool = false
   tail: bool = false
   resources: u16 = 0
+  strict_parts: u32 = 0
+  crowded: bool = false
 }
 
 priv struct PrivateNames { names: Map<u32, u32> }
@@ -86,6 +88,7 @@ priv struct Compiler {
   environments: Map<u32, u32>
   hoisted: Map<u32, bool>
   opening: u32 = NOT_FOUND
+  reflects: bool = false
 }
 
 pub fn compile(move heap: Heap, move program: Program, move tree: ichor.syntax.Tree, name: str, module: u32, unit: Unit) -> (Heap, Program, Result<ModuleCode, CompileError>) {
@@ -98,7 +101,9 @@ pub fn compile(move heap: Heap, move program: Program, move tree: ichor.syntax.T
   let synthetic = scopes.variables.len().to_u32()
   let supers: Vec<u32> = []
   let assignments: Vec<u32> = []
+  let reflects = false
   for node in tree.nodes {
+    if node.kind == .Member && tree.node(node.b).kind == .Identifier && tree.node(node.b).a == ichor.syntax.ATOM_ARGUMENTS { reflects = true }
     let evaluates = node.kind == .Call && tree.node(node.a).kind == .Identifier && tree.node(node.a).a == ichor.syntax.ATOM_EVAL
     if node.kind == .Super || evaluates { supers.push(node.span.start) }
     if node.kind == .Assign || node.kind == .Update { assignments.push(node.span.start) }
@@ -124,6 +129,7 @@ pub fn compile(move heap: Heap, move program: Program, move tree: ichor.syntax.T
     cells: Map.new(),
     environments: Map.new(),
     hoisted,
+    reflects,
   }
   let failure: Option<CompileError> = try {
     match unit {
@@ -228,8 +234,8 @@ priv fn enter_function(mut c: Compiler, move code: Code) {
 priv fn leave_function(mut c: Compiler) -> u32 fails { CompileError } {
   let id = c.program.codes.len().to_u32()
   if c.states.try_pop() is .Some(state) {
-    let FunctionState { code, instructions, positions, constants, keys, .. } = move state
-    if code.registers > 60000 || constants.len() > 60000 || keys.len() > 60000 {
+    let FunctionState { code, instructions, positions, constants, keys, crowded, .. } = move state
+    if code.registers > 60000 || crowded || keys.len() > 60000 {
       fail CompileError { span: code.span, message: "Function is too large" }
     }
     let entry = c.program.instructions.len()
@@ -272,7 +278,17 @@ priv fn emit_full(mut c: Compiler, op: Opcode, x: u8, a: u16, b: u16, d: u16) ->
   index
 }
 
-priv fn emit(mut c: Compiler, op: Opcode, a: u16, b: u16, d: u16) { let _ = emit_full(mut c, op, 0, a, b, d) }
+priv fn follows_strictness(op: Opcode) -> bool {
+  match op {
+    .SetProperty | .SetIndex | .SetSuper | .SetGlobal | .SetScoped | .GetScoped | .DeleteIndex => true
+    _ => false
+  }
+}
+
+priv fn emit(mut c: Compiler, op: Opcode, a: u16, b: u16, d: u16) {
+  let strict = c.states[state(c)].strict_parts > 0 && follows_strictness(op)
+  let _ = emit_full(mut c, op, if strict { 1 } else { 0 }, a, b, d)
+}
 
 priv fn emit_one(mut c: Compiler, op: Opcode, a: u16) { emit(mut c, op, a, 0, 0) }
 
@@ -320,13 +336,19 @@ priv fn release(mut c: Compiler, top: u32) {
 }
 
 priv fn constant(mut c: Compiler, value: Value) -> u16 {
+  let index = add_constant(mut c, value)
+  if index > 60000 { c.states[state(c)].crowded = true }
+  (index & 0xffff).to_u16()
+}
+
+priv fn add_constant(mut c: Compiler, value: Value) -> u64 {
   let at = state(c)
   let length = c.states[at].constants.len()
   for i in std.num.max(length, 64) - 64..length {
-    if c.states[at].constants[i] == value { return i.to_u16() }
+    if c.states[at].constants[i] == value { return i }
   }
   c.states[at].constants.push(value)
-  (c.states[at].constants.len() - 1).to_u16()
+  c.states[at].constants.len() - 1
 }
 
 priv fn key_index(mut c: Compiler, key: Key) -> u16 {
@@ -356,8 +378,8 @@ priv fn atom_index(mut c: Compiler, atom: u32) -> u16 {
 }
 
 priv fn load_constant(mut c: Compiler, target: u16, value: Value) {
-  let index = constant(mut c, value)
-  emit(mut c, .Constant, target, index, 0)
+  let index = add_constant(mut c, value)
+  emit(mut c, .Constant, target, (index & 0xffff).to_u16(), (index >> 16).to_u16())
 }
 
 priv fn load_text(mut c: Compiler, target: u16, text: str) {
@@ -532,7 +554,7 @@ priv fn assign_static(mut c: Compiler, id: u32, source: u16) {
     check_initialized(mut c, id, variable, register)
     release(mut c, top)
   }
-  if is_constant(kind) || kind == .FunctionName && c.states[state(c)].code.strict {
+  if is_constant(kind) || kind == .FunctionName && (c.states[state(c)].code.strict || c.states[state(c)].strict_parts > 0) {
     throw_type(mut c, "Assignment to constant variable.")
     return
   }

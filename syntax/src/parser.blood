@@ -90,6 +90,7 @@ priv struct Parser {
   await_at: u32
   await_name_at: u32
   arrow_at: u32
+  arrow_no_in: bool
   label_base: u64
   depth: u32
   halted: bool
@@ -167,6 +168,7 @@ priv fn new_parser(source: [u8], options: Options) -> Parser {
     await_at: NO_POSITION,
     await_name_at: NO_POSITION,
     arrow_at: NO_POSITION,
+    arrow_no_in: false,
     label_base: 0,
     depth: 0,
     halted: false,

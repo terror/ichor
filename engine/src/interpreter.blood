@@ -59,7 +59,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           let value = get_global(mut vm, vm.program.keys[keys + i.b.to_u64()], true)?
           vm.stack[a] = vm.realm.types[type_index(vm, value)]
         }
-        .SetGlobal => set_global(mut vm, vm.program.keys[keys + i.a.to_u64()], vm.stack[b], strict)?
+        .SetGlobal => set_global(mut vm, vm.program.keys[keys + i.a.to_u64()], vm.stack[b], strict || i.x == 1)?
         .DeclareVar => {
           let key = vm.program.keys[keys + i.a.to_u64()]
           declare_var(mut vm, key, i.x)?
@@ -87,8 +87,8 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
         }
         .EnterWith => { vm.stack[a] = to_object(mut vm, vm.stack[a])? }
         .FindScope => { vm.stack[a] = find_scoped(mut vm, b, i.x.to_u64(), vm.program.keys[keys + i.c.to_u64()])? }
-        .GetScoped => { vm.stack[a] = get_scoped(mut vm, vm.stack[b], vm.program.keys[keys + i.c.to_u64()], strict)? }
-        .SetScoped => set_scoped(mut vm, vm.stack[a], vm.program.keys[keys + i.b.to_u64()], vm.stack[c], strict)?
+        .GetScoped => { vm.stack[a] = get_scoped(mut vm, vm.stack[b], vm.program.keys[keys + i.c.to_u64()], strict || i.x == 1)? }
+        .SetScoped => set_scoped(mut vm, vm.stack[a], vm.program.keys[keys + i.b.to_u64()], vm.stack[c], strict || i.x == 1)?
         .ScopeReceiver => { vm.stack[a] = if vm.stack[b] == HOLE || is_scope(vm, vm.stack[b]) { UNDEFINED } else { vm.stack[b] } }
         .OpenScope => {
           if vm.stack[a] == UNDEFINED { vm.stack[a] = Value.object(vm.heap.add_object(Object { kind: .Scope })) }
@@ -335,7 +335,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
             }
           }
           let key = vm.program.keys[keys + i.b.to_u64()]
-          set_cached(mut vm, object, key, vm.stack[c], strict, pc - 1)?
+          set_cached(mut vm, object, key, vm.stack[c], strict || i.x == 1, pc - 1)?
         }
         .SetIndex => {
           let object = vm.stack[a]
@@ -360,11 +360,11 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
             }
           }
           let key = to_key(mut vm, key)?
-          set(mut vm, object, key, value, strict)?
+          set(mut vm, object, key, value, strict || i.x == 1)?
         }
         .DeleteIndex => {
           let key = to_key(mut vm, vm.stack[c])?
-          vm.stack[a] = Value.boolean(delete_property(mut vm, vm.stack[b], key, strict)?)
+          vm.stack[a] = Value.boolean(delete_property(mut vm, vm.stack[b], key, strict || i.x == 1)?)
         }
         .GetPrivate => { vm.stack[a] = get_private(mut vm, vm.stack[b], vm.stack[c])? }
         .SetPrivate => set_private(mut vm, vm.stack[a], vm.stack[b], vm.stack[c])?
@@ -384,7 +384,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           let home = vm.stack[a]
           if home == NULL { fail type_error(mut vm, "Cannot set properties of null") }
           let key = to_key(mut vm, vm.stack[a + 2])?
-          if !set_on(mut vm, home, key, vm.stack[a + 3], vm.stack[a + 1])? && strict { fail cannot_assign(mut vm, vm.stack[a + 1], key) }
+          if !set_on(mut vm, home, key, vm.stack[a + 3], vm.stack[a + 1])? && (strict || i.x == 1) { fail cannot_assign(mut vm, vm.stack[a + 1], key) }
         }
         .SuperBase => { vm.stack[a] = prototype_of(mut vm, vm.stack[a])? }
         .MapArgument => {
@@ -503,7 +503,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           vm.frames[index].pc = pc.to_u32()
           let top = vm.top
           let inherited = i.op == .SuperCall || i.op == .SuperCallSpread
-          let callee = if inherited { vm.heap.objects[vm.stack[b].id().to_u64()].prototype } else { vm.stack[b] }
+          let callee = vm.stack[b]
           let target = if inherited { vm.stack[b + 1] } else { callee }
           let call = if i.op == .NewSpread || i.op == .SuperCallSpread {
             spread_call(mut vm, callee, UNDEFINED, vm.stack[b + 2], target)?
@@ -708,6 +708,7 @@ priv fn get_global(mut vm: Vm, key: Key, quiet: bool) -> Value fails { Throw } {
   }
   let global = vm.realm.global
   if raw_find(mut vm, global, key) is .Some(slot) { return read_slot(mut vm, slot, global)? }
+  if has(mut vm, global, key)? { return get(mut vm, global, key)? }
   if quiet { return UNDEFINED }
   let name = key_display(mut vm, key)
   fail throw_error(mut vm, .ReferenceError, "$name is not defined")

@@ -828,8 +828,8 @@ priv fn gather_typed(mut vm: Vm, base: u64) -> Step fails { Throw } {
   finish(mut vm, result)
 }
 
-priv fn is_lockable(vm: Vm, value: Value, freezes: bool) -> bool {
+priv fn is_lockable(vm: Vm, value: Value) -> bool {
   if kind_of(vm, value) != .TypedArray { return true }
   let view = view_of(vm, value)
-  !view.tracking && !vm.buffers[view.buffer.to_u64()].resizable && !(freezes && typed_length(vm, value) > 0)
+  !view.tracking && !vm.buffers[view.buffer.to_u64()].resizable
 }

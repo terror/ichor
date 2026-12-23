@@ -219,8 +219,17 @@ priv fn function_text(mut vm: Vm, call: Call) -> Value fails { Throw } {
       return vm.heap.string(text)
     }
   }
-  let name = function_name(mut vm, call.receiver)
+  let name = if vm.heap.objects[id].kind == .Bound { "" } else { function_name(mut vm, call.receiver) }
   vm.heap.string("function $name() { [native code] }")
+}
+
+priv fn check_function(mut vm: Vm, source: str) fails { Throw } {
+  let output = ichor.syntax.parse_bytes(source, ichor.syntax.Options {})
+  if !output.errors.is_empty() { fail throw_error(mut vm, .SyntaxError, output.errors[0].message.clone()) }
+  let tree: view ichor.syntax.Tree = output.tree
+  let list = tree.list(tree.node(tree.root).a)
+  let whole = list.len() == 1 && tree.node(list[0]).kind == .ExpressionStatement && tree.node(tree.node(list[0]).a).span.end.to_u64() == source.len() - 1
+  if !whole || tree.node(tree.node(list[0]).a).kind != .FunctionExpression { fail throw_error(mut vm, .SyntaxError, "Unexpected end of function") }
 }
 
 priv fn function_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
@@ -230,18 +239,23 @@ priv fn function_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
     3 => "async function* "
     _ => "function "
   }
-  let source = "($prefix"
-  source.push("anonymous(")
   let count = call.count
-  let parameters = if count == 0 { 0 } else { count - 1 }
-  for i in 0..parameters {
-    if i > 0 { source.push(",") }
-    source.push(std.text.from_utf8_lossy(to_utf8(mut vm, argument(vm, call, i))?))
+  let parameters = ""
+  for i in 1..count {
+    if i > 1 { parameters.push(",") }
+    parameters.push(std.text.from_utf8_lossy(to_utf8(mut vm, argument(vm, call, i - 1))?))
   }
-  source.push("\n) {\n")
-  if count > 0 { source.push(std.text.from_utf8_lossy(to_utf8(mut vm, argument(vm, call, count - 1))?)) }
-  source.push("\n})")
+  let body = if count == 0 { "" } else { std.text.from_utf8_lossy(to_utf8(mut vm, argument(vm, call, count - 1))?) }
+  let source = "($prefix         ($parameters\n) {\n$body\n})"
+  if !parameters.is_empty() { check_function(mut vm, "($prefix($parameters\n) {\n})")? }
+  check_function(mut vm, source)?
   let function = evaluate(mut vm, source)?
+  let code = vm.closures[vm.heap.objects[function.id().to_u64()].data].code.to_u64()
+  let text = vm.program.codes[code].source.to_u64()
+  let name = vm.heap.string("anonymous")
+  for i in 0..9 { vm.program.sources[text].text[prefix.len() + 1 + i] = "anonymous".byte(i) }
+  vm.program.codes[code].name = Value.string(vm.heap.intern(name))
+  vm.heap.define(function.id(), vm.names.name, name, CONFIGURABLE)
   if call.target != UNDEFINED && call.target != call.callee {
     let id = function.id().to_u64()
     let fallback = vm.heap.objects[id].prototype
@@ -316,7 +330,7 @@ priv fn define_all(mut vm: Vm, object: Value, properties: Value) fails { Throw }
   for key in own_keys(mut vm, properties.id())? {
     if own_slot(mut vm, properties.id(), key)? is .Some(slot) {
       if slot.flags & ENUMERABLE == 0 { continue }
-      let value = read_slot(mut vm, slot, properties)?
+      let value = get(mut vm, properties, key)?
       descriptors.push(to_descriptor(mut vm, value)?)
       keys.push(key)
     }
@@ -388,7 +402,11 @@ priv fn object_function(mut vm: Vm, call: Call) -> Value fails { Throw } {
     13 => Value.boolean(target.is_object() && is_extensible(mut vm, target)?)
     14 | 15 | 16 => {
       if target.is_object() {
-        if !is_lockable(vm, target, call.magic == 15) { fail type_error(mut vm, if call.magic == 15 { "Cannot freeze array buffer views with elements" } else { "Cannot prevent extensions of a variable-length typed array" }) }
+        if !is_lockable(vm, target) { fail type_error(mut vm, "Cannot prevent extensions of a variable-length typed array") }
+        if call.magic != 14 && kind_of(vm, target) == .TypedArray && typed_length(vm, target) > 0 {
+          let _ = prevent_extensions(mut vm, target)?
+          fail type_error(mut vm, if call.magic == 15 { "Cannot freeze array buffer views with elements" } else { "Cannot seal array buffer views with elements" })
+        }
         if call.magic != 14 { lock_object(mut vm, target, call.magic == 15)? } else if !prevent_extensions(mut vm, target)? { fail type_error(mut vm, "'preventExtensions' on proxy: trap returned falsish") }
       }
       target

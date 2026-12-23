@@ -215,6 +215,7 @@ pub fn Heap.define(mut heap: Heap, object: u32, key: Key, value: Value, flags: u
     if old.is_cell() && !value.is_cell() { heap.cells[old.id().to_u64()] = value } else { heap.objects[id].slots[slot.to_u64()] = value }
     return
   }
+  let shape = if heap.shapes[shape.to_u64()].properties.len() >= SHARED_LIMIT { heap.own_shape(object).to_u32() } else { shape }
   let next = heap.extend_shape(shape, key, flags)
   heap.objects[id].shape = next
   heap.objects[id].slots.push(value)

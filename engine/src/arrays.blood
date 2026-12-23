@@ -269,7 +269,7 @@ priv fn array_splice(mut vm: Vm, object: Value, call: Call) -> Value fails { Thr
   if length - removed + added > MAX_LENGTH { fail type_error(mut vm, "Splicing elements past the maximum array length") }
   let result = array_species(mut vm, object, removed)?
   let id = object.id().to_u64()
-  if is_packed(vm, object) && is_dense(vm, result) && vm.heap.objects[id].elements.len() == length {
+  if is_packed(vm, object) && is_dense(vm, result) && vm.heap.objects[id].elements.len() == length && (added <= removed || !inherits_elements(vm, object)) {
     let old = std.mem.take(mut vm.heap.objects[id].elements)
     let elements = Vec.with_capacity<Value>(length - removed + added)
     let taken = Vec.with_capacity<Value>(removed)
@@ -364,7 +364,7 @@ priv fn array_join(mut vm: Vm, object: Value, separator: Value) -> Value fails {
       if value.is_nullish() { continue }
       let text = to_text(mut vm, value)?
       units.append_copy(vm.heap.units(text))
-      if units.len() > 0x1fff_ffe8 { fail range_error(mut vm, "Invalid string length") }
+      if units.len() > MAX_TEXT { fail range_error(mut vm, "Invalid string length") }
     }
     false
   } catch {

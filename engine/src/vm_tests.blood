@@ -31,7 +31,7 @@ priv fn text_of(lines: Vec<Line>) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 75] = [
+  let cases: [(str, str); 92] = [
     ("console.log('foo', 1 + 2, [1, 'bar'], { baz: null })", "foo 3 [ 1, 'bar' ] { baz: null }"),
     ("let n = 0; for (let i = 0; i < 5; i++) { if (i === 3) continue; n += i } console.log(n)", "7"),
     ("const f = []; for (let i = 0; i < 3; i++) f.push(() => i); console.log(f.map((g) => g()))", "[ 0, 1, 2 ]"),
@@ -106,6 +106,23 @@ test "programs" {
     ("const r = (x) => ({ [Symbol.dispose]() { console.log(x); if (x > 2) throw x } }); function f() { using a = r(1), b = null; for (using c of [r(0), r(2)]) { if (c) continue } return 'foo' } console.log(f()); try { using a = r(3); using b = r(4); throw 5 } catch (e) { console.log(e.error, e.suppressed.error, e.suppressed.suppressed) } for (using a = r(-1); ;) break", "0\n2\n1\nfoo\n4\n3\n3 4 5\n-1"),
     ("const a = (x) => ({ async [Symbol.asyncDispose]() { console.log(x); if (x > 1) throw x } }); (async () => { { await using x = a(0), y = null, z = { [Symbol.dispose]() { console.log('foo') } } } try { await using x = a(1), y = a(2); throw 3 } catch (e) { console.log(e.error, e.suppressed) } for await (await using x of [a(-1)]) break; console.log('bar') })()", "foo\n0\n2\n1\n2 3\n-1\nbar"),
     ("const s = new DisposableStack(); s.defer(() => console.log('foo')); console.log(s.adopt(1, (x) => console.log(x))); const t = s.move(); console.log(s.disposed, t.disposed); t.dispose(); try { s.use(null) } catch (e) { console.log(e.name) } const u = new AsyncDisposableStack(); u.defer(async () => { throw 1 }); u.use({ [Symbol.dispose]() { throw 2 } }); u.disposeAsync().catch((e) => console.log(e.error, e.suppressed, e.constructor.name))", "1\ntrue false\n1\nfoo\nReferenceError\n1 2 SuppressedError"),
+    ("Object.defineProperty(Array.prototype, 0, { configurable: true, set(v) { console.log(v) } }); [].splice(0, 0, 'foo'); delete Array.prototype[0]", "foo"),
+    ("console.log(new Date('1997-3-8 1:2:3.5').getTime() === new Date(1997, 2, 8, 1, 2, 3, 500).getTime(), new Date('1/2/49').getFullYear(), new Date('may 1 0099').getFullYear(), new Date('99/1/99').getTime(), new Date('1997-03-08 1:1:1-07').getTime())", "true 2049 99 NaN 857808061000"),
+    ("console.log(new Function('return typeof anonymous')(), new Function('a', 'return a').toString(), new Function().name); for (const args of [['/*', '*/) {'], ['', '}, function () {']]) { try { new Function(...args) } catch (error) { console.log(error.name) } }", "undefined function anonymous(a\n) {\nreturn a\n} anonymous\nSyntaxError\nSyntaxError"),
+    ("console.log(function foo() {}.bind().toString())", "function () { [native code] }"),
+    ("function foo() { return foo.arguments } console.log(foo(1, 2).length, foo.arguments); function bar() { return bar.caller } function baz() { return eval('bar()') } console.log(baz() === baz, function* () { yield bar() }().next().value)", "2 null\ntrue null"),
+    ("console.log([...Iterator.from(new Proxy({ next() { return { done: true } } }, { getPrototypeOf(t) { console.log('foo'); return null } }))].length)", "foo\n0"),
+    ("console.log(Math.exp(1) === Math.E, Math.atanh(-0.9999983310699463))", "true -6.998237084679027"),
+    ("class A { #foo = 'foo'; constructor(bar = this.#foo) { this.bar = bar } } console.log(new A().bar)", "foo"),
+    ("Object.setPrototypeOf(globalThis, new Proxy({}, { has(t, k) { return k === 'foo' }, get(t, k, r) { return r === globalThis } })); console.log(foo)", "true"),
+    ("console.log(RegExp('\\\\\\n').source, RegExp('\\u2028').source)", "\\n \\u2028"),
+    ("for (const f of [Object.seal, Object.freeze]) { const foo = new Uint8Array(1); try { f(foo) } catch (error) { console.log(error.message, Object.isExtensible(foo)) } }", "Cannot seal array buffer views with elements false\nCannot freeze array buffer views with elements false"),
+    ("try { class foo { [Object.freeze({}).foo = 1]() {} } } catch (error) { console.log(error.name) }", "TypeError"),
+    ("class foo extends Object { constructor() { super(Object.setPrototypeOf(foo, null)) } } console.log(typeof new foo()); class bar { baz() { delete super[console.log('foo')] } } try { new bar().baz() } catch (error) { console.log(error.name) }", "object\nfoo\nReferenceError"),
+    ("const foo = {}; for (let i = 0; i < 100; i++) foo['a' + i] = i; delete foo.a0; console.log(Object.keys(foo).length, foo.a99)", "99 99"),
+    ("const foo = new Set([1, 2]), bar = []; foo.difference({ size: 3, has(v) { foo.clear(); bar.push(v) }, keys() {} }); console.log(bar)", "[ 1, 2 ]"),
+    ("console.log('\\u0277'.toUpperCase() === '\\u0277', 'ÿ'.toUpperCase())", "true Ÿ"),
+    ("for (const foo of ['for (a => 0 in 1;;) b', 'async aw\\\\u0061it => 1']) { try { new Function(foo) } catch (error) { console.log(error.name) } }", "SyntaxError\nSyntaxError"),
     ("let x; let x", "SyntaxError: `x` has already been declared"),
   ]
   for case in cases { assert printed(case.0) == case.1 }

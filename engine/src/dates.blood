@@ -280,7 +280,7 @@ priv fn parse_iso(source: [u8], zone: f64) -> f64 {
   let day = if eat_byte(mut reader, '-') { read_digits(mut reader, 2) } else { 1.0 }
   if !(month >= 1.0 && month <= 12.0 && day >= 1.0 && day <= 31.0) { return std.f64.NAN }
   let year = if minus { -year } else { year }
-  if !eat_byte(mut reader, 'T') && !eat_byte(mut reader, 't') && !eat_byte(mut reader, ' ') {
+  if !eat_byte(mut reader, 'T') && !eat_byte(mut reader, 't') {
     if reader.at != reader.text.len() { return std.f64.NAN }
     return make_time(year, month - 1.0, day, 0.0, 0.0, 0.0, 0.0)
   }
@@ -288,16 +288,8 @@ priv fn parse_iso(source: [u8], zone: f64) -> f64 {
   if !eat_byte(mut reader, ':') { return std.f64.NAN }
   let minute = read_digits(mut reader, 2)
   let second = if eat_byte(mut reader, ':') { read_digits(mut reader, 2) } else { 0.0 }
-  let millisecond = 0.0
-  if eat_byte(mut reader, '.') {
-    let scale = 100.0
-    while reader.at < reader.text.len() && reader.text[reader.at] >= '0' && reader.text[reader.at] <= '9' {
-      millisecond += (reader.text[reader.at] - '0').to_f64() * scale
-      scale /= 10.0
-      reader.at += 1
-    }
-  }
-  if !(hour <= 24.0 && minute <= 59.0 && second <= 59.0) || hour == 24.0 && minute + second + millisecond > 0.0 { return std.f64.NAN }
+  let millisecond = read_fraction(mut reader)
+  if !is_clock(hour, minute, second, millisecond) { return std.f64.NAN }
   let offset = if eat_byte(mut reader, 'Z') || eat_byte(mut reader, 'z') { 0.0 } else if reader.at == reader.text.len() { zone } else {
     let behind = eat_byte(mut reader, '-')
     if !behind && !eat_byte(mut reader, '+') { return std.f64.NAN }
@@ -308,13 +300,88 @@ priv fn parse_iso(source: [u8], zone: f64) -> f64 {
     if behind { offset } else { -offset }
   }
   if reader.at != reader.text.len() { return std.f64.NAN }
-  make_time(year, month - 1.0, day, hour, minute, second, std.f64.floor(millisecond)) + offset * 60000.0
+  make_time(year, month - 1.0, day, hour, minute, second, millisecond) + offset * 60000.0
+}
+
+priv fn read_number(mut reader: DateReader, most: u64) -> f64 {
+  let start = reader.at
+  let value: f64 = 0.0
+  while reader.at < reader.text.len() && reader.at - start < most && reader.text[reader.at] >= '0' && reader.text[reader.at] <= '9' {
+    value = value * 10.0 + (reader.text[reader.at] - '0').to_f64()
+    reader.at += 1
+  }
+  if reader.at == start { std.f64.NAN } else { value }
+}
+
+priv fn read_fraction(mut reader: DateReader) -> f64 {
+  if !eat_byte(mut reader, '.') { return 0.0 }
+  let millisecond: f64 = 0.0
+  let scale: f64 = 100.0
+  while reader.at < reader.text.len() && reader.text[reader.at] >= '0' && reader.text[reader.at] <= '9' {
+    millisecond += (reader.text[reader.at] - '0').to_f64() * scale
+    scale /= 10.0
+    reader.at += 1
+  }
+  std.f64.floor(millisecond)
+}
+
+priv fn read_offset(mut reader: DateReader, zone: f64) -> f64 {
+  if reader.at == reader.text.len() { return zone }
+  if eat_byte(mut reader, 'Z') || eat_byte(mut reader, 'z') { return 0.0 }
+  let behind = eat_byte(mut reader, '-')
+  if !behind && !eat_byte(mut reader, '+') { return std.f64.NAN }
+  let hours = read_digits(mut reader, 2)
+  let minutes = if reader.at == reader.text.len() { 0.0 } else {
+    let _ = eat_byte(mut reader, ':')
+    read_digits(mut reader, 2)
+  }
+  let offset = hours * 60.0 + minutes
+  if behind { offset } else { -offset }
+}
+
+priv fn is_clock(hour: f64, minute: f64, second: f64, millisecond: f64) -> bool {
+  hour <= 24.0 && minute <= 59.0 && second <= 59.0 && !(hour == 24.0 && minute + second + millisecond > 0.0)
+}
+
+priv fn parse_spaced(source: [u8], zone: f64) -> f64 {
+  let reader = DateReader { text: source.to_vec(), at: 0 }
+  let minus = eat_byte(mut reader, '-')
+  let year = if minus || eat_byte(mut reader, '+') { read_digits(mut reader, 6) } else { read_digits(mut reader, 4) }
+  if !eat_byte(mut reader, '-') { return std.f64.NAN }
+  let month = read_number(mut reader, 2)
+  if !eat_byte(mut reader, '-') { return std.f64.NAN }
+  let day = read_number(mut reader, 2)
+  if !(month >= 1.0 && month <= 12.0 && day >= 1.0 && day <= 31.0) { return std.f64.NAN }
+  let year = if minus { -year } else { year }
+  if reader.at == reader.text.len() { return make_time(year, month - 1.0, day, 0.0, 0.0, 0.0, 0.0) + zone * 60000.0 }
+  if !eat_byte(mut reader, ' ') { return std.f64.NAN }
+  let hour = read_number(mut reader, 2)
+  if !eat_byte(mut reader, ':') { return std.f64.NAN }
+  let minute = read_number(mut reader, 2)
+  let second = if eat_byte(mut reader, ':') { read_number(mut reader, 2) } else { 0.0 }
+  let millisecond = read_fraction(mut reader)
+  let _ = eat_byte(mut reader, ' ')
+  let offset = read_offset(mut reader, zone)
+  if reader.at != reader.text.len() || !is_clock(hour, minute, second, millisecond) { return std.f64.NAN }
+  make_time(year, month - 1.0, day, hour, minute, second, millisecond) + offset * 60000.0
+}
+
+@derive(Copy)
+priv struct DateNumber {
+  value: f64
+  short: bool
+}
+
+priv fn full_year(number: DateNumber) -> f64 {
+  if !number.short { number.value } else if number.value < 50.0 { number.value + 2000.0 } else { number.value + 1900.0 }
 }
 
 priv fn parse_date(source: [u8], zone: f64) -> f64 {
   let text = trim_space(source)
   let iso = parse_iso(text, zone)
   if iso == iso { return clip_time(iso) }
+  let spaced = parse_spaced(text, zone)
+  if spaced == spaced { return clip_time(spaced) }
   let words: Vec<str> = []
   let word = ""
   for i in 0..text.len() + 1 {
@@ -326,7 +393,7 @@ priv fn parse_date(source: [u8], zone: f64) -> f64 {
     }
   }
   let month = -1.0
-  let numbers: Vec<f64> = []
+  let numbers: Vec<DateNumber> = []
   let clock: [f64; 3] = [0.0, 0.0, 0.0]
   let offset = zone
   for word in words {
@@ -334,9 +401,10 @@ priv fn parse_date(source: [u8], zone: f64) -> f64 {
     if word.contains(":") {
       let reader = DateReader { text: std.bytes.of_str(word), at: 0 }
       for i in 0..3 {
-        clock[i] = read_digits(mut reader, 2)
+        clock[i] = read_number(mut reader, 2)
         if !eat_byte(mut reader, ':') { break }
       }
+      if reader.at != reader.text.len() { return std.f64.NAN }
     } else if name == "pm" || name == "am" {
       if clock[0] == 12.0 { clock[0] = 0.0 }
       if name == "pm" { clock[0] += 12.0 }
@@ -349,20 +417,26 @@ priv fn parse_date(source: [u8], zone: f64) -> f64 {
         offset = (hours * 60.0 + minutes) * (if name.byte(3) == '-' { 1.0 } else { -1.0 })
       }
     } else if parse_float(word) == parse_float(word) {
-      numbers.push(parse_float(word))
+      numbers.push(DateNumber { value: parse_float(word), short: word.len() <= 2 })
     } else {
       for i in 0..12 {
         if name.starts_with(std.text.lower(MONTH_NAMES[i])) { month = i.to_f64() }
       }
     }
   }
+  if numbers.len() < (if month < 0.0 { 3u64 } else { 2u64 }) { return std.f64.NAN }
+  let leading = numbers[0].value > 31.0
   if month < 0.0 {
-    if numbers.len() < 3 { return std.f64.NAN }
-    return clip_time(make_time(numbers[2], numbers[0] - 1.0, numbers[1], clock[0], clock[1], clock[2], 0.0) + offset * 60000.0)
+    month = numbers[if leading { 1u64 } else { 0u64 }].value - 1.0
+    if month < 0.0 || month > 11.0 { return std.f64.NAN }
+    let day = numbers[if leading { 2u64 } else { 1u64 }].value
+    let year = full_year(numbers[if leading { 0u64 } else { 2u64 }])
+    if day < 1.0 || day > 31.0 { return std.f64.NAN }
+    return clip_time(make_time(year, month, day, clock[0], clock[1], clock[2], 0.0) + offset * 60000.0)
   }
-  if numbers.len() < 2 { return std.f64.NAN }
-  let day = if numbers[0] > 31.0 { numbers[1] } else { numbers[0] }
-  let year = if numbers[0] > 31.0 { numbers[0] } else { numbers[1] }
+  let day = numbers[if leading { 1u64 } else { 0u64 }].value
+  let year = full_year(numbers[if leading { 0u64 } else { 1u64 }])
+  if day < 1.0 || day > 31.0 { return std.f64.NAN }
   clip_time(make_time(year, month, day, clock[0], clock[1], clock[2], 0.0) + offset * 60000.0)
 }
 

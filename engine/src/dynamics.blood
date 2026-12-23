@@ -279,7 +279,7 @@ priv fn compile_eval(mut c: Compiler) fails { CompileError } {
   let flags = c.scopes.scopes[scope.to_u64()]
   let direct = !c.states.is_empty()
   let strict = flags.has(ichor.syntax.SCOPE_STRICT)
-  enter_function(mut c, Code { name: Value.string(EMPTY_STRING), kind: if direct { .Arrow } else { .Script }, strict, span: root.span })
+  enter_function(mut c, Code { name: Value.string(EMPTY_STRING), kind: if direct { .Arrow } else { .Script }, strict, direct, span: root.span })
   let completion = allocate(mut c)
   emit_one(mut c, .Undefined, completion)
   let at = state(c)

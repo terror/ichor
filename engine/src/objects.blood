@@ -109,13 +109,16 @@ priv fn is_restricted(vm: Vm, slot: Slot, receiver: Value) -> bool {
 }
 
 priv fn calling_function(mut vm: Vm, function: Value, key: Key) -> Value {
-  if key != vm.heap.name("caller") { return NULL }
   for i in 1..vm.frames.len() {
     let at = vm.frames.len() - i
     if vm.frames[at].callee != function { continue }
-    let caller = vm.frames[at - 1].callee
-    let code = vm.frames[at - 1].code.to_u64()
-    return if kind_of(vm, caller) == .Closure && !vm.program.codes[code].strict && vm.program.codes[code].kind != .Script { caller } else { NULL }
+    if key != vm.heap.name("caller") { return arguments_object(mut vm, at, false) }
+    let below = at - 1
+    while below > 0 && vm.program.codes[vm.frames[below].code.to_u64()].direct { below -= 1 }
+    let caller = vm.frames[below].callee
+    let code = vm.frames[below].code.to_u64()
+    let hidden = vm.program.codes[code].strict || vm.program.codes[code].kind == .Script || vm.program.codes[code].generator || vm.program.codes[code].asynchronous
+    return if kind_of(vm, caller) == .Closure && !hidden { caller } else { NULL }
   }
   NULL
 }

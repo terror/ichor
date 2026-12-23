@@ -55,6 +55,25 @@ function mappings(list, map) {
   )
 }
 
+function simple(map) {
+  let last = 0
+
+  return encode(
+    characters.flatMap((character) => {
+      const [point] = points(character)
+      const mapped = points(map(character))
+
+      if (mapped.length > 1 || mapped[0] === point) {
+        return []
+      }
+
+      const difference = point - last
+      last = point
+      return [difference, mapped[0]]
+    }),
+  )
+}
+
 const hangul = (character) => character >= '\uac00' && character <= '\ud7a3'
 const decomposed = characters.filter((character) => !hangul(character) && character.normalize('NFD') !== character)
 const compatible = characters.filter((character) => !hangul(character) && character.normalize('NFKD') !== character.normalize('NFD'))
@@ -106,6 +125,8 @@ writeFileSync(
     text('UNICODE_FOLDS', folds('giu')),
     text('LEGACY_FOLDS', folds('gi')),
     text('LONG_UPPERCASE', mappings(uppercase, (character) => character.toUpperCase())),
+    text('SIMPLE_UPPERCASE', simple((character) => character.toUpperCase())),
+    text('SIMPLE_LOWERCASE', simple((character) => character.toLowerCase())),
     text('COMPOSITES', mappings(composites, step)),
     text('DECOMPOSITIONS', mappings(others, step)),
     text('COMPATIBLE', mappings(compatible, (character) => character.normalize('NFKD'))),

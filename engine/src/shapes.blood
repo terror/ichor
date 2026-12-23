@@ -34,6 +34,7 @@ priv struct Transition {
 priv const KEY_SYMBOL: u64 = 1
 priv const KEY_INDEX: u64 = 2
 priv const LINEAR_LIMIT: u64 = 8
+priv const SHARED_LIMIT: u64 = 64
 
 pub fn Key.name(id: u32) -> Key { Key { bits: id.to_u64() } }
 

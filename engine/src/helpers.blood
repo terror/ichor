@@ -243,10 +243,10 @@ priv fn iterator_from(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let id = state.id().to_u64()
   open_inner(mut vm, id, argument(vm, call, 0), true)?
   let iterator = vm.heap.objects[id].elements[HELPER_INNER]
-  let parent = vm.heap.objects[iterator.id().to_u64()].prototype
+  let parent = prototype_of(mut vm, iterator)?
   while parent.is_object() {
     if parent == vm.realm.iterator { return iterator }
-    parent = vm.heap.objects[parent.id().to_u64()].prototype
+    parent = prototype_of(mut vm, parent)?
   }
   let prototype = vm.realm.wrapper
   Value.object(vm.heap.add_object(Object { kind: .IteratorWrapper, prototype, inner: state }))

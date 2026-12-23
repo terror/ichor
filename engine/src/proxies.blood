@@ -85,7 +85,7 @@ priv fn is_extensible(mut vm: Vm, object: Value) -> bool fails { Throw } {
 priv fn prevent_extensions(mut vm: Vm, object: Value) -> bool fails { Throw } {
   let id = object.id()
   if !is_proxy(vm, id) {
-    if !is_lockable(vm, object, false) { return false }
+    if !is_lockable(vm, object) { return false }
     vm.heap.objects[id.to_u64()].extensible = false
     return true
   }

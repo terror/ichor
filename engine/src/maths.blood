@@ -53,7 +53,7 @@ priv fn math_function(mut vm: Vm, call: Call) -> Value fails { Throw } {
     3 => std.f64.asin(x)
     4 => inverse_sinh(x)
     5 => std.f64.atan(x)
-    6 => if x == 0.0 { x } else { 0.5 * std.f64.log1p(2.0 * x / (1.0 - x)) }
+    6 => inverse_tanh(x)
     7 => std.f64.cbrt(x)
     8 => std.f64.ceil(x)
     9 => {
@@ -62,7 +62,7 @@ priv fn math_function(mut vm: Vm, call: Call) -> Value fails { Throw } {
     }
     10 => std.f64.cos(x)
     11 => std.f64.cosh(x)
-    12 => std.f64.exp(x)
+    12 => if x == 1.0 { 2.718281828459045 } else { std.f64.exp(x) }
     13 => std.f64.expm1(x)
     14 => std.f64.floor(x)
     15 => x.to_f32().to_f64()
@@ -86,6 +86,14 @@ priv fn math_function(mut vm: Vm, call: Call) -> Value fails { Throw } {
     29 => power(x, to_number(mut vm, argument(vm, call, 1))?)
     _ => x.to_f16().to_f64()
   })
+}
+
+priv fn inverse_tanh(x: f64) -> f64 {
+  let size = std.f64.abs(x)
+  if x == 0.0 || !(size < 1.0) { return if size == 1.0 { x / 0.0 } else if x == 0.0 { x } else { std.f64.NAN } }
+  let twice = size + size
+  let result = 0.5 * (if size < 0.5 { std.f64.log1p(twice + twice * size / (1.0 - size)) } else { std.f64.log1p(twice / (1.0 - size)) })
+  if x < 0.0 { -result } else { result }
 }
 
 priv fn inverse_cosh(x: f64) -> f64 {

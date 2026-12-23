@@ -229,6 +229,7 @@ pub struct Code {
   pub generator: bool = false
   pub asynchronous: bool = false
   pub variadic: bool = false
+  pub direct: bool = false
   pub source: u32 = 0
   pub realm: u32 = 0
   pub span: ichor.syntax.Span = ichor.syntax.Span { start: 0, end: 0 }

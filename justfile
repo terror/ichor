@@ -20,12 +20,12 @@ ci: lint test generate-check conformance estree
 conformance: fetch-test262
   blood build ichor.test262.main -o vendor/ichor-test262
   ./vendor/ichor-test262 parse vendor/test262 /dev/null language built-ins annexB intl402 staging harness
-  ./vendor/ichor-test262 run vendor/test262 test262/failures.txt language built-ins annexB
+  ./vendor/ichor-test262 run vendor/test262 test262/failures.txt language built-ins annexB intl402 staging harness
 
 [group: 'dev']
 conformance-update: fetch-test262
   blood build ichor.test262.main -o vendor/ichor-test262
-  -./vendor/ichor-test262 run vendor/test262 /dev/null language built-ins annexB > vendor/failures.txt
+  -./vendor/ichor-test262 run vendor/test262 /dev/null language built-ins annexB intl402 staging harness > vendor/failures.txt
   sed -n 's/^\([^:]*\.js\): .*/\1/p' vendor/failures.txt > test262/failures.txt
   node bin/score.mjs vendor/failures.txt test262/score.json
 

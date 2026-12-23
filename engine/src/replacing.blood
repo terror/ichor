@@ -6,6 +6,8 @@ priv const SYMBOL_REPLACE: u32 = 10
 priv const SYMBOL_SEARCH: u32 = 11
 priv const SYMBOL_SPLIT: u32 = 12
 
+priv const MAX_TEXT: u64 = 0x1fff_ffe8
+
 priv const TEXT_MATCHERS: [(str, u32); 4] = [("match", 1), ("matchAll", 1), ("search", 1), ("split", 2)]
 
 priv const REGEXP_METHODS: [(str, u32); 2] = [("test", 1), ("toString", 0)]
@@ -106,9 +108,16 @@ priv fn regexp_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
 priv fn regexp_match(mut vm: Vm, regexp: Value, subject: Value) -> Value fails { Throw } {
   let flags = flags_of(mut vm, regexp)?
   if !has_flag(flags, 'g') { return run_regexp(mut vm, regexp, subject)? }
-  let results = collect_matches(mut vm, regexp, subject, is_unicode(flags), true)?
+  let unicode = is_unicode(flags)
   let elements: Vec<Value> = []
-  for result in results { elements.push(matched_text(mut vm, result)?) }
+  set_last_index(mut vm, regexp, Value.integer(0))?
+  while true {
+    let result = run_regexp(mut vm, regexp, subject)?
+    if result == NULL { break }
+    let matched = matched_text(mut vm, result)?
+    elements.push(matched)
+    if vm.heap.length_of(matched) == 0 { skip_empty(mut vm, regexp, subject, unicode)? }
+  }
   if elements.is_empty() { NULL } else { new_array(mut vm, move elements) }
 }
 
@@ -391,6 +400,7 @@ priv fn substitute(mut vm: Vm, template: Value, subject: Value, position: u64, m
   let length = vm.heap.length_of(subject).to_u64()
   let i: u64 = 0
   while i < units.len() {
+    if result.len() > MAX_TEXT { fail range_error(mut vm, "Invalid string length") }
     if units[i] != '$' || i + 1 >= units.len() {
       result.push(units[i])
       i += 1

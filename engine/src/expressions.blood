@@ -389,8 +389,12 @@ priv fn delete(mut c: Compiler, id: u32, target: u16) fails { CompileError } {
     }
     .Member | .Index => {
       if node(c, e.a).kind == .Super {
+        let register = allocate(mut c)
+        load_this(mut c, register)
+        if e.kind == .Index { expression(mut c, e.b, register)? }
         let message = constant_text(mut c, "Unsupported reference to 'super'")
         emit(mut c, .ThrowType, message, 1, 0)
+        release(mut c, top)
         return
       }
       let object = operand(mut c, e.a)?
@@ -779,6 +783,7 @@ priv fn super_call(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { C
   let top = mark(c)
   let base = allocate_many(mut c, 2)
   load_self(mut c, base)
+  emit_one(mut c, .SuperBase, base)
   load_new_target(mut c, base + 1)
   let spread = arguments(mut c, e.b)?
   c.position = e.span.start

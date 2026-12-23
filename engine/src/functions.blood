@@ -81,6 +81,7 @@ priv fn function(mut c: Compiler, id: u32, name: Value, kind: FunctionKind) -> u
     strict: flags.has(ichor.syntax.SCOPE_STRICT),
     generator: e.has(ichor.syntax.FLAG_GENERATOR),
     asynchronous: e.has(ichor.syntax.FLAG_ASYNC),
+    variadic: c.reflects && kind == .Normal && !flags.has(ichor.syntax.SCOPE_STRICT),
     span: ichor.syntax.Span { start, end: e.span.end },
   })
   parameters_and_body(mut c, e, scope, flags)?
@@ -105,6 +106,11 @@ priv fn parameters_and_body(mut c: Compiler, e: ichor.syntax.Node, scope: u32, f
   let body = node(c, e.c)
   let inner = if body.kind == .Block { scope_of(c, e.c) } else { 0 }
   let simple = inner == 0
+  if kind == .Class {
+    let register = allocate(mut c)
+    emit_one(mut c, .Callee, register)
+    emit(mut c, .InitializeFields, register, 0, 0)
+  }
   bind_environment(mut c, scope)
   open_parameters(mut c, e, scope, first, positional, simple)
   for i in 0..total {
@@ -123,11 +129,6 @@ priv fn parameters_and_body(mut c: Compiler, e: ichor.syntax.Node, scope: u32, f
     store_target(mut c, id, first + i.to_u16(), true)?
   }
   if c.states[at].code.generator { emit_one(mut c, .CreateGenerator, 0) }
-  if kind == .Class {
-    let register = allocate(mut c)
-    emit_one(mut c, .Callee, register)
-    emit(mut c, .InitializeFields, register, 0, 0)
-  }
   if body.kind != .Block {
     let register = allocate(mut c)
     if can_replace(c) { tail_expression(mut c, e.c, register)? } else { expression(mut c, e.c, register)? }
@@ -240,6 +241,7 @@ priv fn default_constructor(mut c: Compiler, name: Value, derived: bool, span: i
   if derived {
     let base = allocate_many(mut c, 3)
     emit_one(mut c, .Callee, base)
+    emit_one(mut c, .SuperBase, base)
     emit_one(mut c, .NewTarget, base + 1)
     emit(mut c, .Rest, base + 2, 0, 0)
     finish_super(mut c, base, 1, true)
@@ -260,6 +262,7 @@ priv fn class(mut c: Compiler, id: u32, name: Value, target: u16) fails { Compil
   let top = mark(c)
   let base = allocate_many(mut c, 2)
   let scope = scope_of(c, id)
+  c.states[state(c)].strict_parts += 1
   open_scope(mut c, scope)
   let elements = node(c, e.c).a
   declare_private_names(mut c, elements)
@@ -333,6 +336,7 @@ priv fn class(mut c: Compiler, id: u32, name: Value, target: u16) fails { Compil
   }
   let _ = c.homes.try_pop()
   let _ = c.privates.try_pop()
+  c.states[state(c)].strict_parts -= 1
   emit_move(mut c, target, base)
   release(mut c, top)
 }

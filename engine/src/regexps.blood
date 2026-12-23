@@ -169,9 +169,9 @@ priv fn regexp_source(mut vm: Vm, call: Call) -> Value fails { Throw } {
   while i < units.len() {
     let unit = units[i]
     if unit == '\\' && i + 1 < units.len() {
-      result.push(unit)
       i += 1
       if !is_newline(units[i].to_u32()) {
+        result.push(unit)
         result.push(units[i])
         i += 1
       }
@@ -179,7 +179,7 @@ priv fn regexp_source(mut vm: Vm, call: Call) -> Value fails { Throw } {
     }
     if unit == '[' { class = true }
     if unit == ']' { class = false }
-    if unit == '/' && !class { push_text(mut result, "\\/") } else if unit == 10 { push_text(mut result, "\\n") } else if unit == 13 { push_text(mut result, "\\r") } else { result.push(unit) }
+    if unit == '/' && !class { push_text(mut result, "\\/") } else if unit == 10 { push_text(mut result, "\\n") } else if unit == 13 { push_text(mut result, "\\r") } else if unit == 0x2028 { push_text(mut result, "\\u2028") } else if unit == 0x2029 { push_text(mut result, "\\u2029") } else { result.push(unit) }
     i += 1
   }
   vm.heap.string_of_units(move result)
