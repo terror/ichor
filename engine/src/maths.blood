@@ -219,6 +219,16 @@ priv fn parse_binary(digits: [u8], width: u32) -> f64 {
   (value | sticky).to_f64() * std.f64.pow(2.0, dropped.to_f64())
 }
 
+priv fn parse_whole(digits: [u8], radix: u32) -> f64 {
+  let whole = std.bigint.BigInt.zero()
+  let base = std.bigint.BigInt.from_u64(radix.to_u64())
+  for digit in digits {
+    if whole.bit_len() > 1024 { return std.f64.INFINITY }
+    whole = whole.mul(base).add(std.bigint.BigInt.from_u64(digit_of(digit).to_u64()))
+  }
+  whole.to_f64()
+}
+
 priv fn parse_int(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let source = to_utf8(mut vm, argument(vm, call, 0))?
   let radix = to_int32(mut vm, argument(vm, call, 1))?
@@ -239,7 +249,7 @@ priv fn parse_int(mut vm: Vm, call: Call) -> Value fails { Throw } {
     at += 1
   }
   if at == start { return NAN }
-  let value = if radix == 10 && at - start > 15 { ichor.syntax.parse_decimal(text[start..at]) } else if value >= 9007199254740992.0 && radix.popcount() == 1 { parse_binary(text[start..at], radix.trailing_zeros()) } else { value }
+  let value = if radix == 10 && at - start > 15 { ichor.syntax.parse_decimal(text[start..at]) } else if value < 9007199254740992.0 { value } else if radix.popcount() == 1 { parse_binary(text[start..at], radix.trailing_zeros()) } else { parse_whole(text[start..at], radix) }
   Value.number(if negative { -value } else { value })
 }
 
@@ -418,39 +428,94 @@ priv fn radix_digit(value: u64) -> u32 { if value < 10 { (value + 48).to_u32() }
 priv fn radix_text(number: f64, radix: f64) -> str {
   if !number.is_finite() { return number_text(number) }
   if number < 0.0 { return "-${radix_text(-number, radix)}" }
-  let whole = std.f64.floor(number)
-  let part = number - whole
-  let digits: Vec<u32> = []
-  while whole >= 1.0 {
-    let rest = whole % radix
-    digits.push(radix_digit(rest.to_u64()))
-    whole = (whole - rest) / radix
-  }
+  let base = radix.to_u64()
   let text = ""
-  if digits.is_empty() { text.push("0") }
-  while digits.try_pop() is .Some(digit) { text.push_scalar(digit) }
-  if part == 0.0 { return text }
+  if number < 9007199254740992.0 && (number >= 0.0625 || number == 0.0) {
+    let whole = number.to_u64()
+    push_base_whole(mut text, whole, base)
+    if whole.to_f64() != number { push_base_fraction(mut text, number, base) }
+    return text
+  }
+  let (digits, point) = shortest_digits(number, base)
+  if point <= 0 {
+    text.push("0.")
+    push_zeros(mut text, -point)
+  }
+  for digit in digits { text.push_scalar(radix_digit(digit)) }
+  if point > 0 { push_zeros(mut text, point - digits.len().to_i64()) }
+  text
+}
+
+priv fn push_base_whole(mut text: str, whole: u64, base: u64) {
+  if whole >= base { push_base_whole(mut text, whole / base, base) }
+  text.push_scalar(radix_digit(whole % base))
+}
+
+priv fn push_base_fraction(mut text: str, number: f64, base: u64) {
+  let bits = number.to_bits()
+  let fraction = bits & 0xf_ffff_ffff_ffff
+  let places = 1077 - (bits >> 52)
+  let scale: u64 = 1 << places
+  let rest = ((fraction | 0x10_0000_0000_0000) << 2) & (scale - 1)
+  let above: u64 = 2
+  let below: u64 = if fraction == 0 { 1 } else { 2 }
+  let closed = fraction % 2 == 0
   text.push(".")
-  let next = std.f64.from_bits(number.to_bits() + 1)
-  let precision = std.num.max(0.5 * (next - number), std.f64.from_bits(1))
-  let fraction: Vec<u64> = []
   while true {
-    part *= radix
-    precision *= radix
-    let digit = part.to_u64()
-    fraction.push(digit)
-    part -= digit.to_f64()
-    if (part > 0.5 || part == 0.5 && digit & 1 == 1) && part + precision > 1.0 {
-      let i = fraction.len() - 1
-      while i > 0 && fraction[i] + 1 == radix.to_u64() {
-        let _ = fraction.try_pop()
-        i -= 1
-      }
-      fraction[i] += 1
+    rest *= base
+    above *= base
+    below *= base
+    let digit = rest >> places
+    rest &= scale - 1
+    let low = rest < below || closed && rest == below
+    let high = rest + above > scale || closed && rest + above == scale
+    if low || high {
+      text.push_scalar(radix_digit(if high && (!low || 2 * rest > scale || 2 * rest == scale && digit % 2 == 1) { digit + 1 } else { digit }))
+      return
+    }
+    text.push_scalar(radix_digit(digit))
+  }
+}
+
+priv fn shortest_digits(number: f64, base: u64) -> (Vec<u64>, i64) {
+  let bits = number.to_bits()
+  let fraction = bits & 0xf_ffff_ffff_ffff
+  let normal = bits >> 52 > 0
+  let exponent = (if normal { bits >> 52 } else { 1 }).to_i64() - 1077
+  let units = std.bigint.BigInt.from_u64((if normal { fraction | 0x10_0000_0000_0000 } else { fraction }) << 2)
+  let grow = std.num.max(exponent, 0).to_u64()
+  let rest = units.shl(grow)
+  let above = std.bigint.BigInt.from_u64(2).shl(grow)
+  let below = if fraction == 0 && bits >> 52 > 1 { std.bigint.BigInt.one().shl(grow) } else { above.clone() }
+  let scale = std.bigint.BigInt.one().shl(std.num.max(-exponent, 0).to_u64())
+  let closed = fraction % 2 == 0
+  let radix = std.bigint.BigInt.from_u64(base)
+  let point: i64 = 0
+  while rest.add(above) > scale || closed && rest.add(above) == scale {
+    scale = scale.mul(radix)
+    point += 1
+  }
+  while rest.add(above).mul(radix) < scale || !closed && rest.add(above).mul(radix) == scale {
+    rest = rest.mul(radix)
+    above = above.mul(radix)
+    below = below.mul(radix)
+    point -= 1
+  }
+  let digits: Vec<u64> = []
+  while true {
+    let (whole, left) = try { rest.mul(radix).div_rem(scale)? } catch { std.DivByZero => (std.bigint.BigInt.zero(), std.bigint.BigInt.zero()) }
+    let digit = whole.to_u64_wrapping()
+    rest = left
+    above = above.mul(radix)
+    below = below.mul(radix)
+    let low = rest < below || closed && rest == below
+    let high = rest.add(above) > scale || closed && rest.add(above) == scale
+    if low || high {
+      let twice = rest.shl(1)
+      digits.push(if high && (!low || twice > scale || twice == scale && digit % 2 == 1) { digit + 1 } else { digit })
       break
     }
-    if part < precision { break }
+    digits.push(digit)
   }
-  for digit in fraction { text.push_scalar(radix_digit(digit)) }
-  text
+  (digits, point)
 }

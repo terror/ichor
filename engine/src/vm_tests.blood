@@ -37,7 +37,7 @@ priv fn text_of(lines: Vec<Line>) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 167] = [
+  let cases: [(str, str); 168] = [
     ("let foo = { bar: 1, baz: 2 }; let bar; ({ bar: foo, baz: bar } = foo); var bob = { bar: 3, bob: 4 }; var { bar: bob, bob: baz } = bob; console.log(foo, bar, bob, baz)", "1 2 3 4"),
     ("function foo() { var bar = 1; try { bar = baz } catch {} try { var bar = baz; let baz } catch (e) { console.log(e.message) } return bar } console.log(foo()); try { try { throw {} } catch ({ foo = foo }) {} } catch (e) { console.log(e.message) }", "Cannot access 'baz' before initialization\n1\nCannot access 'foo' before initialization"),
     ("const foo = { toString() { console.log('foo') } }; let bar; try { delete bar[foo] } catch (e) { console.log(e.message) } try { bar[foo] = 1 } catch (e) { console.log(e.message) }", "Cannot convert undefined or null to object\nCannot set properties of undefined"),
@@ -70,6 +70,7 @@ test "programs" {
     ("console.log(JSON.stringify({ foo: [1, undefined], bar() {} }), JSON.parse('[1,{\"a\":\"\\u0062\"}]'))", "{\"foo\":[1,null]} [ 1, { a: 'b' } ]"),
     ("console.log([3, 1, 2].sort(), [3, 1, 10].sort((a, b) => b - a), [1, [2, [3]]].flat(Infinity))", "[ 1, 2, 3 ] [ 10, 3, 1 ] [ 1, 2, 3 ]"),
     ("console.log((1234.5678).toFixed(2), (255).toString(16), (0.000001234).toPrecision(2), parseInt('0x1f'), parseInt('621877793937192', 16), parseInt('20000000000001000000000000001', 16))", "1234.57 ff 0.0000012 31 441783186105790850 1.0384593717069658e+34"),
+    ("console.log((1e21).toString(31), (1e-9).toString(36), (2 ** 53).toString(3), (-255.5).toString(16), parseInt('aaaaaaaaaaaa', 36))", "19tht82tr6a8000 0.0000026d3yfubktd 1121202011211211122211100012101120 -ff.8 1353823239520462000"),
     ("console.log('😀'.charAt(0) + 'foo')", "\u{fffd}foo"),
     ("console.log(new Date(0).toISOString(), Date.UTC(2024, 1, 29), new Date('2024-02-30T00:00Z').getTime())", "1970-01-01T00:00:00.000Z 1709164800000 1709251200000"),
     ("var o = { get foo() { return 1 }, ['b' + 'ar']: 2 }; console.log(Object.entries(o), 'foo' in o, delete o.bar)", "[ [ 'foo', 1 ], [ 'bar', 2 ] ] true true"),

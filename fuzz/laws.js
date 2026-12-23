@@ -87,6 +87,19 @@ const laws = {
     const number = Number(digits + 'e' + power);
     equal('Number(decimal)', closest(top, bottom, number), true, digits + 'e' + power, number);
   },
+  'numbers in other bases'() {
+    const radix = 2 + below(35), base = BigInt(radix), number = Math.abs(pick([finiteNumber, () => word() / 2 ** 32, () => finiteNumber() % 2 ** 53])()), text = number.toString(radix);
+    if (number === 0 || radix === 10) return;
+    const [whole, part = ''] = text.split('.'), read = (digits) => [...digits].reduce((value, digit) => value * base + BigInt(parseInt(digit, 36)), 0n);
+    let digits = read(whole + part), unit = 1n, scale = base ** BigInt(part.length);
+    const rounds = (value) => closest(value, scale, number) && !closest(value, scale, Infinity);
+    while (digits % base === 0n) { digits /= base; unit *= base; }
+    equal('toString(radix) reads back', rounds(digits * unit), true, number, radix);
+    for (const shorter of [digits / base, digits / base + 1n]) equal('shorter toString(radix)', rounds(shorter * base * unit), false, number, radix);
+    const [top, bottom] = fraction(number), gap = digits * unit * bottom - top * scale;
+    equal('nearest toString(radix)', 2n * (gap < 0n ? -gap : gap) <= unit * bottom, true, number, radix);
+    if (!part) equal('parseInt(toString(radix))', parseInt(text, radix), number, number, radix);
+  },
   'integers in other bases'() {
     const radix = 2 + below(35), number = below(2 ** 31) * below(2 ** 21), big = anyBig();
     equal('parseInt(toString(radix))', parseInt(number.toString(radix), radix), number, number, radix);
