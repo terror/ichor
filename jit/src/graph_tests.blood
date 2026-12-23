@@ -199,6 +199,85 @@ priv fn evaluate(g: Graph, parameters: [u64]) -> Vec<u64> {
   events
 }
 
+priv struct Machine {
+  registers: Vec<u64>
+  slots: Vec<u64>
+  scratch: u64 = 0
+}
+
+priv fn Machine.read(m: Machine, from: Location) -> u64 {
+  match from {
+    .Nowhere => 0
+    .Register(k) => m.registers[k.to_u64()]
+    .Slot(k) => m.slots[k.to_u64()]
+    .Literal(value) => value
+    .Scratch => m.scratch
+  }
+}
+
+priv fn Machine.write(mut m: Machine, to: Location, value: u64) {
+  match to {
+    .Register(k) => m.registers[k.to_u64()] = value
+    .Slot(k) => m.slots[k.to_u64()] = value
+    .Scratch => m.scratch = value
+    .Nowhere | .Literal(_) => {}
+  }
+}
+
+priv fn evaluate_allocated(g: Graph, allocation: Allocation, parameters: [u64], count: u64) -> Vec<u64> {
+  let m = Machine { registers: Vec.filled(count, 0xdead), slots: Vec.filled(allocation.slots.to_u64(), 0xbeef) }
+  let place: Vec<u64> = Vec.filled(g.blocks.len(), 0)
+  for k in 0..allocation.blocks.len() { place[allocation.blocks[k].to_u64()] = k }
+  let memory: Map<(u64, u64), u64> = Map.new()
+  let events: Vec<u64> = []
+  let calls = 0u64
+  let block = 0u64
+  for _ in 0..20_000 {
+    let next = NONE
+    for step in allocation.steps[place[block]] {
+      let a = m.read(step.a)
+      let b = m.read(step.b)
+      if step.node == NONE {
+        m.write(step.to, a)
+        continue
+      }
+      let node = g.nodes[step.node.to_u64()]
+      let result = match node.operation {
+        .Parameter => parameters[node.data]
+        .Load => memory.lookup((a, node.data)) ?? (a * 31 + node.data * 7 + calls * 1000 & 0xffff)
+        .Call => a * 3 + b + calls + 1 & 0xffff_ffff
+        _ => compute(node.operation, a, b)
+      }
+      if node.operation == .Call { for register in mut m.registers { register = 0xdead } }
+      m.write(step.to, result)
+      if node.frame != NONE && (if node.operation == .Guard { a == 0 } else { overflows(node.operation, a, b) }) {
+        for from in step.state { events.push(m.read(from)) }
+        return events
+      }
+      match node.operation {
+        .Store => {
+          memory.insert((a, node.data), b)
+          for part in [1u64, a, node.data, b] { events.push(part) }
+        }
+        .Call => {
+          calls += 1
+          memory.clear()
+          for part in [2u64, a, b] { events.push(part) }
+        }
+        .Jump => next = g.blocks[block].after[0]
+        .Branch => next = g.blocks[block].after[if a != 0 { 0u64 } else { 1 }]
+        .Return => {
+          events.push(a)
+          return events
+        }
+        _ => {}
+      }
+    }
+    block = next.to_u64()
+  }
+  events
+}
+
 priv fn count_nodes(g: Graph) -> u64 {
   let count = 0u64
   for block in g.order() { count += g.blocks[block.to_u64()].nodes.len() + g.blocks[block.to_u64()].phis.len() }
@@ -223,4 +302,22 @@ test "simplified graphs behave the same" {
   }
   assert wrong == []
   assert after * 10 < before * 9
+}
+
+test "allocated graphs behave the same" {
+  let wrong: Vec<(u64, u32)> = []
+  for seed in 1u64..300 {
+    for (words, reals) in [(3u32, 2u32), (5, 3), (12, 12)] {
+      let g = write_graph(seed)
+      for id in 0..g.nodes.len() { if (id * seed) % 5 == 0 { g.nodes[id].kind = .Real } }
+      if seed % 3 != 0 { g.simplify() }
+      g.sweep()
+      g.split_edges()
+      let allocation = g.allocate(words, reals)
+      for parameters in [[0u64, 0, 0, 0, 0, 0], [1, 2, 3, 4, 5, 6], [0x7fff_ffff, 0xffff_ffff, 1, 0x8000_0000, 9, 0]] {
+        if evaluate(g, parameters) != evaluate_allocated(g, allocation, parameters, (words + reals).to_u64()) && !wrong.contains((seed, words)) { wrong.push((seed, words)) }
+      }
+    }
+  }
+  assert wrong == []
 }

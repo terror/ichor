@@ -1,0 +1,489 @@
+namespace ichor.jit
+
+@derive(Copy, Eq)
+pub enum Location {
+  Nowhere
+  Register(u32)
+  Slot(u32)
+  Literal(u64)
+  Scratch
+}
+
+pub struct Step {
+  pub node: u32 = NONE
+  pub a: Location = .Nowhere
+  pub b: Location = .Nowhere
+  pub to: Location = .Nowhere
+  pub state: Vec<Location> = []
+}
+
+pub struct Allocation {
+  pub blocks: Vec<u32>
+  pub steps: Vec<Vec<Step>>
+  pub slots: u32
+}
+
+@derive(Copy)
+priv struct Move {
+  from: Location
+  to: Location
+}
+
+@derive(Copy)
+priv struct Span {
+  start: u32
+  end: u32
+}
+
+@derive(Copy)
+priv struct Use {
+  at: u32
+  required: bool
+}
+
+priv struct Interval {
+  value: u32
+  spans: Vec<Span> = []
+  uses: Vec<Use> = []
+  register: u32 = NONE
+}
+
+priv struct Allocator {
+  words: u32
+  reals: u32
+  blocks: Vec<u32>
+  starts: Vec<u32>
+  ends: Vec<u32>
+  live: Vec<Vec<u32>>
+  intervals: Vec<Interval> = []
+  parts: Vec<Vec<u32>>
+  hints: Vec<u32>
+  slot_of: Vec<u32>
+  slots: u32 = 0
+  waiting: Vec<u32> = []
+  active: Vec<u32> = []
+  calls: Vec<u32> = []
+}
+
+priv const LAST: u32 = 0xffff_fff0
+
+priv fn node_start(at: u32) -> u32 { at & ~3u32 }
+
+pub fn Operation.gives(operation: Operation) -> bool { !operation.ends() && operation != .Guard && operation != .Store && operation != .Copy }
+
+priv fn needs_registers(operation: Operation) -> bool { operation != .Call && operation != .Return && operation != .Phi }
+
+priv fn Interval.start(i: Interval) -> u32 { i.spans[0].start }
+
+priv fn Interval.end(i: Interval) -> u32 { i.spans[i.spans.len() - 1].end }
+
+priv fn Interval.next_required(i: Interval, from: u32) -> u32 {
+  for used in i.uses { if used.required && used.at >= from { return used.at } }
+  LAST
+}
+
+priv fn meeting(a: Interval, b: Interval) -> u32 {
+  let x = 0u64
+  let y = 0u64
+  while x < a.spans.len() && y < b.spans.len() {
+    let first = std.num.max(a.spans[x].start, b.spans[y].start)
+    if first < a.spans[x].end && first < b.spans[y].end { return first }
+    if a.spans[x].end <= b.spans[y].end { x += 1 } else { y += 1 }
+  }
+  LAST
+}
+
+priv fn put(mut set: Vec<u64>, id: u32) { set[(id / 64).to_u64()] |= 1u64 << (id % 64).to_u64() }
+
+priv fn drop(mut set: Vec<u64>, id: u32) { set[(id / 64).to_u64()] &= ~(1u64 << (id % 64).to_u64()) }
+
+priv fn Graph.lives(g: Graph, value: u32) -> u32 {
+  let value = g.resolve(value)
+  if value == NONE || g.nodes[value.to_u64()].operation == .Constant { NONE } else { value }
+}
+
+priv fn Graph.live_before(g: Graph, blocks: Vec<u32>) -> Vec<Vec<u64>> {
+  let width = g.nodes.len() / 64 + 1
+  let live: Vec<Vec<u64>> = Vec.from_fn(g.blocks.len(), |_| Vec.filled(width, 0u64))
+  let changed = true
+  while changed {
+    changed = false
+    for k in 0..blocks.len() {
+      let block = blocks[blocks.len() - 1 - k]
+      let set = g.live_after(live, block, width)
+      let nodes: view Block = g.blocks[block.to_u64()]
+      for n in 0..nodes.nodes.len() {
+        let id = nodes.nodes[nodes.nodes.len() - 1 - n]
+        let node = g.nodes[id.to_u64()]
+        drop(mut set, id)
+        for value in [node.a, node.b] {
+          let value = g.lives(value)
+          if value != NONE { put(mut set, value) }
+        }
+        if node.frame == NONE { continue }
+        for value in g.frames[node.frame.to_u64()] {
+          let value = g.lives(value)
+          if value != NONE { put(mut set, value) }
+        }
+      }
+      for phi in nodes.phis { drop(mut set, phi) }
+      if set != live[block.to_u64()] {
+        live[block.to_u64()] = set
+        changed = true
+      }
+    }
+  }
+  live
+}
+
+priv fn Graph.live_after(g: Graph, live: Vec<Vec<u64>>, block: u32, width: u64) -> Vec<u64> {
+  let set: Vec<u64> = Vec.filled(width, 0)
+  for to in g.blocks[block.to_u64()].after {
+    for w in 0..width { set[w] |= live[to.to_u64()][w] }
+    for phi in g.blocks[to.to_u64()].phis {
+      if g.nodes[phi.to_u64()].operation != .Phi { continue }
+      let inputs = g.inputs.get_view(phi) ?? continue
+      for k in 0..inputs.len() {
+        if g.blocks[to.to_u64()].before[k] != block { continue }
+        let value = g.lives(inputs[k])
+        if value != NONE { put(mut set, value) }
+      }
+    }
+  }
+  set
+}
+
+priv fn Interval.cover(mut i: Interval, start: u32, end: u32) {
+  let count = i.spans.len()
+  if count > 0 && i.spans[count - 1].start <= end {
+    i.spans[count - 1].start = std.num.min(i.spans[count - 1].start, start)
+    i.spans[count - 1].end = std.num.max(i.spans[count - 1].end, end)
+    return
+  }
+  i.spans.push(Span { start, end })
+}
+
+priv fn Allocator.build(mut o: Allocator, g: Graph) {
+  let before = g.live_before(o.blocks)
+  let width = g.nodes.len() / 64 + 1
+  for id in 0..g.nodes.len() { o.intervals.push(Interval { value: id.to_u32() }) }
+  for block in o.blocks {
+    let at = block.to_u64()
+    for w in 0..width {
+      let rest = before[at][w]
+      while rest != 0 {
+        let bit = rest.trailing_zeros()
+        o.live[at].push((w * 64 + bit).to_u32())
+        rest &= rest - 1
+      }
+    }
+  }
+  for k in 0..o.blocks.len() {
+    let block = o.blocks[o.blocks.len() - 1 - k]
+    let start = o.starts[block.to_u64()]
+    let end = o.ends[block.to_u64()]
+    let after = g.live_after(before, block, width)
+    for w in 0..width {
+      let rest = after[w]
+      while rest != 0 {
+        let bit = rest.trailing_zeros()
+        o.intervals[w * 64 + bit].cover(start, end)
+        rest &= rest - 1
+      }
+    }
+    let nodes: view Block = g.blocks[block.to_u64()]
+    for n in 0..nodes.nodes.len() {
+      let index = nodes.nodes.len() - 1 - n
+      let id = nodes.nodes[index]
+      let node = g.nodes[id.to_u64()]
+      let at = start + 4 + index.to_u32() * 4
+      if node.operation == .Call { o.calls.push(at + 1) }
+      if node.operation.gives() && node.operation != .Constant { o.intervals[id.to_u64()].define(at + 2, node.operation != .Call && node.operation != .Parameter) }
+      if node.frame != NONE {
+        for value in g.frames[node.frame.to_u64()] {
+          let value = g.lives(value)
+          if value == NONE { continue }
+          o.intervals[value.to_u64()].cover(start, at + 4)
+          o.intervals[value.to_u64()].uses.push(Use { at: at + 3, required: false })
+        }
+      }
+      for value in [node.a, node.b] {
+        let value = g.lives(value)
+        if value == NONE { continue }
+        o.intervals[value.to_u64()].cover(start, at + 1)
+        o.intervals[value.to_u64()].uses.push(Use { at, required: needs_registers(node.operation) })
+      }
+    }
+    for phi in nodes.phis { if g.nodes[phi.to_u64()].operation == .Phi { o.intervals[phi.to_u64()].define(start + 2, false) } }
+  }
+  o.calls.reverse()
+  for id in 0..g.nodes.len() {
+    if o.intervals[id].spans.is_empty() { continue }
+    o.intervals[id].spans.reverse()
+    o.intervals[id].uses.reverse()
+    o.parts[id].push(id.to_u32())
+    o.enqueue(id.to_u32())
+  }
+}
+
+priv fn Interval.define(mut i: Interval, at: u32, required: bool) {
+  let count = i.spans.len()
+  if count == 0 { i.spans.push(Span { start: at, end: at + 2 }) } else { i.spans[count - 1].start = at }
+  i.uses.push(Use { at, required })
+}
+
+priv fn Allocator.enqueue(mut o: Allocator, id: u32) {
+  let start = o.intervals[id.to_u64()].start()
+  let at = o.waiting.len()
+  o.waiting.push(id)
+  while at > 0 && o.intervals[o.waiting[at - 1].to_u64()].start() < start {
+    o.waiting[at] = o.waiting[at - 1]
+    at -= 1
+  }
+  o.waiting[at] = id
+}
+
+priv fn Allocator.split(mut o: Allocator, id: u32, at: u32) -> u32 {
+  let i = id.to_u64()
+  let spans = std.mem.take(mut o.intervals[i].spans)
+  let uses = std.mem.take(mut o.intervals[i].uses)
+  let later = Interval { value: o.intervals[i].value }
+  for span in spans {
+    if span.start < at { o.intervals[i].spans.push(Span { start: span.start, end: std.num.min(span.end, at) }) }
+    if span.end > at { later.spans.push(Span { start: std.num.max(span.start, at), end: span.end }) }
+  }
+  for used in uses { if used.at < at { o.intervals[i].uses.push(used) } else { later.uses.push(used) } }
+  let child = o.intervals.len().to_u32()
+  o.parts[later.value.to_u64()].push(child)
+  o.intervals.push(move later)
+  child
+}
+
+priv fn Allocator.spill(mut o: Allocator, id: u32, at: u32) {
+  let id = if at > o.intervals[id.to_u64()].start() { o.split(id, at) } else { id }
+  let i = id.to_u64()
+  o.intervals[i].register = NONE
+  let value = o.intervals[i].value.to_u64()
+  if o.slot_of[value] == NONE {
+    o.slot_of[value] = o.slots
+    o.slots += 1
+  }
+  let next = o.intervals[i].next_required(0)
+  if next == LAST { return }
+  let reload = node_start(next)
+  assert reload > o.intervals[i].start()
+  let child = o.split(id, reload)
+  o.enqueue(child)
+}
+
+priv fn Allocator.range(o: Allocator, g: Graph, value: u32) -> (u32, u32) { if g.nodes[value.to_u64()].kind == .Real { (o.words, o.words + o.reals) } else { (0, o.words) } }
+
+priv fn Allocator.next_call(o: Allocator, i: Interval) -> u32 {
+  let low = 0u64
+  let high = o.calls.len()
+  let start = i.start()
+  while low < high {
+    let middle = (low + high) / 2
+    if o.calls[middle] < start { low = middle + 1 } else { high = middle }
+  }
+  for span in i.spans {
+    while low < o.calls.len() && o.calls[low] < span.start { low += 1 }
+    if low < o.calls.len() && o.calls[low] < span.end { return o.calls[low] }
+  }
+  LAST
+}
+
+priv fn Allocator.assign(mut o: Allocator, id: u32, register: u32) {
+  o.intervals[id.to_u64()].register = register
+  o.hints[o.intervals[id.to_u64()].value.to_u64()] = register
+  o.active.push(id)
+}
+
+priv fn Allocator.hint(o: Allocator, g: Graph, value: u32) -> u32 {
+  if o.hints[value.to_u64()] != NONE { return o.hints[value.to_u64()] }
+  if g.inputs.get_view(value) is .Some(inputs) {
+    for input in inputs[..] {
+      let input = g.lives(input)
+      if input != NONE && o.hints[input.to_u64()] != NONE { return o.hints[input.to_u64()] }
+    }
+  }
+  NONE
+}
+
+priv fn Allocator.place(mut o: Allocator, g: Graph, id: u32) {
+  let i = id.to_u64()
+  let start = o.intervals[i].start()
+  let call = o.next_call(o.intervals[i])
+  if call != LAST {
+    let at = node_start(call)
+    o.spill(id, std.num.max(at, start))
+    if at <= start { return }
+  }
+  let value = o.intervals[i].value
+  let end = o.intervals[i].end()
+  let (low, high) = o.range(g, value)
+  let free: Vec<u32> = Vec.filled(high.to_u64(), LAST)
+  let next: Vec<u32> = Vec.filled(high.to_u64(), LAST)
+  for other in o.active {
+    let interval: view Interval = o.intervals[other.to_u64()]
+    let register = interval.register.to_u64()
+    if interval.register < low || interval.register >= high { continue }
+    let met = meeting(interval, o.intervals[i])
+    if met == LAST { continue }
+    free[register] = std.num.min(free[register], met)
+    next[register] = std.num.min(next[register], interval.next_required(start))
+  }
+  let hint = o.hint(g, value)
+  let best = low
+  for register in low..high { if free[register.to_u64()] > free[best.to_u64()] { best = register } }
+  let best = if hint != NONE && hint >= low && hint < high && free[hint.to_u64()] >= end { hint } else { best }
+  if free[best.to_u64()] >= end {
+    o.assign(id, best)
+    return
+  }
+  let cut = node_start(free[best.to_u64()])
+  if cut > start {
+    let rest = o.split(id, cut)
+    o.enqueue(rest)
+    o.assign(id, best)
+    return
+  }
+  let first = o.intervals[i].next_required(start)
+  let best = low
+  for register in low..high { if next[register.to_u64()] > next[best.to_u64()] { best = register } }
+  if first == LAST || node_start(first) > start && next[best.to_u64()] <= first {
+    o.spill(id, start)
+    return
+  }
+  assert next[best.to_u64()] > start
+  let evicted: Vec<u32> = []
+  let kept: Vec<u32> = []
+  for other in o.active {
+    let interval: view Interval = o.intervals[other.to_u64()]
+    if interval.register == best && meeting(interval, o.intervals[i]) != LAST { evicted.push(other) } else { kept.push(other) }
+  }
+  for other in evicted {
+    if o.intervals[other.to_u64()].start() < start { kept.push(other) }
+    o.spill(other, start)
+  }
+  o.active = kept
+  o.assign(id, best)
+}
+
+priv fn Allocator.at(o: Allocator, g: Graph, value: u32, at: u32) -> Location {
+  let value = g.resolve(value)
+  if value == NONE { return .Nowhere }
+  if g.nodes[value.to_u64()].operation == .Constant { return .Literal(g.nodes[value.to_u64()].data) }
+  for part in o.parts[value.to_u64()] {
+    let interval: view Interval = o.intervals[part.to_u64()]
+    if interval.start() > at || interval.end() <= at { continue }
+    return if interval.register == NONE { .Slot(o.slot_of[value.to_u64()]) } else { .Register(interval.register) }
+  }
+  .Nowhere
+}
+
+priv fn in_order(moves: Vec<Move>) -> Vec<Move> {
+  let left: Vec<Move> = []
+  for item in moves { if item.from != item.to { left.push(item) } }
+  let result: Vec<Move> = []
+  while !left.is_empty() {
+    let ready = left.len()
+    for k in 0..left.len() {
+      let blocked = false
+      for j in 0..left.len() { if j != k && left[j].from == left[k].to { blocked = true } }
+      if !blocked { ready = k }
+    }
+    if ready < left.len() {
+      result.push(left[ready])
+      let last = left.len() - 1
+      left[ready] = left[last]
+      let _ = left.try_pop()
+      continue
+    }
+    result.push(Move { from: left[0].from, to: .Scratch })
+    left[0].from = .Scratch
+  }
+  result
+}
+
+priv fn add_moves(mut steps: Vec<Step>, moves: Vec<Move>) { for item in in_order(moves) { steps.push(Step { a: item.from, to: item.to }) } }
+
+priv fn Allocator.edge(o: Allocator, g: Graph, from: u32, to: u32) -> Vec<Move> {
+  let moves: Vec<Move> = []
+  let end = o.ends[from.to_u64()] - 1
+  let start = o.starts[to.to_u64()] + 3
+  for value in o.live[to.to_u64()] {
+    let target = o.at(g, value, start)
+    if target is .Register(_) { moves.push(Move { from: o.at(g, value, end), to: target }) }
+  }
+  for phi in g.blocks[to.to_u64()].phis {
+    if g.nodes[phi.to_u64()].operation != .Phi { continue }
+    let inputs = g.inputs.get_view(phi) ?? continue
+    for k in 0..inputs.len() {
+      if g.blocks[to.to_u64()].before[k] == from { moves.push(Move { from: o.at(g, inputs[k], end), to: o.at(g, phi, start) }) }
+    }
+  }
+  moves
+}
+
+priv fn Allocator.keep(o: Allocator, value: u32, to: Location, mut steps: Vec<Step>) {
+  let slot = o.slot_of[value.to_u64()]
+  if slot != NONE && to != .Slot(slot) { steps.push(Step { a: to, to: .Slot(slot) }) }
+}
+
+pub fn Graph.allocate(g: Graph, words: u32, reals: u32) -> Allocation {
+  let blocks = g.order()
+  let count = g.nodes.len()
+  let starts: Vec<u32> = Vec.filled(g.blocks.len(), 0)
+  let ends: Vec<u32> = Vec.filled(g.blocks.len(), 0)
+  let at = 0u32
+  for block in blocks {
+    starts[block.to_u64()] = at
+    at += 4 + g.blocks[block.to_u64()].nodes.len().to_u32() * 4
+    ends[block.to_u64()] = at
+  }
+  let o = Allocator { words, reals, blocks: blocks.clone(), starts, ends, live: Vec.from_fn(g.blocks.len(), |_| Vec.new()), parts: Vec.from_fn(count, |_| Vec.new()), hints: Vec.filled(count, NONE), slot_of: Vec.filled(count, NONE) }
+  o.build(g)
+  while o.waiting.try_pop() is .Some(id) {
+    let start = o.intervals[id.to_u64()].start()
+    let active: Vec<u32> = []
+    for other in o.active { if o.intervals[other.to_u64()].end() > start { active.push(other) } }
+    o.active = active
+    o.place(g, id)
+  }
+  let arrivals: Map<u32, Vec<Move>> = Map.new()
+  for parts in o.parts {
+    for part in parts {
+      let interval: view Interval = o.intervals[part.to_u64()]
+      if interval.register == NONE || interval.start() % 4 != 0 { continue }
+      let start = interval.start()
+      let from = o.at(g, interval.value, if start == 0 { 0 } else { start - 1 })
+      let moves = arrivals.remove(start) ?? []
+      moves.push(Move { from, to: .Register(interval.register) })
+      arrivals.insert(start, moves)
+    }
+  }
+  let steps: Vec<Vec<Step>> = []
+  for block in blocks {
+    let list: Vec<Step> = []
+    let source: view Block = g.blocks[block.to_u64()]
+    let start = o.starts[block.to_u64()]
+    if source.before.len() == 1 && g.blocks[source.before[0].to_u64()].after.len() > 1 { add_moves(mut list, o.edge(g, source.before[0], block)) }
+    for phi in source.phis { if g.nodes[phi.to_u64()].operation == .Phi { o.keep(phi, o.at(g, phi, start + 2), mut list) } }
+    for k in 0..source.nodes.len() {
+      let id = source.nodes[k]
+      let node = g.nodes[id.to_u64()]
+      let at = start + 4 + k.to_u32() * 4
+      if arrivals.remove(at) is .Some(moves) { add_moves(mut list, moves) }
+      if node.operation == .Constant || node.operation == .Copy { continue }
+      if node.operation.ends() && source.after.len() == 1 { add_moves(mut list, o.edge(g, block, source.after[0])) }
+      let state: Vec<Location> = []
+      if node.frame != NONE { for value in g.frames[node.frame.to_u64()] { state.push(o.at(g, value, at + 3)) } }
+      let to = if node.operation.gives() { o.at(g, id, at + 2) } else { Location.Nowhere }
+      list.push(Step { node: id, a: o.at(g, node.a, at), b: o.at(g, node.b, at), to, state })
+      if node.operation.gives() { o.keep(id, to, mut list) }
+    }
+    steps.push(list)
+  }
+  Allocation { blocks, steps, slots: o.slots }
+}

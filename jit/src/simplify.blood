@@ -169,7 +169,7 @@ pub fn Graph.simplify(mut g: Graph) {
       let a = g.resolve(old.a)
       let b = g.resolve(old.b)
       let (a, b) = if old.operation.commutes() && (g.known(a) is .Some(_) || a > b && g.known(b) is .None) { (b, a) } else { (a, b) }
-      let node = Node { operation: old.operation, a, b, data: old.data, frame: old.frame, block: old.block }
+      let node = Node { operation: old.operation, kind: old.kind, a, b, data: old.data, frame: old.frame, block: old.block }
       let node = g.reduce(node) ?? node
       g.nodes[id.to_u64()] = node
       if node.operation == .Copy { continue }

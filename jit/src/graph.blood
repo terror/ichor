@@ -30,9 +30,14 @@ pub enum Operation {
   Return
 }
 
+@repr(u8)
+@derive(Copy, Eq)
+pub enum Kind { Word, Real }
+
 @derive(Copy)
 pub struct Node {
   pub operation: Operation
+  pub kind: Kind = .Word
   pub a: u32 = NONE
   pub b: u32 = NONE
   pub data: u64 = 0
@@ -100,7 +105,7 @@ pub fn Graph.open(mut g: Graph) -> u32 {
 
 pub fn Graph.add(mut g: Graph, block: u32, node: Node) -> u32 {
   let id = g.nodes.len().to_u32()
-  let node = Node { operation: node.operation, a: node.a, b: node.b, data: node.data, frame: node.frame, block }
+  let node = Node { operation: node.operation, kind: node.kind, a: node.a, b: node.b, data: node.data, frame: node.frame, block }
   g.nodes.push(node)
   g.blocks[block.to_u64()].nodes.push(id)
   id
@@ -122,6 +127,23 @@ pub fn Graph.branch(mut g: Graph, from: u32, condition: u32, yes: u32, no: u32) 
   let _ = g.add(from, Node { operation: .Branch, a: condition })
   g.connect(from, yes)
   g.connect(from, no)
+}
+
+pub fn Graph.split_edges(mut g: Graph) {
+  for block in 0..g.blocks.len() {
+    if g.blocks[block].after.len() < 2 { continue }
+    for k in 0..g.blocks[block].after.len() {
+      let to = g.blocks[block].after[k]
+      if g.blocks[to.to_u64()].before.len() < 2 { continue }
+      let middle = g.open()
+      let _ = g.add(middle, Node { operation: .Jump })
+      g.blocks[middle.to_u64()].before.push(block.to_u32())
+      g.blocks[middle.to_u64()].after.push(to)
+      g.blocks[middle.to_u64()].sealed = true
+      g.blocks[block].after[k] = middle
+      for from in mut g.blocks[to.to_u64()].before { if from == block.to_u32() { from = middle } }
+    }
+  }
 }
 
 pub fn Graph.write(mut g: Graph, block: u32, place: u32, value: u32) { g.blocks[block.to_u64()].places.insert(place, value) }
