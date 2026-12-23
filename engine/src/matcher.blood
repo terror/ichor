@@ -6,6 +6,7 @@ priv enum RegexOp {
   Match
   Character
   Set
+  Strings
   Run
   Start
   End
@@ -44,12 +45,18 @@ pub struct Regex {
   pattern: ichor.syntax.Pattern
   steps: Vec<RegexStep>
   slots: u32
+  sets: Vec<CharacterSet>
+  folds: Folds
 }
 
 priv struct RegexCompiler {
   pattern: ichor.syntax.Pattern
   steps: Vec<RegexStep>
   slots: u32
+  unicode: bool
+  sets: bool
+  sets_used: Vec<CharacterSet>
+  folds: Folds
 }
 
 @derive(Copy)
@@ -80,12 +87,12 @@ pub struct TooComplex {}
 priv fn compile_regex(move pattern: ichor.syntax.Pattern, flags: ichor.syntax.RegexFlags) -> Regex {
   let root = pattern.root
   let slots = (pattern.captures + 1) * 2
-  let c = RegexCompiler { pattern, steps: [], slots }
+  let c = RegexCompiler { pattern, steps: [], slots, unicode: flags.unicode || flags.unicode_sets, sets: flags.unicode_sets, sets_used: [], folds: Folds { points: [], leaders: [], groups: [] } }
   let options = (if flags.ignore_case { STEP_IGNORE_CASE } else { 0 }) | (if flags.multiline { STEP_MULTILINE } else { 0 }) | (if flags.dot_all { STEP_DOT_ALL } else { 0 })
   regex_node(mut c, root, options)
   regex_step(mut c, RegexStep { op: .Match })
-  let RegexCompiler { pattern, steps, slots } = move c
-  Regex { flags, pattern, steps, slots }
+  let RegexCompiler { pattern, steps, slots, sets_used, folds, .. } = move c
+  Regex { flags, pattern, steps, slots, sets: sets_used, folds }
 }
 
 priv fn regex_step(mut c: RegexCompiler, step: RegexStep) -> u64 {
@@ -108,14 +115,28 @@ priv fn is_set(kind: ichor.syntax.RegexKind) -> bool {
   }
 }
 
-priv fn regex_node(mut c: RegexCompiler, id: u32, options: u32) {
+priv fn atom_step(mut c: RegexCompiler, id: u32, options: u32) -> Option<RegexStep> {
   let node = c.pattern.nodes[id.to_u64()]
   if is_set(node.kind) {
-    let _ = regex_step(mut c, RegexStep { op: .Set, a: id, d: options })
+    let set = character_set(mut c, id, options)
+    return .Some(set_step(mut c, move set, options))
+  }
+  if node.kind != .Character { return .None }
+  if options & STEP_IGNORE_CASE != 0 {
+    let unicode = c.unicode
+    let bounds = close_bounds([node.a, node.a + 1], unicode, mut c.folds)
+    if bounds.len() > 2 || bounds[1] > node.a + 1 || bounds[0] < node.a { return .Some(set_step(mut c, plain_set(move bounds), options)) }
+  }
+  .Some(RegexStep { op: .Character, a: node.a, d: options })
+}
+
+priv fn regex_node(mut c: RegexCompiler, id: u32, options: u32) {
+  let node = c.pattern.nodes[id.to_u64()]
+  if atom_step(mut c, id, options) is .Some(step) {
+    let _ = regex_step(mut c, step)
     return
   }
   match node.kind {
-    .Character => { let _ = regex_step(mut c, RegexStep { op: .Character, a: node.a, d: options }) }
     .Start => { let _ = regex_step(mut c, RegexStep { op: .Start, d: options }) }
     .End => { let _ = regex_step(mut c, RegexStep { op: .End, d: options }) }
     .Boundary => { let _ = regex_step(mut c, RegexStep { op: .Boundary, d: options }) }
@@ -155,7 +176,13 @@ priv fn regex_node(mut c: RegexCompiler, id: u32, options: u32) {
       let _ = regex_step(mut c, RegexStep { op: .Match })
       c.steps[look].a = c.steps.len().to_u32()
     }
-    .Reference => { let _ = regex_step(mut c, RegexStep { op: .Reference, a: node.a, d: options }) }
+    .Reference => {
+      if options & STEP_IGNORE_CASE != 0 {
+        let unicode = c.unicode
+        load_folds(mut c.folds, unicode)
+      }
+      let _ = regex_step(mut c, RegexStep { op: .Reference, a: node.a, d: options })
+    }
     .NamedReference => named_reference(mut c, node, options)
     .Greedy | .Lazy => regex_repeat(mut c, node, options)
     _ => {}
@@ -181,17 +208,21 @@ priv fn named_reference(mut c: RegexCompiler, node: ichor.syntax.RegexNode, opti
     }
     if same { indices.push(group.index) }
   }
+  if options & STEP_IGNORE_CASE != 0 {
+    let unicode = c.unicode
+    load_folds(mut c.folds, unicode)
+  }
   for index in indices { let _ = regex_step(mut c, RegexStep { op: .Reference, a: index, d: options }) }
 }
 
 priv fn regex_repeat(mut c: RegexCompiler, node: ichor.syntax.RegexNode, options: u32) {
   let bounds = regex_list(c.pattern, node.b)
   let captures = regex_list(c.pattern, node.c)
-  let kind = c.pattern.nodes[node.a.to_u64()].kind
   let lazy = if node.kind == .Lazy { STEP_LAZY } else { 0 }
-  if (kind == .Character || is_set(kind)) && options & STEP_BACKWARD == 0 && lazy == 0 {
+  let atom = atom_step(mut c, node.a, options)
+  if atom is .Some(step) && step.op != .Strings && options & STEP_BACKWARD == 0 && lazy == 0 {
     let _ = regex_step(mut c, RegexStep { op: .Run, b: bounds[0], c: bounds[1], d: options })
-    regex_node(mut c, node.a, options)
+    let _ = regex_step(mut c, step)
     return
   }
   let counter = c.slots
@@ -200,7 +231,7 @@ priv fn regex_repeat(mut c: RegexCompiler, node: ichor.syntax.RegexNode, options
   let head = regex_step(mut c, RegexStep { op: .Loop, a: counter, b: bounds[0], c: bounds[1], d: lazy })
   let exit = regex_step(mut c, RegexStep { op: .Jump })
   if captures.len() == 2 && captures[1] > captures[0] { let _ = regex_step(mut c, RegexStep { op: .Clear, a: captures[0] + 1, b: captures[1] }) }
-  regex_node(mut c, node.a, options)
+  if atom is .Some(step) { let _ = regex_step(mut c, step) } else { regex_node(mut c, node.a, options) }
   let _ = regex_step(mut c, RegexStep { op: .Advance, a: counter, b: head.to_u32(), c: bounds[0] })
   c.steps[exit].a = c.steps.len().to_u32()
 }
@@ -246,73 +277,52 @@ priv fn is_word(value: u32) -> bool { value >= 'a' && value <= 'z' || value >= '
 
 priv fn is_newline(value: u32) -> bool { value == 10 || value == 13 || value == 0x2028 || value == 0x2029 }
 
-priv fn canonical(value: u32, unicode: bool) -> u32 {
-  if value < 128 { return if value >= 'a' && value <= 'z' { value - 32 } else { value } }
-  if unicode {
-    if value == 0x17f { return 'S' }
-    if value == 0x212a { return 'K' }
-    return upper_unit(lower_unit(value))
-  }
-  let upper = upper_unit(value)
-  if upper < 128 { value } else { upper }
-}
-
-priv fn set_holds(regex: Regex, id: u32, value: u32, options: u32) -> bool {
-  let node = regex.pattern.nodes[id.to_u64()]
-  match node.kind {
-    .Dot => options & STEP_DOT_ALL != 0 || !is_newline(value)
-    .Digit => value >= '0' && value <= '9'
-    .NotDigit => !(value >= '0' && value <= '9')
-    .Space => is_blank(value)
-    .NotSpace => !is_blank(value)
-    .Word => word_like(value, folds_word(regex, options))
-    .NotWord => !word_like(value, folds_word(regex, options))
-    .Range => value >= node.a && value <= node.b
-    .Class | .NotClass | .Union => {
-      let found = false
-      if node.a != 0 {
-        let start = node.a.to_u64()
-        for i in 0..regex.pattern.extra[start].to_u64() {
-          if set_holds(regex, regex.pattern.extra[start + 1 + i], value, options) {
-            found = true
-            break
-          }
-        }
-      }
-      found != (node.kind == .NotClass)
-    }
-    .Intersection => set_holds(regex, node.a, value, options) && set_holds(regex, node.b, value, options)
-    .Difference => set_holds(regex, node.a, value, options) && !set_holds(regex, node.b, value, options)
-    .Strings => {
-      let found = false
-      for list in regex_list(regex.pattern, node.a) {
-        let characters = regex_list(regex.pattern, list)
-        if characters.len() == 1 && characters[0] == value { found = true }
-      }
-      found
-    }
-    _ => false
-  }
-}
-
-priv fn set_matches(regex: Regex, id: u32, value: u32, options: u32) -> bool {
-  if options & STEP_IGNORE_CASE == 0 { return set_holds(regex, id, value, options) }
-  let kind = regex.pattern.nodes[id.to_u64()].kind
-  let negated = kind == .NotClass
-  let unicode = regex.flags.unicode || regex.flags.unicode_sets
-  let upper = canonical(value, unicode)
-  let lower = lower_unit(value)
-  let found = set_holds(regex, id, value, options) != negated || set_holds(regex, id, upper, options) != negated || canonical(lower, unicode) == upper && set_holds(regex, id, lower, options) != negated
-  found != negated
-}
-
 priv fn step_matches(regex: Regex, step: RegexStep, value: u32) -> bool {
   if value == 0xffff_ffff { return false }
-  if step.op == .Set { return set_matches(regex, step.a, value, step.d) }
-  if step.a == value { return true }
-  if step.d & STEP_IGNORE_CASE == 0 { return false }
-  let unicode = regex.flags.unicode || regex.flags.unicode_sets
-  canonical(step.a, unicode) == canonical(value, unicode)
+  if step.op == .Set { set_contains(regex.sets[step.a.to_u64()], value) } else { step.a == value }
+}
+
+priv fn match_strings(regex: Regex, text: Text, mut m: Matcher, step: RegexStep, pc: u64, unicode: bool) -> bool {
+  let set: view CharacterSet = regex.sets[step.a.to_u64()]
+  let backward = step.d & STEP_BACKWARD != 0
+  let folding = step.d & STEP_IGNORE_CASE != 0
+  let position = m.position
+  let ends: Vec<u64> = []
+  let low: u64 = 0
+  let high = set.strings.len()
+  if set.strings[0].is_empty() {
+    ends.push(position)
+    low = 1
+  }
+  let depth: u64 = 0
+  while depth == 0 || low < high {
+    let (value, width) = if backward { read_backward(text, position, unicode) } else { read_forward(text, position, unicode) }
+    if width == 0 { break }
+    position = if backward { position - width } else { position + width }
+    if depth == 0 && set_contains(set, value) { ends.push(position) }
+    let value = if folding { leader(regex.folds, value) } else { value }
+    low = first_string(set.strings, low, high, depth, value)
+    high = first_string(set.strings, low, high, depth, value + 1)
+    depth += 1
+    if low < high && set.strings[low].len() == depth {
+      ends.push(position)
+      low += 1
+    }
+  }
+  let last = ends.try_pop() ?? return false
+  for end in ends { m.branches.push(Backtrack { pc: pc.to_u32(), position: end, trail: m.trail.len(), low: end }) }
+  m.position = last
+  true
+}
+
+priv fn first_string(strings: Vec<Vec<u32>>, from: u64, to: u64, depth: u64, value: u32) -> u64 {
+  let low = from
+  let high = to
+  while low < high {
+    let middle = (low + high) / 2
+    if strings[middle][depth] < value { low = middle + 1 } else { high = middle }
+  }
+  low
 }
 
 priv fn at_boundary(regex: Regex, text: Text, position: u64, options: u32) -> bool {
@@ -357,6 +367,7 @@ priv fn run_regex(regex: Regex, text: Text, mut m: Matcher, entry: u64) -> bool 
         if matched { m.position = if backward { m.position - width } else { m.position + width } }
         matched
       }
+      .Strings => match_strings(regex, text, mut m, step, pc, unicode)
       .Run => {
         let item = regex.steps[pc]
         pc += 1
@@ -449,16 +460,14 @@ priv fn match_reference(regex: Regex, text: Text, mut m: Matcher, step: RegexSte
   let backward = step.d & STEP_BACKWARD != 0
   if backward && m.position < size || !backward && m.position + size > text.length.to_u64() { return false }
   let from = if backward { m.position - size } else { m.position }
-  for i in 0..size {
-    let left = text.unit(start.to_u64() + i)
-    let right = text.unit(from + i)
+  let offset: u64 = 0
+  while offset < size {
+    let (left, width) = read_forward(text, start.to_u64() + offset, unicode)
+    let (right, _) = read_forward(text, from + offset, unicode)
+    offset += width
     if left == right { continue }
-    if step.d & STEP_IGNORE_CASE == 0 || canonical(left, unicode) != canonical(right, unicode) { return false }
+    if step.d & STEP_IGNORE_CASE == 0 || leader(regex.folds, left) != leader(regex.folds, right) { return false }
   }
   m.position = if backward { from } else { from + size }
   true
-}
-
-priv fn uses_property(pattern: ichor.syntax.Pattern) -> bool {
-  pattern.nodes.any({ node => node.kind == .Property || node.kind == .NotProperty })
 }

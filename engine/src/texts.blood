@@ -183,11 +183,9 @@ priv fn string_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
       Value.integer(compare_locale(mut vm, text, other))
     }
     24 => {
-      if first != UNDEFINED {
-        let form = std.text.from_utf8_lossy(to_utf8(mut vm, first)?)
-        if form != "NFC" && form != "NFD" && form != "NFKC" && form != "NFKD" { fail range_error(mut vm, "The normalization form should be one of NFC, NFD, NFKC, NFKD.") }
-      }
-      text
+      let form = if first == UNDEFINED { "NFC" } else { std.text.from_utf8_lossy(to_utf8(mut vm, first)?) }
+      if form != "NFC" && form != "NFD" && form != "NFKC" && form != "NFKD" { fail range_error(mut vm, "The normalization form should be one of NFC, NFD, NFKC, NFKD.") }
+      normalize_text(mut vm, text, form.ends_with("C"), form.starts_with("NFK"))
     }
     _ => {
       let units = vm.heap.units(text)
@@ -205,6 +203,8 @@ priv fn string_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
 priv fn is_blank(value: u32) -> bool { ichor.syntax.is_space(value) || ichor.syntax.is_line_terminator(value) }
 
 priv fn compare_locale(mut vm: Vm, left: Value, right: Value) -> i32 {
+  let left = normalize_text(mut vm, left, false, false)
+  let right = normalize_text(mut vm, right, false, false)
   let a = vm.heap.units(left)
   let b = vm.heap.units(right)
   let length = std.num.min(a.len(), b.len())
@@ -230,30 +230,6 @@ priv fn lower_unit(value: u32) -> u32 {
 }
 
 priv fn fold(value: u32) -> u32 { lower_unit(upper_unit(value)) }
-
-priv fn change_case(mut vm: Vm, text: Value, upper: bool) -> Value {
-  let units = vm.heap.units(text)
-  let result = Vec.with_capacity<u16>(units.len())
-  let at: u64 = 0
-  let changed = false
-  while at < units.len() {
-    let (value, width) = code_point(units, at)
-    let final_sigma = !upper && value == 0x3a3 && at > 0 && is_letter(units[at - 1].to_u32()) && (at + 1 >= units.len() || !is_letter(units[at + 1].to_u32()))
-    let next = if final_sigma { 0x3c2 } else if upper { upper_unit(value) } else { lower_unit(value) }
-    if upper && value == 0xdf {
-      result.push('S')
-      result.push('S')
-      changed = true
-    } else {
-      if next != value { changed = true }
-      push_unit(mut result, next)
-    }
-    at += width
-  }
-  if changed { vm.heap.string_of_units(move result) } else { text }
-}
-
-priv fn is_letter(value: u32) -> bool { upper_unit(value) != value || lower_unit(value) != value }
 
 priv fn string_search(mut vm: Vm, call: Call, text: Value) -> Value fails { Throw } {
   let first = argument(vm, call, 0)

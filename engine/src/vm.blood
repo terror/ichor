@@ -169,6 +169,7 @@ pub struct Vm {
   priv tables: Vec<Table>
   priv patterns: Vec<PatternEntry>
   priv compiled: Map<u64, u32>
+  priv characters: Characters
   priv natives: Vec<NativeFunction>
   priv realm: Realm
   priv names: Names

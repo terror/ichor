@@ -1,0 +1,206 @@
+namespace ichor
+
+priv struct Characters {
+  uppercase: Map<u32, Vec<u32>>
+  cased: Vec<u32>
+  ignorable: Vec<u32>
+  composites: Map<u64, u32>
+  decompositions: Map<u32, Vec<u32>>
+  compatible: Map<u32, Vec<u32>>
+  classes: Map<u32, u32>
+}
+
+pub fn Characters.new() -> Characters {
+  Characters { uppercase: Map.new(), cased: [], ignorable: [], composites: Map.new(), decompositions: Map.new(), compatible: Map.new(), classes: Map.new() }
+}
+
+priv fn unpack_mappings(text: str) -> Map<u32, Vec<u32>> {
+  let numbers = unpack(text)
+  let result: Map<u32, Vec<u32>> = Map.new()
+  let at: u64 = 0
+  let point: u32 = 0
+  while at < numbers.len() {
+    point += numbers[at]
+    let count = numbers[at + 1].to_u64()
+    let mapped = Vec.with_capacity<u32>(count)
+    for i in 0..count { mapped.push(numbers[at + 2 + i]) }
+    result.insert(point, move mapped)
+    at += count + 2
+  }
+  result
+}
+
+priv fn load_casing(mut tables: Characters) {
+  if !tables.cased.is_empty() { return }
+  tables.uppercase = unpack_mappings(LONG_UPPERCASE)
+  tables.cased = unpack_bounds(CASED_RANGES)
+  tables.ignorable = unpack_bounds(IGNORABLE_RANGES)
+}
+
+priv fn load_decompositions(mut tables: Characters) {
+  if !tables.decompositions.is_empty() { return }
+  tables.decompositions = unpack_mappings(DECOMPOSITIONS)
+  let composites = unpack(COMPOSITES)
+  let point: u32 = 0
+  for i in 0..composites.len() / 4 {
+    point += composites[i * 4]
+    let head = composites[i * 4 + 2]
+    let mark = composites[i * 4 + 3]
+    tables.decompositions.insert(point, [head, mark])
+    tables.composites.insert(head.to_u64() << 32 | mark.to_u64(), point)
+  }
+  let numbers = unpack(COMBINING_CLASSES)
+  let at: u64 = 0
+  let class: u32 = 1
+  while at < numbers.len() {
+    let value: u32 = 0
+    for i in 0..numbers[at].to_u64() {
+      value += numbers[at + 1 + i]
+      tables.classes.insert(value, class)
+    }
+    at += numbers[at].to_u64() + 1
+    class += 1
+  }
+}
+
+priv fn points_of(units: Vec<u16>) -> Vec<u32> {
+  let points = Vec.with_capacity<u32>(units.len())
+  let at: u64 = 0
+  while at < units.len() {
+    let (value, width) = code_point(units, at)
+    points.push(value)
+    at += width
+  }
+  points
+}
+
+priv fn units_of(points: Vec<u32>) -> Vec<u16> {
+  let units = Vec.with_capacity<u16>(points.len())
+  for point in points { push_unit(mut units, point) }
+  units
+}
+
+priv fn decompose_point(tables: Characters, point: u32, compatible: bool, mut result: Vec<u32>) {
+  if point >= 0xac00 && point < 0xd7a4 {
+    let index = point - 0xac00
+    result.push(0x1100 + index / 588)
+    result.push(0x1161 + index % 588 / 28)
+    if index % 28 != 0 { result.push(0x11a7 + index % 28) }
+    return
+  }
+  if compatible && tables.compatible.lookup(point) is .Some(mapped) {
+    for value in mapped { result.push(value) }
+    return
+  }
+  if tables.decompositions.lookup(point) is .Some(mapped) {
+    for value in mapped {
+      if value == point { result.push(value) } else { decompose_point(tables, value, compatible, mut result) }
+    }
+    return
+  }
+  result.push(point)
+}
+
+priv fn decompose(tables: Characters, points: Vec<u32>, compatible: bool) -> Vec<u32> {
+  let result = Vec.with_capacity<u32>(points.len())
+  for point in points { decompose_point(tables, point, compatible, mut result) }
+  for i in 1..result.len() {
+    let value = result[i]
+    let class = class_of(tables, value)
+    if class == 0 { continue }
+    let at = i
+    while at > 0 && class_of(tables, result[at - 1]) > class {
+      result[at] = result[at - 1]
+      at -= 1
+    }
+    result[at] = value
+  }
+  result
+}
+
+priv fn class_of(tables: Characters, point: u32) -> u32 { if point < 0x300 { 0 } else { tables.classes.get(point) ?? 0 } }
+
+priv fn compose_pair(tables: Characters, first: u32, second: u32) -> Option<u32> {
+  if first >= 0x1100 && first < 0x1113 && second >= 0x1161 && second < 0x1176 {
+    return .Some(0xac00 + ((first - 0x1100) * 21 + (second - 0x1161)) * 28)
+  }
+  if first >= 0xac00 && first < 0xd7a4 && (first - 0xac00) % 28 == 0 && second > 0x11a7 && second < 0x11c3 { return .Some(first + second - 0x11a7) }
+  if tables.composites.lookup(first.to_u64() << 32 | second.to_u64()) is .Some(composite) { .Some(composite) } else { .None }
+}
+
+priv fn compose(tables: Characters, points: Vec<u32>) -> Vec<u32> {
+  let result = Vec.with_capacity<u32>(points.len())
+  let starter: Option<u64> = .None
+  let last: u32 = 0
+  for point in points {
+    let class = class_of(tables, point)
+    if starter is .Some(at) && (result.len() == at + 1 || last < class) && compose_pair(tables, result[at], point) is .Some(composite) {
+      result[at] = composite
+      continue
+    }
+    if class == 0 { starter = .Some(result.len()) }
+    last = class
+    result.push(point)
+  }
+  result
+}
+
+priv fn normalize_text(mut vm: Vm, text: Value, composed: bool, compatible: bool) -> Value {
+  let units = vm.heap.units(text)
+  if !units.any({ unit => unit >= 128 }) { return text }
+  load_decompositions(mut vm.characters)
+  if compatible && vm.characters.compatible.is_empty() { vm.characters.compatible = unpack_mappings(COMPATIBLE) }
+  let points = decompose(vm.characters, points_of(units), compatible)
+  let points = if composed { compose(vm.characters, points) } else { points }
+  vm.heap.string_of_units(units_of(points))
+}
+
+priv fn is_final_sigma(tables: Characters, points: Vec<u32>, at: u64) -> bool {
+  let before = at
+  let cased = false
+  while before > 0 && !cased {
+    before -= 1
+    cased = in_bounds(tables.cased, points[before])
+    if !cased && !in_bounds(tables.ignorable, points[before]) { break }
+  }
+  if !cased { return false }
+  for i in at + 1..points.len() {
+    if in_bounds(tables.cased, points[i]) { return false }
+    if !in_bounds(tables.ignorable, points[i]) { return true }
+  }
+  true
+}
+
+priv fn change_case(mut vm: Vm, text: Value, upper: bool) -> Value {
+  let units = vm.heap.units(text)
+  if !units.any({ unit => unit >= 128 }) {
+    let changed = false
+    for i in 0..units.len() {
+      let unit = units[i]
+      if if upper { unit >= 'a' && unit <= 'z' } else { unit >= 'A' && unit <= 'Z' } {
+        units[i] = unit ^ 32
+        changed = true
+      }
+    }
+    return if changed { vm.heap.string_of_units(move units) } else { text }
+  }
+  load_casing(mut vm.characters)
+  let points = points_of(units)
+  let result = Vec.with_capacity<u16>(units.len())
+  for i in 0..points.len() {
+    let value = points[i]
+    if upper && value >= 128 && vm.characters.uppercase.lookup(value) is .Some(mapped) {
+      for point in mapped { push_unit(mut result, point) }
+    } else if upper {
+      push_unit(mut result, upper_unit(value))
+    } else if value == 0x130 {
+      result.push('i')
+      result.push(0x307)
+    } else if value == 0x3a3 && is_final_sigma(vm.characters, points, i) {
+      result.push(0x3c2)
+    } else {
+      push_unit(mut result, lower_unit(value))
+    }
+  }
+  vm.heap.string_of_units(move result)
+}

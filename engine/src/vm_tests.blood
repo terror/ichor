@@ -31,7 +31,7 @@ priv fn text_of(lines: Vec<Line>) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 65] = [
+  let cases: [(str, str); 68] = [
     ("console.log('foo', 1 + 2, [1, 'bar'], { baz: null })", "foo 3 [ 1, 'bar' ] { baz: null }"),
     ("let n = 0; for (let i = 0; i < 5; i++) { if (i === 3) continue; n += i } console.log(n)", "7"),
     ("const f = []; for (let i = 0; i < 3; i++) f.push(() => i); console.log(f.map((g) => g()))", "[ 0, 1, 2 ]"),
@@ -96,6 +96,9 @@ test "programs" {
     ("const i = () => [1, 2, 3].values(); console.log([...i().chunks(2)], [...i().windows(2)], [...i().windows(4, 'allow-partial')], i().includes(1), i().includes(1, 1))", "[ [ 1, 2 ], [ 3 ] ] [ [ 1, 2 ], [ 2, 3 ] ] [ [ 1, 2, 3 ] ] true false"),
     ("console.log('foo'.anchor('\"'), escape('é€ '), unescape('%E9%u20AC%'), RegExp.escape('foo.-\\n'), /a/.compile('b', 'g'), Error.isError(new Error), Error.isError({}), new Date(2000, 0).setYear(99) === +new Date(1999, 0))", "<a name=\"&quot;\">foo</a> %E9%u20AC%20 é€% \\x66oo\\.\\x2d\\n /b/g true false true"),
     ("class A { static /* foo */ async f() {} get g() { return 1 } } console.log(A.f.toString(), Object.getOwnPropertyDescriptor(A.prototype, 'g').get.toString()); console.log(/^[^😀]$$/u.test('😀'), /\\W/iu.test('ſ'), [...new Set([-0])], new Date(-62198755200000).toUTCString())", "async f() {} get g() { return 1 }\nfalse false [ 0 ] Fri, 01 Jan -0001 00:00:00 GMT"),
+    ("console.log(/\\p{Lu}+/u.exec('aÉΩb')[0], /\\P{L}/u.exec('aé1')[0], /^\\p{Script=Greek}$$/u.test('Ω'), /^\\p{scx=Hira}$$/u.test('ー'), /^\\p{Lu}$$/iu.test('a'), /\\u0390/iu.test('\\u1fd3'), /(é)\\1/iu.test('éÉ'), /[^é]/i.test('É'))", "ÉΩ 1 true true true true true false"),
+    ("console.log(/^\\p{RGI_Emoji}+$$/v.test('👨‍👩‍👧😀'), /[\\p{L}--[a-z]]/v.exec('abcD')[0], /[\\q{foo|f|}x]/v.exec('foo')[0], /^[\\q{foo|f}]o$$/v.test('fo'), /(?<=[\\q{BA|c}])r/iv.exec('bar').index, /[\\w&&\\d]/v.exec('a1')[0], /\\p{Basic_Emoji}/v.test('a'))", "true D foo true 2 1 false"),
+    ("console.log(['NFC', 'NFD', 'NFKC', 'NFKD'].map((x) => '\\u1e9b\\u0323각ﬁ'.normalize(x).length), 'e\\u0301'.normalize() === 'é', 'o\\u0308'.localeCompare('ö'), 'ΑΣ.Σ İ'.toLowerCase().length, 'ΑΣ ΣΑ'.toLowerCase(), 'ﬀß'.toUpperCase())", "[ 4, 7, 4, 8 ] true 0 7 ας σα FFSS"),
     ("let x; let x", "SyntaxError: `x` has already been declared"),
   ]
   for case in cases { assert printed(case.0) == case.1 }

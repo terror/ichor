@@ -306,6 +306,7 @@ pub fn Vm.new() -> Vm {
     tables: [],
     patterns: [],
     compiled: Map.new(),
+    characters: Characters.new(),
     natives: [],
     realm: Realm {},
     names,

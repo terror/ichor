@@ -1,0 +1,344 @@
+namespace ichor
+
+priv struct CharacterSet {
+  bounds: Vec<u32>
+  strings: Vec<Vec<u32>>
+  low: u64 = 0
+  high: u64 = 0
+}
+
+priv struct Folds {
+  points: Vec<u32>
+  leaders: Vec<u32>
+  groups: Vec<u32>
+}
+
+priv const LIMIT: u32 = 0x110000
+
+priv fn unpack(text: str) -> Vec<u32> {
+  let result = Vec.with_capacity<u32>(text.len())
+  let value: u32 = 0
+  let shift: u32 = 0
+  for i in 0..text.len() {
+    let byte = text.byte(i)
+    let digit = (if byte == 'p' { 44 } else { byte - 48 }).to_u32()
+    value |= (digit & 31) << shift
+    if digit >= 32 {
+      shift += 5
+      continue
+    }
+    result.push(value)
+    value = 0
+    shift = 0
+  }
+  result
+}
+
+priv fn unpack_bounds(text: str) -> Vec<u32> {
+  let bounds = unpack(text)
+  for i in 1..bounds.len() { bounds[i] += bounds[i - 1] }
+  bounds
+}
+
+priv fn unpack_sequences(text: str) -> Vec<Vec<u32>> {
+  let numbers = unpack(text)
+  let size = numbers[0].to_u64()
+  for i in 1..size { numbers[i + 1] += numbers[i] }
+  let result: Vec<Vec<u32>> = []
+  let previous: Vec<u32> = []
+  let at = size + 2
+  for _ in 0..numbers[size + 1] {
+    previous.truncate(numbers[at].to_u64())
+    let count = numbers[at + 1].to_u64()
+    for i in 0..count { previous.push(numbers[numbers[at + 2 + i].to_u64() + 1]) }
+    at += count + 2
+    result.push(previous.clone())
+  }
+  result
+}
+
+priv fn unpack_folds(text: str) -> Folds {
+  let numbers = unpack(text)
+  let groups = Vec.with_capacity<u32>(numbers.len())
+  let pairs: Vec<u64> = []
+  let at: u64 = 0
+  let first: u32 = 0
+  while at < numbers.len() {
+    let count = numbers[at]
+    first += numbers[at + 1]
+    groups.push(count)
+    let point = first
+    for i in 0..count.to_u64() {
+      if i > 0 { point += numbers[at + 1 + i] }
+      groups.push(point)
+      pairs.push(point.to_u64() << 32 | first.to_u64())
+    }
+    at += count.to_u64() + 1
+  }
+  pairs.sort()
+  let points = Vec.with_capacity<u32>(pairs.len())
+  let leaders = Vec.with_capacity<u32>(pairs.len())
+  for pair in pairs {
+    points.push((pair >> 32).to_u32())
+    leaders.push((pair & 0xffff_ffff).to_u32())
+  }
+  Folds { points, leaders, groups }
+}
+
+priv fn bounds_below(bounds: Vec<u32>, value: u32) -> u64 {
+  let low: u64 = 0
+  let high = bounds.len()
+  while low < high {
+    let middle = (low + high) / 2
+    if bounds[middle] <= value { low = middle + 1 } else { high = middle }
+  }
+  low
+}
+
+priv fn in_bounds(bounds: Vec<u32>, value: u32) -> bool { bounds_below(bounds, value) % 2 == 1 }
+
+priv fn leader(folds: Folds, value: u32) -> u32 {
+  let index = bounds_below(folds.points, value)
+  if index > 0 && folds.points[index - 1] == value { folds.leaders[index - 1] } else { value }
+}
+
+priv fn bounds_of(move spans: Vec<u64>) -> Vec<u32> {
+  spans.sort()
+  let result: Vec<u32> = []
+  for span in spans {
+    let start = (span >> 32).to_u32()
+    let end = (span & 0xffff_ffff).to_u32()
+    let last = result.len()
+    if last > 0 && start <= result[last - 1] {
+      result[last - 1] = std.num.max(result[last - 1], end)
+    } else {
+      result.push(start)
+      result.push(end)
+    }
+  }
+  result
+}
+
+priv fn add_spans(mut spans: Vec<u64>, bounds: Vec<u32>) {
+  for i in 0..bounds.len() / 2 { spans.push(bounds[i * 2].to_u64() << 32 | bounds[i * 2 + 1].to_u64()) }
+}
+
+@derive(Copy, Eq)
+priv enum SetOperation { Intersection, Difference }
+
+priv fn combine_bounds(left: Vec<u32>, right: Vec<u32>, operation: SetOperation) -> Vec<u32> {
+  let result: Vec<u32> = []
+  let i: u64 = 0
+  let j: u64 = 0
+  while i < left.len() || j < right.len() {
+    let a = if i < left.len() { left[i] } else { LIMIT + 1 }
+    let b = if j < right.len() { right[j] } else { LIMIT + 1 }
+    let at = std.num.min(a, b)
+    if a == at { i += 1 }
+    if b == at { j += 1 }
+    let inside = i % 2 == 1 && (j % 2 == 1) == (operation == .Intersection)
+    if inside != (result.len() % 2 == 1) { result.push(at) }
+  }
+  result
+}
+
+priv fn complement(bounds: Vec<u32>) -> Vec<u32> { combine_bounds([0, LIMIT], bounds, .Difference) }
+
+priv fn close_bounds(move bounds: Vec<u32>, unicode: bool, mut folds: Folds) -> Vec<u32> {
+  if bounds.is_empty() { return bounds }
+  let spans: Vec<u64> = []
+  add_spans(mut spans, bounds)
+  if bounds[bounds.len() - 1] <= 128 {
+    for value in 97u32..123 {
+      if !in_bounds(bounds, value) && !in_bounds(bounds, value - 32) { continue }
+      add_spans(mut spans, [value, value + 1, value - 32, value - 31])
+      if unicode && value == 's' { add_spans(mut spans, [0x17f, 0x180]) }
+      if unicode && value == 'k' { add_spans(mut spans, [0x212a, 0x212b]) }
+    }
+    return bounds_of(move spans)
+  }
+  load_folds(mut folds, unicode)
+  let at: u64 = 0
+  while at < folds.groups.len() {
+    let count = folds.groups[at].to_u64()
+    let found = false
+    for i in 0..count {
+      if in_bounds(bounds, folds.groups[at + 1 + i]) { found = true }
+    }
+    if found {
+      for i in 0..count { add_spans(mut spans, [folds.groups[at + 1 + i], folds.groups[at + 1 + i] + 1]) }
+    }
+    at += count + 1
+  }
+  bounds_of(move spans)
+}
+
+priv fn load_folds(mut folds: Folds, unicode: bool) {
+  if folds.points.is_empty() { folds = unpack_folds(if unicode { UNICODE_FOLDS } else { LEGACY_FOLDS }) }
+}
+
+priv fn compare_points(left: Vec<u32>, right: Vec<u32>) -> std.Ordering {
+  for i in 0..std.num.min(left.len(), right.len()) {
+    if left[i] != right[i] { return left[i].cmp(right[i]) }
+  }
+  left.len().cmp(right.len())
+}
+
+priv fn distinct(move strings: Vec<Vec<u32>>) -> Vec<Vec<u32>> {
+  strings.sort_by({ a, b => compare_points(a, b) })
+  let result: Vec<Vec<u32>> = []
+  for string in strings {
+    if result.is_empty() || compare_points(result[result.len() - 1], string) != .Equal { result.push(string.clone()) }
+  }
+  result
+}
+
+priv fn combine_strings(left: Vec<Vec<u32>>, right: Vec<Vec<u32>>, operation: SetOperation) -> Vec<Vec<u32>> {
+  let result: Vec<Vec<u32>> = []
+  let at: u64 = 0
+  for string in left {
+    while at < right.len() && compare_points(right[at], string) == .Less { at += 1 }
+    let found = at < right.len() && compare_points(right[at], string) == .Equal
+    if found == (operation == .Intersection) { result.push(string.clone()) }
+  }
+  result
+}
+
+priv fn property_sequences(id: u32) -> Vec<Vec<u32>> {
+  let sequences = unpack_sequences(SEQUENCES[id.to_u64()])
+  if !sequences.is_empty() { return sequences }
+  for part in SEQUENCES {
+    for sequence in unpack_sequences(part) { sequences.push(sequence.clone()) }
+  }
+  sequences
+}
+
+priv fn property_bounds(node: ichor.syntax.RegexNode) -> Vec<u32> {
+  let id = node.a.to_u64()
+  unpack_bounds(match node.property {
+    .General => GENERAL_RANGES[id]
+    .Script => SCRIPT_RANGES[id]
+    .ScriptExtensions => EXTENSION_RANGES[id]
+    _ => BINARY_RANGES[id]
+  })
+}
+
+priv fn string_set(move sequences: Vec<Vec<u32>>, options: u32, mut c: RegexCompiler) -> CharacterSet {
+  let folding = options & STEP_IGNORE_CASE != 0
+  if folding { load_folds(mut c.folds, true) }
+  let spans: Vec<u64> = []
+  let strings: Vec<Vec<u32>> = []
+  for sequence in sequences {
+    if sequence.len() == 1 {
+      add_spans(mut spans, [sequence[0], sequence[0] + 1])
+    } else if folding {
+      let folded: Vec<u32> = []
+      for point in sequence { folded.push(leader(c.folds, point)) }
+      strings.push(move folded)
+    } else {
+      strings.push(sequence.clone())
+    }
+  }
+  let bounds = bounds_of(move spans)
+  let bounds = if folding { close_bounds(move bounds, true, mut c.folds) } else { bounds }
+  CharacterSet { bounds, strings: distinct(move strings) }
+}
+
+priv fn plain_set(move bounds: Vec<u32>) -> CharacterSet { CharacterSet { bounds, strings: [] } }
+
+priv fn character_set(mut c: RegexCompiler, id: u32, options: u32) -> CharacterSet {
+  let node = c.pattern.nodes[id.to_u64()]
+  let folding = options & STEP_IGNORE_CASE != 0
+  let unicode = c.unicode
+  match node.kind {
+    .Dot => plain_set(if options & STEP_DOT_ALL != 0 { [0, LIMIT] } else { [0, 10, 11, 13, 14, 0x2028, 0x202a, LIMIT] })
+    .Digit => plain_set(['0', ':'])
+    .NotDigit => plain_set([0, '0', ':', LIMIT])
+    .Space | .NotSpace => {
+      let spans: Vec<u64> = []
+      for value in 0u32..0x10000 {
+        if is_blank(value) { add_spans(mut spans, [value, value + 1]) }
+      }
+      let bounds = bounds_of(move spans)
+      plain_set(if node.kind == .Space { bounds } else { complement(bounds) })
+    }
+    .Word | .NotWord => {
+      let bounds: Vec<u32> = ['0', ':', 'A', '[', '_', '`', 'a', '{']
+      if folding && unicode { bounds.append_copy([0x17f, 0x180, 0x212a, 0x212b]) }
+      plain_set(if node.kind == .Word { bounds } else { complement(bounds) })
+    }
+    .Range => {
+      let bounds: Vec<u32> = [node.a, node.b + 1]
+      plain_set(if folding { close_bounds(move bounds, unicode, mut c.folds) } else { bounds })
+    }
+    .Property if node.property == .Strings => string_set(property_sequences(node.a), options, mut c)
+    .Property => {
+      let bounds = property_bounds(node)
+      plain_set(if folding { close_bounds(move bounds, unicode, mut c.folds) } else { bounds })
+    }
+    .NotProperty => {
+      let bounds = property_bounds(node)
+      if !folding { return plain_set(complement(bounds)) }
+      if c.sets { return plain_set(complement(close_bounds(move bounds, unicode, mut c.folds))) }
+      plain_set(close_bounds(complement(bounds), unicode, mut c.folds))
+    }
+    .Class | .NotClass | .Union => {
+      let ranges: Vec<u64> = []
+      let spans: Vec<u64> = []
+      let strings: Vec<Vec<u32>> = []
+      for item in regex_list(c.pattern, node.a) {
+        let inner = c.pattern.nodes[item.to_u64()]
+        if inner.kind == .Range {
+          add_spans(mut ranges, [inner.a, inner.b + 1])
+          continue
+        }
+        let set = character_set(mut c, item, options)
+        add_spans(mut spans, set.bounds)
+        for string in set.strings { strings.push(string.clone()) }
+      }
+      let bounds = bounds_of(move ranges)
+      add_spans(mut spans, if folding { close_bounds(move bounds, unicode, mut c.folds) } else { bounds })
+      let bounds = bounds_of(move spans)
+      if node.kind == .NotClass { return plain_set(complement(bounds)) }
+      CharacterSet { bounds, strings: distinct(move strings) }
+    }
+    .Intersection | .Difference => {
+      let operation: SetOperation = if node.kind == .Intersection { .Intersection } else { .Difference }
+      let left = character_set(mut c, node.a, options)
+      let right = character_set(mut c, node.b, options)
+      CharacterSet { bounds: combine_bounds(left.bounds, right.bounds, operation), strings: combine_strings(left.strings, right.strings, operation) }
+    }
+    .Strings => {
+      let sequences: Vec<Vec<u32>> = []
+      for list in regex_list(c.pattern, node.a) { sequences.push(regex_list(c.pattern, list)) }
+      string_set(move sequences, options, mut c)
+    }
+    _ => plain_set([])
+  }
+}
+
+priv fn set_step(mut c: RegexCompiler, move set: CharacterSet, options: u32) -> RegexStep {
+  let backward = options & STEP_BACKWARD != 0
+  if backward && !set.strings.is_empty() {
+    let strings: Vec<Vec<u32>> = []
+    for string in set.strings {
+      let reversed = string.clone()
+      reversed.reverse()
+      strings.push(move reversed)
+    }
+    set.strings = distinct(move strings)
+  }
+  for value in 0u32..64 {
+    if in_bounds(set.bounds, value) { set.low |= 1u64 << value }
+    if in_bounds(set.bounds, value + 64) { set.high |= 1u64 << value }
+  }
+  let op: RegexOp = if set.strings.is_empty() { .Set } else { .Strings }
+  c.sets_used.push(move set)
+  RegexStep { op, a: (c.sets_used.len() - 1).to_u32(), d: options }
+}
+
+priv fn set_contains(set: CharacterSet, value: u32) -> bool {
+  if value < 64 { return set.low >> value & 1 == 1 }
+  if value < 128 { return set.high >> (value - 64) & 1 == 1 }
+  in_bounds(set.bounds, value)
+}

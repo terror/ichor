@@ -24,12 +24,7 @@ priv fn compile_pattern(mut vm: Vm, source: Value, flags: Value) -> u64 fails { 
   let regex: Option<Regex> = try {
     let options = ichor.syntax.parse_regex_flags(options)?
     let pattern = ichor.syntax.parse_pattern(text, options)?
-    if uses_property(pattern) {
-      failure = "Unicode property escapes are not supported yet"
-      .None
-    } else {
-      .Some(compile_regex(move pattern, options))
-    }
+    .Some(compile_regex(move pattern, options))
   } catch {
     ichor.syntax.PatternError { message } => {
       failure = message
