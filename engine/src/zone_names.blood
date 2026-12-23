@@ -90,9 +90,10 @@ priv fn specific_name(vm: Vm, format: DateRecord, view: ZoneView, long: bool) ->
   offset_name(vm, format, view.offset, long)
 }
 
-priv fn zone_label(vm: Vm, time: f64) -> str {
-  if vm.locales.is_empty() { return "" }
-  let format = DateRecord { locale: "en", chain: locale_chain(vm, "en"), calendar: .Gregory, system: "latn", zeros: system_digits(vm, "latn"), zone: vm.zone, cycle: 2 }
+priv fn zone_label(mut vm: Vm, time: f64) -> str {
+  if vm.locales.chunks.is_empty() { return "" }
+  let chain = locale_chain(mut vm, "en")
+  let format = DateRecord { locale: "en", chain, calendar: .Gregory, system: "latn", zeros: system_digits(vm, "latn"), zone: vm.zone, cycle: 2 }
   let view = view_zone(vm, vm.zone, Span { seconds: std.f64.floor(time / 1000.0).to_i64(), nanos: 0 })
   " (${specific_name(vm, format, view, true)})"
 }

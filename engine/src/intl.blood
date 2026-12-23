@@ -140,55 +140,104 @@ priv fn find_record(data: str, key: [u8]) -> Option<(u64, u64)> {
   .None
 }
 
-priv fn part_of(vm: Vm, key: [u8]) -> Option<u64> {
-  let part = vm.locales.len()
-  while part > 0 {
-    part -= 1
-    let at: u64 = 0
-    while at < key.len() && vm.locales[part].byte(at) == key[at] { at += 1 }
-    if at == key.len() || vm.locales[part].byte(at) < key[at] { return .Some(part) }
+pub struct LocaleData {
+  chunks: Vec<(str, str, u64)>
+  texts: Vec<str>
+  loaded: Vec<bool>
+  ready: bool
+}
+
+pub fn Vm.set_locales(mut vm: Vm, move chunks: Vec<(str, str, u64)>) {
+  let texts = Vec.filled<str>(chunks.len(), "")
+  let loaded = Vec.filled<bool>(chunks.len(), false)
+  vm.locales = LocaleData { chunks, texts, loaded, ready: false }
+}
+
+priv fn unpack_chunk(packed: str, size: u64) -> str {
+  let septets = std.bytes.of_str(packed)
+  let bytes: Vec<u8> = Vec.with_capacity(septets.len() * 7 / 8)
+  let buffer: u32 = 0
+  let bits: u32 = 0
+  for septet in septets {
+    buffer |= septet.to_u32() << bits
+    bits += 7
+    if bits >= 8 {
+      bytes.push((buffer & 255).to_u8())
+      buffer >>= 8
+      bits -= 8
+    }
   }
-  .None
+  let text = try { std.compress.deflate.inflate_raw(bytes, size)? } catch {
+    std.compress.deflate.Error.Malformed => []
+    std.compress.deflate.Error.Truncated => []
+    std.compress.deflate.Error.OutputTooLarge => []
+    std.compress.deflate.Error.ChecksumMismatch => []
+    std.compress.deflate.Error.BlockLimit => []
+    std.compress.deflate.Error.UnsupportedDictionary => []
+  }
+  assert text.len() == size
+  std.text.from_utf8_lossy(text)
+}
+
+priv fn part_of(vm: Vm, key: str) -> Option<u64> {
+  let low: u64 = 0
+  let high = vm.locales.chunks.len()
+  while low < high {
+    let middle = (low + high) / 2
+    if is_before(key, vm.locales.chunks[middle].0) { high = middle } else { low = middle + 1 }
+  }
+  if low == 0 { .None } else { .Some(low - 1) }
+}
+
+priv fn load_records(mut vm: Vm, prefix: str) {
+  let part = part_of(vm, prefix) ?? 0
+  while part < vm.locales.chunks.len() {
+    if !vm.locales.loaded[part] {
+      vm.locales.texts[part] = if vm.locales.chunks[part].2 == 0 { vm.locales.chunks[part].1.clone() } else { unpack_chunk(vm.locales.chunks[part].1, vm.locales.chunks[part].2) }
+      vm.locales.loaded[part] = true
+    }
+    part += 1
+    if part < vm.locales.chunks.len() && !vm.locales.chunks[part].0.starts_with(prefix) { return }
+  }
+}
+
+priv const COMMON_RECORDS: [str; 20] = ["@a/", "@c/", "@g/", "@h/", "@i/", "@j/", "@k/", "@l/", "@m/", "@n/", "@o/", "@p/", "@q/", "@r/", "@s/", "@v/", "@w/", "@x/", "@y/", "@z/"]
+
+priv fn load_common(mut vm: Vm) {
+  if vm.locales.ready { return }
+  for name in COMMON_RECORDS { load_records(mut vm, name) }
+  vm.locales.ready = true
 }
 
 priv fn record(vm: Vm, key: str) -> Option<str> {
-  let part = part_of(vm, std.bytes.of_str(key)) ?? { return .None }
-  let found = find_record(vm.locales[part], std.bytes.of_str(key)) ?? { return .None }
-  .Some(vm.locales[part][found.0..found.1].clone())
+  let part = part_of(vm, key) ?? { return .None }
+  assert vm.locales.loaded[part]
+  let found = find_record(vm.locales.texts[part], std.bytes.of_str(key)) ?? { return .None }
+  .Some(vm.locales.texts[part][found.0..found.1].clone())
 }
 
 priv fn records_under(vm: Vm, prefix: str) -> Vec<str> {
-  let key = std.bytes.of_str(prefix)
-  let part = part_of(vm, key) ?? { return [] }
-  let low: u64 = 0
-  let high = vm.locales[part].len()
-  while low < high {
-    let start = (low + high) / 2
-    while start > low && vm.locales[part].byte(start - 1) != '\n' { start -= 1 }
-    let at: u64 = 0
-    while at < key.len() && vm.locales[part].byte(start + at) == key[at] { at += 1 }
-    if at == key.len() || vm.locales[part].byte(start + at) > key[at] { high = start } else {
-      while vm.locales[part].byte(start) != '\n' { start += 1 }
-      low = start + 1
-    }
-  }
   let result: Vec<str> = []
-  while low < vm.locales[part].len() {
-    let end = low
-    while vm.locales[part].byte(end) != '\t' { end += 1 }
-    if !vm.locales[part][low..end].starts_with(prefix) { break }
-    result.push(vm.locales[part][low + prefix.len()..end].clone())
-    while vm.locales[part].byte(end) != '\n' { end += 1 }
-    low = end + 1
+  let part = part_of(vm, prefix) ?? 0
+  while part < vm.locales.chunks.len() {
+    assert vm.locales.loaded[part]
+    for line in vm.locales.texts[part].split("\n") {
+      if line.starts_with(prefix) { result.push(line[prefix.len()..std.bytes.find_byte(std.bytes.of_str(line), 0, line.len(), '\t')].clone()) }
+    }
+    part += 1
+    if part < vm.locales.chunks.len() && !vm.locales.chunks[part].0.starts_with(prefix) { break }
   }
   result
 }
 
-priv fn chain_of(vm: Vm, tag: LocaleTag) -> Vec<str> {
-  if best_available(vm, tag) is .Some(name) { locale_chain(vm, name) } else { ["und"] }
+priv fn chain_of(mut vm: Vm, tag: LocaleTag) -> Vec<str> {
+  if best_available(vm, tag) is .Some(name) { return locale_chain(mut vm, name) }
+  load_records(mut vm, "und/")
+  ["und"]
 }
 
-priv fn locale_chain(vm: Vm, name: str) -> Vec<str> {
+priv fn locale_chain(mut vm: Vm, name: str) -> Vec<str> {
+  load_common(mut vm)
   let current = record(vm, "@i/${ascii_lower(std.bytes.of_str(name))}") ?? "und"
   let result: Vec<str> = []
   while current != "und" && current != "root" {
@@ -197,6 +246,7 @@ priv fn locale_chain(vm: Vm, name: str) -> Vec<str> {
     current = next
   }
   result.push("und")
+  for locale in result { load_records(mut vm, "$locale/") }
   result
 }
 
@@ -237,6 +287,7 @@ priv fn locale_of(vm: Vm, value: Value) -> Option<LocaleTag> {
 }
 
 priv fn require_tag(mut vm: Vm, text: str) -> LocaleTag fails { Throw } {
+  load_common(mut vm)
   read_tag(vm, text) ?? fail range_error(mut vm, "Incorrect locale information provided: $text")
 }
 
@@ -296,7 +347,8 @@ priv fn supports_keyword(vm: Vm, chain: [str], key: str, value: str) -> bool {
   }
 }
 
-priv fn resolve_locale(vm: Vm, requested: [str], keys: [str], options: [Option<str>]) -> Resolved {
+priv fn resolve_locale(mut vm: Vm, requested: [str], keys: [str], options: [Option<str>]) -> Resolved {
+  load_common(mut vm)
   let base = vm.locale.clone()
   let source = LocaleTag { language: "und" }
   for text in requested {
@@ -307,7 +359,7 @@ priv fn resolve_locale(vm: Vm, requested: [str], keys: [str], options: [Option<s
       break
     }
   }
-  let chain = locale_chain(vm, base)
+  let chain = locale_chain(mut vm, base)
   let kept: Vec<(str, str)> = []
   let values: Vec<Option<str>> = []
   for i in 0..keys.len() {
@@ -407,6 +459,7 @@ priv fn intl_static(mut vm: Vm, call: Call) -> Value fails { Throw } {
     return texts_array(mut vm, locales)
   }
   let key = std.text.from_utf8_lossy(to_utf8(mut vm, argument(vm, call, 0))?)
+  load_common(mut vm)
   let values = match key {
     "calendar" => supported_calendars()
     "collation" => supported_collations(vm)

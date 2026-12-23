@@ -22,7 +22,7 @@ priv fn names_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   if options == UNDEFINED { fail type_error(mut vm, "Intl.DisplayNames requires options with a type") }
   let options = read_options(mut vm, options)?
   read_matcher(mut vm, options)?
-  let resolved = resolve_locale(vm, requested, [], [])
+  let resolved = resolve_locale(mut vm, requested, [], [])
   let style = read_word(mut vm, options, "style", ["narrow", "short", "long"], "long")?
   let kind = read_word(mut vm, options, "type", ["language", "region", "script", "currency", "calendar", "dateTimeField"], "")?
   if kind.is_empty() { fail type_error(mut vm, "Required option type must not be undefined") }

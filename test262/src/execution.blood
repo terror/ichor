@@ -77,7 +77,7 @@ pub fn uses_agents(source: str) -> bool { source.contains("$262.agent") || sourc
 priv fn run_agent(suite: Suite, cluster: Shared<Mutex<ichor.Cluster>>) needs { ichor.Machine } {
   let source = ichor.take_script(cluster) ?? ""
   let vm = ichor.Vm.new()
-  vm.locales = ichor.locales.parts()
+  vm.set_locales(ichor.locales.chunks())
   vm.join(cluster)
   if suite.stress { vm.stress_collector() }
   vm.compiles = suite.eager
@@ -112,7 +112,7 @@ priv fn run_variant(path: str, source: str, metadata: Metadata, suite: Suite, la
 
 priv fn run_main(path: str, source: str, metadata: Metadata, suite: Suite, label: str, cluster: Shared<Mutex<ichor.Cluster>>) -> Verdict needs { ichor.Machine } {
   let vm = ichor.Vm.new()
-  vm.locales = ichor.locales.parts()
+  vm.set_locales(ichor.locales.chunks())
   vm.join(cluster)
   if suite.stress { vm.stress_collector() }
   vm.compiles = suite.eager

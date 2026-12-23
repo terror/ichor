@@ -11,7 +11,7 @@ pub struct Mismatch { pub mode: Mode, pub expected: str, pub actual: str }
 
 pub fn run_program(source: str, mode: Mode) -> Option<str> needs { ichor.Machine } {
   let vm = ichor.Vm.new()
-  vm.locales = ichor.locales.parts()
+  vm.set_locales(ichor.locales.chunks())
   vm.compiles = mode == .Compiled || mode == .Eager || mode == .Restless
   vm.eager = mode == .Eager || mode == .Restless
   if mode == .Stressed || mode == .Restless { vm.stress_collector() }

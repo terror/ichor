@@ -274,7 +274,7 @@ pub linear struct Vm {
   priv views: Vec<View>
   priv free_views: Vec<u32>
   pub locale: str
-  pub locales: Vec<str>
+  priv locales: LocaleData
   priv intls: Vec<IntlRecord>
   priv free_intls: Vec<u32>
   priv breaks: Vec<BreakTable>

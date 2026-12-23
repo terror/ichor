@@ -18,7 +18,7 @@ priv fn list_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let requested = canonical_locales(mut vm, argument(vm, call, 0))?
   let options = read_options(mut vm, argument(vm, call, 1))?
   read_matcher(mut vm, options)?
-  let resolved = resolve_locale(vm, requested, [], [])
+  let resolved = resolve_locale(mut vm, requested, [], [])
   let kind = read_word(mut vm, options, "type", ["conjunction", "disjunction", "unit"], "conjunction")?
   let style = read_word(mut vm, options, "style", ["long", "short", "narrow"], "long")?
   let patterns = list_patterns(vm, resolved.chain, kind, style)

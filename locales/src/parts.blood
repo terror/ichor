@@ -1,3 +1,0 @@
-namespace ichor.locales
-
-pub fn parts() -> Vec<str> { [PART_0.clone(), PART_1.clone(), PART_2.clone(), PART_3.clone(), PART_4.clone(), PART_5.clone(), PART_6.clone(), PART_7.clone(), PART_8.clone(), PART_9.clone()] }

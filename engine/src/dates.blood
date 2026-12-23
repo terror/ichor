@@ -144,7 +144,11 @@ priv fn to_utc(zone: Zone, time: f64) -> f64 {
 priv fn place_time(time: f64, offset: Option<f64>, zone: Zone) -> f64 { if offset is .Some(offset) { time + offset * 60000.0 } else { to_utc(zone, time) } }
 
 priv fn date_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
-  if call.target == UNDEFINED { return vm.heap.string(date_string(vm, std.f64.floor(clock(vm)), 0)) }
+  if call.target == UNDEFINED {
+    let time = std.f64.floor(clock(vm))
+    let text = date_string(mut vm, time, 0)
+    return vm.heap.string(text)
+  }
   let first = argument(vm, call, 0)
   let time = if call.count == 0 { std.f64.floor(clock(vm)) } else if call.count > 1 { to_utc(vm.zone, date_from_arguments(mut vm, call)?) } else if kind_of(vm, first) == .Date {
     vm.heap.objects[first.id().to_u64()].inner.to_double()
@@ -221,7 +225,7 @@ priv fn iso_text(time: f64) -> str {
 
 priv fn date_text(time: f64) -> str { if time != time { "Invalid Date" } else { iso_text(time) } }
 
-priv fn date_string(vm: Vm, time: f64, kind: u8) -> str {
+priv fn date_string(mut vm: Vm, time: f64, kind: u8) -> str {
   if time != time { return "Invalid Date" }
   let shift = if kind == 4 { 0.0 } else { local_offset(vm.zone, time) }
   let m = split_time(time + shift)
@@ -235,7 +239,8 @@ priv fn date_string(vm: Vm, time: f64, kind: u8) -> str {
   let offset = std.f64.abs(shift) / 60000.0
   let offset = "$sign${padded(std.f64.floor(offset / 60.0), 2)}${padded(floor_mod(offset, 60.0), 2)}"
   if kind == 1 { return "$weekday $month $day $year" }
-  let clock = "$clock GMT$offset${zone_label(vm, time)}"
+  let label = zone_label(mut vm, time)
+  let clock = "$clock GMT$offset$label"
   if kind == 2 { clock } else { "$weekday $month $day $year $clock" }
 }
 
@@ -256,7 +261,10 @@ priv fn date_format(mut vm: Vm, call: Call) -> Value fails { Throw } {
     6 => localize_date(mut vm, time, call, .Any)?
     7 => localize_date(mut vm, time, call, .Date)?
     8 => localize_date(mut vm, time, call, .Time)?
-    _ => vm.heap.string(date_string(vm, time, call.magic))
+    _ => {
+      let text = date_string(mut vm, time, call.magic)
+      vm.heap.string(text)
+    }
   }
 }
 

@@ -4,7 +4,7 @@ priv fn printed(source: str) -> str { ran(source, []) }
 
 priv fn ran(source: str, files: [str]) -> str {
   let vm = Vm.new()
-  vm.locales = ichor.locales.parts()
+  vm.set_locales(ichor.locales.chunks())
   if vm.start("0", source, !files.is_empty()) is .Some(failure) {
     vm.close()
     return "SyntaxError: ${failure.message}"
@@ -216,7 +216,7 @@ test "local time" {
   ]
   for (zone, source, expected) in cases {
     let vm = Vm.new()
-    vm.locales = ichor.locales.parts()
+    vm.set_locales(ichor.locales.chunks())
     vm.set_zone(zone, -60.0)
     let _ = vm.start("", "const foo = $source; console.log(foo.toString(), foo.getTimezoneOffset())", false)
     let _ = vm.advance(10_000)

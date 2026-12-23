@@ -151,7 +151,7 @@ priv fn locale_call(mut vm: Vm, call: Call) -> Value fails { Throw } {
     }
     "getCollations" => {
       if keyword_of(tag, "co") is .Some(value) { return texts_array(mut vm, [value]) }
-      let chain = chain_of(vm, tag)
+      let chain = chain_of(mut vm, tag)
       texts_array(mut vm, collations_of(vm, chain))
     }
     "getHourCycles" => {
@@ -160,7 +160,7 @@ priv fn locale_call(mut vm: Vm, call: Call) -> Value fails { Throw } {
     }
     "getNumberingSystems" => {
       if keyword_of(tag, "nu") is .Some(value) { return texts_array(mut vm, [value]) }
-      let chain = chain_of(vm, tag)
+      let chain = chain_of(mut vm, tag)
       let first = inherited(vm, chain, "nu") ?? "latn"
       let second = inherited(vm, chain, "nn") ?? "latn"
       if first == second { return texts_array(mut vm, [first]) }

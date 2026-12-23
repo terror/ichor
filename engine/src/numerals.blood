@@ -517,7 +517,7 @@ priv fn read_number_format(mut vm: Vm, locales: Value, options: Value) -> Number
   let options = coerce_options(mut vm, options)?
   read_matcher(mut vm, options)?
   let system = read_type_option(mut vm, options, "numberingSystem")?
-  let resolved = resolve_locale(vm, requested, ["nu"], [system])
+  let resolved = resolve_locale(mut vm, requested, ["nu"], [system])
   let system = resolved.values[0].clone() ?? inherited(vm, resolved.chain, "nu") ?? "latn"
   let format = NumberRecord { locale: resolved.locale.clone(), chain: resolved.chain.clone(), system, zeros: [] }
   format.style = read_word(mut vm, options, "style", ["decimal", "percent", "currency", "unit"], "decimal")?

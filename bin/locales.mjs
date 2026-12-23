@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { argv } from 'node:process'
+import { argv, exit } from 'node:process'
+import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { collations as tailorings } from './collations.mjs'
 import { dateSections, zoneData } from './dates.mjs'
 
@@ -9,7 +10,8 @@ const [, , packages, common, zones, output] = argv
 const json = (path) => JSON.parse(readFileSync(join(packages, path), 'utf8'))
 const supplemental = (name) => json(`cldr-core/supplemental/${name}.json`).supplemental
 
-const LIMIT = 2_000_000
+const CHUNK = 131_072
+const SPAN = 1_000_000
 
 const entries = new Map()
 
@@ -650,21 +652,17 @@ const lines = [...entries]
   .map(([key, value]) => Buffer.from(`${key}\t${value}\n`))
   .sort((left, right) => Buffer.compare(left, right))
 
-const parts = []
+const chunks = []
 let size = Infinity
-let owner = ''
 
 for (const line of lines) {
-  const next = line.toString('utf8').startsWith('@') ? '@' : line.toString('utf8').split('/')[0]
-
-  if (size > LIMIT && next !== owner) {
-    parts.push([])
+  if (size + line.length > CHUNK) {
+    chunks.push([])
     size = 0
   }
 
-  parts.at(-1).push(line)
+  chunks.at(-1).push(line)
   size += line.length
-  owner = next
 }
 
 const quote = (part) =>
@@ -688,16 +686,110 @@ const english = lines.filter((line) => {
 
 writeFileSync(join(output, 'english.blood'), `namespace ichor.locales\n\npub const ENGLISH: str = "${quote(english)}"\n`)
 
-for (const file of readdirSync(output).filter((name) => /^part_\d+\.blood$/.test(name))) {
+const spans = []
+
+function septets(bytes) {
+  const result = Buffer.alloc(Math.ceil((bytes.length * 8) / 7))
+  let buffer = 0
+  let bits = 0
+  let at = 0
+
+  for (const byte of bytes) {
+    buffer |= byte << bits
+    bits += 8
+
+    while (bits >= 7) {
+      result[at++] = buffer & 127
+      buffer >>= 7
+      bits -= 7
+    }
+  }
+
+  if (bits > 0) {
+    result[at++] = buffer
+  }
+
+  return result.subarray(0, at)
+}
+
+const escaped = (bytes) =>
+  Array.from(bytes, (byte) => {
+    const character = String.fromCharCode(byte)
+
+    if ('"\\'.includes(character)) {
+      return `\\${character}`
+    }
+
+    if (character === '$') {
+      return '$$'
+    }
+
+    return byte >= 0x20 && byte < 0x7f ? character : `\\x${byte.toString(16).padStart(2, '0')}`
+  }).join('')
+
+function present() {
+  const constants = readdirSync(output)
+    .filter((name) => /^span_\d+\.blood$/.test(name))
+    .flatMap((name) => [...readFileSync(join(output, name), 'utf8').matchAll(/^priv const CHUNK_(\d+): str = "(.*)"$/gm)])
+    .sort((left, right) => left[1] - right[1])
+
+  return constants.map(([, , text]) => {
+    const packed = text.replace(/\\x([0-9a-f]{2})|\\(.)|\$\$/g, (match, code, character) =>
+      code ? String.fromCharCode(parseInt(code, 16)) : (character ?? '$'),
+    )
+
+    const bytes = []
+    let buffer = 0
+    let bits = 0
+
+    for (const character of packed) {
+      buffer |= character.charCodeAt(0) << bits
+      bits += 7
+
+      if (bits >= 8) {
+        bytes.push(buffer & 255)
+        buffer >>= 8
+        bits -= 8
+      }
+    }
+
+    return inflateRawSync(Buffer.from(bytes))
+  })
+}
+
+const existing = present()
+
+if (existing.length === chunks.length && existing.every((text, i) => text.equals(Buffer.concat(chunks[i])))) {
+  console.log('locale data is unchanged')
+  exit()
+}
+
+const records = chunks.map((chunk, i) => {
+  const text = Buffer.concat(chunk)
+  const packed = septets(deflateRawSync(text, { level: 9, memLevel: 9 }))
+
+  if (spans.length === 0 || spans.at(-1).size + packed.length > SPAN) {
+    spans.push({ size: 0, constants: [] })
+  }
+
+  spans.at(-1).size += packed.length
+  spans.at(-1).constants.push(`priv const CHUNK_${i}: str = "${escaped(packed)}"`)
+
+  const key = quote([Buffer.from(chunk[0].toString('utf8').split('\t')[0])])
+  return `("${key}", CHUNK_${i}.clone(), ${text.length})`
+})
+
+for (const file of readdirSync(output).filter((name) => /^(part|span)_\d+\.blood$/.test(name))) {
   rmSync(join(output, file))
 }
 
-parts.forEach((part, i) => {
-  writeFileSync(join(output, `part_${i}.blood`), `namespace ichor.locales\n\npub const PART_${i}: str = "${quote(part)}"\n`)
+spans.forEach(({ constants }, i) => {
+  writeFileSync(join(output, `span_${i}.blood`), `namespace ichor.locales\n\n${constants.join('\n')}\n`)
 })
 
-const texts = parts.map((_, i) => `PART_${i}.clone()`).join(', ')
+writeFileSync(
+  join(output, 'chunks.blood'),
+  `namespace ichor.locales\n\npub fn chunks() -> Vec<(str, str, u64)> {\n  [\n${records.map((record) => `    ${record},`).join('\n')}\n  ]\n}\n`,
+)
 
-writeFileSync(join(output, 'parts.blood'), `namespace ichor.locales\n\npub fn parts() -> Vec<str> { [${texts}] }\n`)
-
-console.log(entries.size, Buffer.concat(lines).length, parts.length)
+console.log(entries.size, Buffer.concat(lines).length, chunks.length, spans.reduce((sum, { size }) => sum + size, 0))

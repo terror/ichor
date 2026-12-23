@@ -42,7 +42,7 @@ priv fn run_source(source: [u8], path: str, module: bool) -> u8 needs { ichor.Ma
 }
 
 priv fn execute(mut vm: ichor.Vm, source: [u8], path: str, module: bool) -> u8 needs { ichor.Machine, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-  vm.locales = ichor.locales.parts()
+  vm.set_locales(ichor.locales.chunks())
   let offset = milliseconds() - elapsed()
   vm.now = milliseconds()
   vm.ticking = true

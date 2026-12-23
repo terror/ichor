@@ -146,6 +146,8 @@ priv fn read_mappings(numbers: [u32], start: u64, scaled: bool, mut table: Colla
 
 priv fn load_root(mut vm: Vm) {
   if !vm.collation.tables.is_empty() { return }
+  load_records(mut vm, "@u/info")
+  load_records(mut vm, "@u/root")
   let info = unpack(record(vm, "@u/info") ?? "")
   let table = CollationTable { name: "root", elements: [], stages: Vec.filled<u16>(0x4400, 0), blocks: Vec.filled<u32>(64, 0), groups: [], moves: [] }
   if info.len() > 5 {
@@ -166,6 +168,7 @@ priv fn load_root(mut vm: Vm) {
 priv fn load_han(mut vm: Vm) {
   if !vm.collation.order.is_empty() { return }
   let order = Vec.filled<u32>((HAN_LIMIT - HAN_BASE).to_u64(), 0)
+  load_records(mut vm, "@u/han")
   let numbers = unpack(record(vm, "@u/han") ?? "0")
   let point: i64 = 0
   let rank = vm.collation.info.han
@@ -183,6 +186,7 @@ priv fn load_han(mut vm: Vm) {
 priv fn load_collation(mut vm: Vm, name: str) -> u64 {
   load_root(mut vm)
   for i in 0..vm.collation.tables.len() { if vm.collation.tables[i].name == name { return i } }
+  load_records(mut vm, "@u/$name")
   let numbers = unpack(record(vm, "@u/$name") ?? { return 0 })
   let table = vm.collation.tables[0].clone()
   table.name = name.clone()
@@ -205,19 +209,16 @@ priv fn load_collation(mut vm: Vm, name: str) -> u64 {
   vm.collation.tables.len() - 1
 }
 
-priv fn collation_name(vm: Vm, chain: [str], kind: str) -> str {
+priv fn collation_name(mut vm: Vm, chain: [str], kind: str) -> str {
   for locale in chain {
     let owner = record(vm, "@r/$locale") ?? locale.clone()
     let suffix = if kind.is_empty() { record(vm, "@v/$locale") ?? "standard" } else { "$kind" }
-    for name in [locale.clone(), owner] { if find_record_key(vm, "@u/$name/$suffix") { return "$name/$suffix" } }
+    for name in [locale.clone(), owner] {
+      load_records(mut vm, "@u/$name/$suffix")
+      if record(vm, "@u/$name/$suffix") is .Some(_) { return "$name/$suffix" }
+    }
   }
   "root"
-}
-
-priv fn find_record_key(vm: Vm, key: str) -> bool {
-  let bytes = std.bytes.of_str(key)
-  let part = part_of(vm, bytes) ?? { return false }
-  find_record(vm.locales[part], bytes) is .Some(_)
 }
 
 priv fn matches_at(points: [u32], at: u64, wanted: [u32]) -> bool {

@@ -174,7 +174,7 @@ priv fn read_date_format(mut vm: Vm, locales: Value, options: Value, need: DateN
   let half = read_boolean_option(mut vm, options, "hour12")?
   let cycle = read_word(mut vm, options, "hourCycle", HOUR_CYCLES, "")?
   let cycle: Option<str> = if cycle.is_empty() { .None } else { .Some(cycle) }
-  let resolved = if half is .None { resolve_locale(vm, requested, ["ca", "nu", "hc"], [calendar, system, cycle]) } else { resolve_locale(vm, requested, ["ca", "nu"], [calendar, system]) }
+  let resolved = if half is .None { resolve_locale(mut vm, requested, ["ca", "nu", "hc"], [calendar, system, cycle]) } else { resolve_locale(mut vm, requested, ["ca", "nu"], [calendar, system]) }
   let zone = read_zone(mut vm, options, zone)?
   let fields = read_date_fields(mut vm, options)?
   let _ = read_choice(mut vm, options, "formatMatcher", ["basic", "best fit"], 1)?

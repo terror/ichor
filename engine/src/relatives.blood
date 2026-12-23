@@ -16,7 +16,7 @@ priv fn relative_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let options = coerce_options(mut vm, argument(vm, call, 1))?
   read_matcher(mut vm, options)?
   let system = read_type_option(mut vm, options, "numberingSystem")?
-  let resolved = resolve_locale(vm, requested, ["nu"], [system])
+  let resolved = resolve_locale(mut vm, requested, ["nu"], [system])
   let format = number_defaults(vm, resolved, resolved.values[0].clone())
   let style = read_word(mut vm, options, "style", ["long", "short", "narrow"], "long")?
   let automatic = read_choice(mut vm, options, "numeric", ["always", "auto"], 0)? == 1
