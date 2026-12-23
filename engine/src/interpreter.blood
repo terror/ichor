@@ -762,11 +762,9 @@ priv fn template_object(mut vm: Vm, code: u64, index: u64) -> Value {
 
 priv fn freeze(mut vm: Vm, object: u32, frozen: bool) {
   let id = object.to_u64()
-  let length = if vm.heap.objects[id].kind == .Array { array_length(vm, object) } else { 0 }
   vm.heap.objects[id].extensible = false
   if !vm.heap.objects[id].elements.is_empty() {
     vm.heap.spill_elements(object)
-    if vm.heap.objects[id].kind == .Array { vm.heap.objects[id].data = length }
   }
   if frozen && vm.heap.objects[id].kind == .Array { vm.heap.objects[id].fixed_length = true }
   let shape = vm.heap.objects[id].shape.to_u64()

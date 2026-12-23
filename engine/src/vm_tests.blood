@@ -19,7 +19,7 @@ priv fn printed(source: str) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 46] = [
+  let cases: [(str, str); 47] = [
     ("console.log('foo', 1 + 2, [1, 'bar'], { baz: null })", "foo 3 [ 1, 'bar' ] { baz: null }"),
     ("let n = 0; for (let i = 0; i < 5; i++) { if (i === 3) continue; n += i } console.log(n)", "7"),
     ("const f = []; for (let i = 0; i < 3; i++) f.push(() => i); console.log(f.map((g) => g()))", "[ 0, 1, 2 ]"),
@@ -65,6 +65,7 @@ test "programs" {
     ("console.log(new Float64Array([3, -0, NaN, 0, -1]).sort(), Int16Array.from({ length: 2 }, (x, i) => i - 1), new Float32Array([1, 2, 3]).filter((x) => x > 1).join('-'))", "Float64Array(5) [ -1, -0, 0, 3, NaN ] Int16Array(2) [ -1, 0 ] 2-3"),
     ("const v = new DataView(new ArrayBuffer(8)); v.setFloat32(0, 1.5); v.setInt16(4, -2, true); console.log(v.getUint8(0), v.getUint16(4), v.getFloat32(0)); try { v.getInt32(6) } catch (e) { console.log(e.message) }", "63 65279 1.5\nOffset is outside the bounds of the DataView"),
     ("const b = new ArrayBuffer(2, { maxByteLength: 4 }), a = new Uint8Array(b); b.resize(4); console.log(a.length, b); const c = b.transfer(); console.log(a.length, a[0], b.detached, c.maxByteLength)", "4 ArrayBuffer { byteLength: 4 }\n0 undefined true 4"),
+    ("const a = []; Object.defineProperty(a, '0', { get: () => 'foo', configurable: true }); const b = {}; Object.defineProperty(b, '7', { value: 1 }); const c = [1, 2]; Object.defineProperty(c, 0, { get: () => 3 }); console.log(a.length, '0' in a, a[0], a.map((x) => x), b[7], Object.getOwnPropertyNames(b), c.toReversed())", "1 true foo [ 'foo' ] 1 [ '7' ] [ 2, 3 ]"),
     ("let x; let x", "SyntaxError: `x` has already been declared"),
   ]
   for case in cases { assert printed(case.0) == case.1 }

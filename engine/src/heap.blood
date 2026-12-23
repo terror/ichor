@@ -147,7 +147,7 @@ priv fn array_index(text: Text) -> u32 {
 
 pub fn Heap.key_of_string(mut heap: Heap, string: Value) -> Key {
   let id = string.id().to_u64()
-  if !heap.strings[id].interned && heap.strings[id].length <= 10 {
+  if heap.strings[id].length <= 10 {
     heap.flatten(string)
     let index = array_index(heap.strings[id])
     if index != NOT_FOUND { return Key.index(index) }
@@ -214,6 +214,7 @@ pub fn Heap.spill_elements(mut heap: Heap, object: u32) {
   let id = object.to_u64()
   if heap.objects[id].indexed { return }
   heap.objects[id].indexed = true
+  if heap.objects[id].kind == .Array { heap.objects[id].data = heap.objects[id].elements.len() }
   let elements = std.mem.take(mut heap.objects[id].elements)
   heap.own_shape(object)
   for i in 0..elements.len() {
