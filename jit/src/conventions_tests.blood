@@ -1,0 +1,10 @@
+namespace ichor.jit
+
+test "arguments are found past the saved registers" {
+  let cases: [(Platform, i32, [i32; 9]); 2] = [(.Unix, 200, [128, 136, 144, 152, 160, 168, 256, 264, 272]), (.Windows, 360, [128, 136, 144, 152, 464, 472, 480, 488, 496])]
+  for (platform, frame, offsets) in cases {
+    let convention = convention(platform)
+    assert convention.frame() == frame
+    for i in 0u32..9 { assert convention.source(i).offset == offsets[i.to_u64()] }
+  }
+}
