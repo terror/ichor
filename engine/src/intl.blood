@@ -91,6 +91,8 @@ priv const SANCTIONED_UNITS: [str; 45] = [
 
 priv const INTL_COLLATOR: u64 = 1
 
+priv const INTL_DATE_FORMAT: u64 = 2
+
 priv const INTL_NUMBER_FORMAT: u64 = 6
 
 priv enum IntlRecord {
@@ -101,6 +103,7 @@ priv enum IntlRecord {
   Relative(RelativeRecord)
   List(ListRecord)
   Collator(CollatorRecord)
+  Date(DateRecord)
   Segmenter(SegmenterRecord)
   Segments(u64)
   Cursor(SegmentCursor)
@@ -444,23 +447,16 @@ priv fn intl_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
     .RelativeTimeFormat => relative_constructor(mut vm, call)?
     .ListFormat => list_constructor(mut vm, call)?
     .Collator => collator_constructor(mut vm, call)?
+    .DateTimeFormat => date_constructor_call(mut vm, call)?
     .Segmenter => segmenter_constructor(mut vm, call)?
     .DisplayNames => names_constructor(mut vm, call)?
     .DurationFormat => duration_constructor(mut vm, call)?
-    _ => fail type_error(mut vm, "Intl.$name is not supported yet")
   }
 }
 
 priv fn intl_prototype(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let fallback = vm.realm.intls[call.magic.to_u64()]
   prototype_from(mut vm, call.target, fallback)?
-}
-
-priv fn is_ready(kind: IntlKind) -> bool {
-  match kind {
-    .Locale | .NumberFormat | .PluralRules | .RelativeTimeFormat | .ListFormat | .Collator | .Segmenter | .DisplayNames | .DurationFormat => true
-    _ => false
-  }
 }
 
 priv fn build_methods(mut vm: Vm, name: str, list: [(str, u32)], id: Native) {
@@ -485,10 +481,6 @@ priv fn build_intl(mut vm: Vm) {
     let entry = INTL_NAMES[i]
     let prototype = new_object(mut vm, object)
     vm.realm.intls.push(prototype)
-    if !is_ready(INTL_KINDS[i]) {
-      vm.realm.intl_constructors.push(UNDEFINED)
-      continue
-    }
     let function = native(mut vm, entry.0, entry.1, .IntlConstructor, i.to_u8(), true)
     vm.heap.define(function.id(), vm.names.prototype, prototype, 0)
     vm.heap.define(prototype.id(), vm.names.constructor, function, HIDDEN_FLAGS)
@@ -500,6 +492,7 @@ priv fn build_intl(mut vm: Vm) {
   build_locale(mut vm)
   build_number_format(mut vm)
   build_collator(mut vm)
+  build_date_format(mut vm)
   build_methods(mut vm, "PluralRules", PLURAL_METHODS, .PluralCall)
   build_methods(mut vm, "RelativeTimeFormat", RELATIVE_METHODS, .RelativeCall)
   build_methods(mut vm, "ListFormat", LIST_METHODS, .ListCall)

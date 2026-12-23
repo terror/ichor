@@ -143,7 +143,7 @@ priv fn array_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
     14 => array_flat(mut vm, object, call)?
     15 | 16 | 17 => array_copied(mut vm, object, call)?
     18 => array_copy_within(mut vm, object, call)?
-    19 | 20 => array_text(mut vm, object, call.magic == 20)?
+    19 | 20 => array_text(mut vm, object, call)?
     _ => {
       let length = length_of(mut vm, object)?
       let start = relative(mut vm, argument(vm, call, 1), length, 0)?

@@ -631,7 +631,7 @@ priv fn typed_join(mut vm: Vm, call: Call, length: u64) -> Value fails { Throw }
     if i > 0 { result = vm.heap.concat(result, separator) }
     let value = typed_get(mut vm, call.receiver, i)
     if value == UNDEFINED { continue }
-    let value = if local { call_method(mut vm, value, convert, [])? } else { value }
+    let value = if local { call_method(mut vm, value, convert, [argument(vm, call, 0), argument(vm, call, 1)])? } else { value }
     let text = to_text(mut vm, value)?
     result = vm.heap.concat(result, text)
   }

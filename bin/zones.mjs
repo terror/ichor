@@ -169,15 +169,18 @@ function read(name) {
   for (let i = 0; i < times; i++) {
     const value = kind(data[start + times * 8 + i])
 
-    if (value !== shifts.at(-1)[1]) {
+    if (value !== shifts.at(-1)[1] || i === times - 1) {
       shifts.push([Number(data.readBigInt64BE(start + i * 8)), value])
     }
   }
 
+  const steady = footer.values === undefined
+
   while (
     shifts.length > 1 &&
     predict(footer, shifts.at(-1)[0]) === shifts.at(-1)[1] &&
-    predict(footer, shifts.at(-1)[0] - 1) === shifts.at(-2)[1]
+    predict(footer, shifts.at(-1)[0] - 1) === shifts.at(-2)[1] &&
+    (steady || shifts.at(-1)[1] !== shifts.at(-2)[1])
   ) {
     shifts.pop()
   }

@@ -4,23 +4,6 @@ priv const MAX_SLICES: u64 = 2000
 priv const PATIENCE: f64 = 30000.0
 priv const COMPLETE: str = "Test262:AsyncTestComplete"
 
-priv const MISSING: [str; 5] = [
-  "Intl.DateTimeFormat-datetimestyle",
-  "Intl.DateTimeFormat-dayPeriod",
-  "Intl.DateTimeFormat-extend-timezonename",
-  "Intl.DateTimeFormat-formatRange",
-  "Intl.DateTimeFormat-fractionalSecondDigits",
-]
-
-pub fn Metadata.is_later(metadata: Metadata) -> bool {
-  for feature in metadata.features {
-    for name in MISSING {
-      if feature == name { return true }
-    }
-  }
-  false
-}
-
 priv struct Outcome {
   error: Option<str>
   message: str
@@ -164,7 +147,6 @@ priv fn judge(mut vm: ichor.Vm, path: str, source: str, metadata: Metadata, suit
 
 pub fn check_execution(path: str, source: str, suite: Suite) -> Verdict needs { std.tasks.Tasks } {
   let metadata = parse_metadata(source)
-  if metadata.is_later() { return .Skip }
   if metadata.has("module") { return run_variant(path, source, metadata, suite, "module") }
   if !metadata.has("onlyStrict") {
     let verdict = run_variant(path, source, metadata, suite, "sloppy")
@@ -185,7 +167,6 @@ test "execution verdicts" {
     assert check_execution("foo/bar.js", "/*---\nflags: [async]\n---*/ print('Test262:AsyncTestComplete')", suite) is .Pass
     assert check_execution("foo/bar.js", "/*---\nflags: [async]\n---*/", suite) is .Fail(_)
     assert check_execution("foo/bar.js", "/*---\nflags: [module]\n---*/ import foo from './baz.js'; if (foo !== 'bar') throw foo", suite) is .Pass
-    assert check_execution("foo/bar.js", "/*---\nfeatures: [Intl.DateTimeFormat-dayPeriod]\n---*/ foo", suite) is .Skip
     assert check_execution("foo/bar.js", "$$262.agent.start('$$262.agent.report(\"foo\")'); let foo; while ((foo = $$262.agent.getReport()) === null) $$262.agent.sleep(1); if (foo !== 'foo') throw foo", suite) is .Pass
   }
 }

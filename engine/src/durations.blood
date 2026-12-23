@@ -52,8 +52,13 @@ priv fn read_unit_style(mut vm: Vm, options: Value, index: u64, base: str, previ
 
 priv fn duration_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let prototype = intl_prototype(mut vm, call)?
-  let requested = canonical_locales(mut vm, argument(vm, call, 0))?
-  let options = read_options(mut vm, argument(vm, call, 1))?
+  let duration = read_duration_format(mut vm, argument(vm, call, 0), argument(vm, call, 1))?
+  wrap_intl(mut vm, prototype, .Duration(duration))
+}
+
+priv fn read_duration_format(mut vm: Vm, locales: Value, options: Value) -> DurationRecord fails { Throw } {
+  let requested = canonical_locales(mut vm, locales)?
+  let options = read_options(mut vm, options)?
   read_matcher(mut vm, options)?
   let system = read_type_option(mut vm, options, "numberingSystem")?
   let resolved = resolve_locale(vm, requested, ["nu"], [system])
@@ -76,7 +81,7 @@ priv fn duration_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let last = clock.find("s") ?? 0
   let start: u64 = if clock.starts_with("hh") { 2 } else { 1 }
   let separators: Vec<str> = [clock[start..first].clone(), clock[first + 2..last].clone()]
-  wrap_intl(mut vm, prototype, .Duration(DurationRecord { style, styles, displays, fraction, format, patterns, separators }))
+  DurationRecord { style, styles, displays, fraction, format, patterns, separators }
 }
 
 priv fn duration_record(vm: Vm, value: Value) -> Option<DurationRecord> {

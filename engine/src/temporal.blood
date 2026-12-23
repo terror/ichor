@@ -314,7 +314,8 @@ priv fn temporal_call(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let second = argument(vm, call, 1)
   match name {
     "valueOf" => fail type_error(mut vm, "Cannot convert a Temporal.${TEMPORAL_NAMES[index].0} to a primitive value; use compare() or equals()")
-    "toJSON" | "toLocaleString" => { return vm.heap.string(temporal_text(vm, this, PRECISION_AUTO, 0)) }
+    "toLocaleString" => { return localize_temporal(mut vm, this, call)? }
+    "toJSON" => { return vm.heap.string(temporal_text(vm, this, PRECISION_AUTO, 0)) }
     "toString" => {
       let text = temporal_string(mut vm, this, first)?
       return vm.heap.string(text)

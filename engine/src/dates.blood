@@ -221,13 +221,6 @@ priv fn date_string(time: f64, zone: f64, kind: u8) -> str {
   let offset = "$sign${padded(std.f64.floor(offset / 60.0), 2)}${padded(floor_mod(offset, 60.0), 2)}"
   if kind == 1 { return "$weekday $month $day $year" }
   if kind == 2 { return "$clock GMT$offset" }
-  if kind >= 6 {
-    let hour = floor_mod(m.hour + 11.0, 12.0) + 1.0
-    let half = if m.hour < 12.0 { "AM" } else { "PM" }
-    let date = "${(m.month + 1.0).to_i64()}/${m.day.to_i64()}/${m.year.to_i64()}"
-    let clock = "${hour.to_i64()}:${padded(m.minute, 2)}:${padded(m.second, 2)} $half"
-    return if kind == 7 { date } else if kind == 8 { clock } else { "$date, $clock" }
-  }
   "$weekday $month $day $year $clock GMT$offset"
 }
 
@@ -244,7 +237,12 @@ priv fn date_format(mut vm: Vm, call: Call) -> Value fails { Throw } {
     if time != time { fail range_error(mut vm, "Invalid time value") }
     return vm.heap.string(iso_text(time))
   }
-  vm.heap.string(date_string(time, vm.zone, call.magic))
+  match call.magic {
+    6 => localize_date(mut vm, time, call, .Any)?
+    7 => localize_date(mut vm, time, call, .Date)?
+    8 => localize_date(mut vm, time, call, .Time)?
+    _ => vm.heap.string(date_string(time, vm.zone, call.magic))
+  }
 }
 
 priv struct DateReader {

@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'no
 import { join } from 'node:path'
 import { argv } from 'node:process'
 import { collations as tailorings } from './collations.mjs'
+import { dateSections, zoneData } from './dates.mjs'
 
 const [, , packages, common, zones, output] = argv
 
@@ -597,13 +598,14 @@ function currencies() {
 }
 
 function perLocale() {
+  const sections = [numbers, grammar, durations, relative, lists, names, ...dateSections(json, common, parent)]
   const values = new Map([['und', new Map()]])
 
   for (const locale of ['und', ...locales]) {
     const own = new Map()
     values.set(locale, own)
 
-    for (const section of [numbers, grammar, durations, relative, lists, names]) {
+    for (const section of sections) {
       section(locale, (key, value) => own.set(key, value))
     }
   }
@@ -642,6 +644,7 @@ regions()
 systems()
 available()
 collations()
+zoneData(json, zones, put)
 
 const lines = [...entries]
   .map(([key, value]) => Buffer.from(`${key}\t${value}\n`))

@@ -1,0 +1,140 @@
+namespace ichor
+
+priv const DAYLIGHT_REACH: i64 = 15_897_600
+
+priv struct ZoneView {
+  id: str
+  meta: str
+  offset: i64
+  daylight: bool
+  seconds: i64
+}
+
+priv fn view_zone(vm: Vm, zone: Zone, epoch: Span) -> ZoneView {
+  let name = zone_text(zone)
+  let id = if zone.id != OFFSET_ZONE { if same_zone(zone, Zone {}) { "Etc/UTC" } else { record(vm, "@q/$name") ?? name } } else if zone.minutes == 0 { "Etc/GMT" } else { "" }
+  let offset = floor_quotient(zone_offset(zone, epoch), BILLION)
+  ZoneView { id, meta: meta_zone(vm, id, epoch.seconds), offset, daylight: is_daylight(zone, epoch.seconds), seconds: epoch.seconds }
+}
+
+priv fn meta_zone(vm: Vm, id: str, seconds: i64) -> str {
+  let minute = floor_quotient(seconds, 60)
+  let periods = record(vm, "@y/$id") ?? { return "" }
+  for period in periods.split("|") {
+    let fields = period.split(",")
+    if fields.len() < 3 { continue }
+    let after = minute >= (fields[1].parse_i64() ?? 0)
+    let before = fields[2].is_empty() || minute < (fields[2].parse_i64() ?? 0)
+    if after && before { return fields[0].clone() }
+  }
+  ""
+}
+
+priv fn meta_word(vm: Vm, chain: [str], meta: str, index: u64) -> str {
+  if meta.is_empty() { return "" }
+  let words = (inherited(vm, chain, "tm/$meta") ?? "").split("|")
+  if index < words.len() { words[index].clone() } else { "" }
+}
+
+priv fn zone_word(vm: Vm, chain: [str], view: ZoneView, index: u64) -> str {
+  let words = (inherited(vm, chain, "tz/${view.id}") ?? "").split("|")
+  if index + 1 < words.len() && !words[index + 1].is_empty() { return words[index + 1].clone() }
+  meta_word(vm, chain, view.meta, index)
+}
+
+priv fn zone_formats(vm: Vm, chain: [str]) -> Vec<str> {
+  let formats = (inherited(vm, chain, "tf") ?? "+HH:mm|-HH:mm|GMT{0}|GMT|{0}|{1} ({0})").split("|")
+  for _ in formats.len()..6 { formats.push("{0}") }
+  formats
+}
+
+priv fn offset_name(vm: Vm, format: DateRecord, offset: i64, long: bool) -> str {
+  let formats = zone_formats(vm, format.chain)
+  let size = if offset < 0 { -offset } else { offset }
+  let text = ""
+  let sign: u64 = if offset < 0 { 1 } else { 0 }
+  let gap = ""
+  for item in parse_date_pattern(formats[sign]) {
+    if item.letter == 'H' {
+      text.push(number_text_of(size / 3600, if long { 2 } else { 1 }, format.zeros))
+      if !long && size % 3600 == 0 { break }
+    } else if item.letter == 'm' {
+      text.push(number_text_of(size / 60 % 60, 2, format.zeros))
+      if size % 60 != 0 { text.push("$gap${number_text_of(size % 60, 2, format.zeros)}") }
+    } else {
+      gap = item.text.clone()
+      text.push(item.text)
+    }
+  }
+  formats[2].replace("{0}", text)
+}
+
+priv fn zone_place(vm: Vm, format: DateRecord, id: str) -> str {
+  let owner = (record(vm, "@j/$id") ?? "").split("|")
+  if owner.len() == 2 && owner[1] == "1" { return region_place(vm, format, owner[0]) }
+  if owner.len() < 2 { "" } else { zone_city(vm, format, id) }
+}
+
+priv fn region_place(vm: Vm, format: DateRecord, territory: str) -> str { inherited(vm, format.chain, "nr/$territory") ?? territory.clone() }
+
+priv fn zone_city(vm: Vm, format: DateRecord, id: str) -> str {
+  let words = (inherited(vm, format.chain, "tz/$id") ?? "").split("|")
+  if !words[0].is_empty() { return words[0].clone() }
+  let parts = id.split("/")
+  parts[parts.len() - 1].replace("_", " ")
+}
+
+priv fn specific_name(vm: Vm, format: DateRecord, view: ZoneView, long: bool) -> str {
+  let name = zone_word(vm, format.chain, view, (if long { 1 } else { 4 }) + (if view.daylight { 1 } else { 0 }))
+  if !name.is_empty() { return name }
+  offset_name(vm, format, view.offset, long)
+}
+
+priv fn generic_name(vm: Vm, format: DateRecord, zone: Zone, view: ZoneView, long: bool) -> str {
+  if view.id.is_empty() { return offset_name(vm, format, view.offset, long) }
+  let index: u64 = if long { 0 } else { 3 }
+  let words = (inherited(vm, format.chain, "tz/${view.id}") ?? "").split("|")
+  if index + 1 < words.len() && !words[index + 1].is_empty() { return words[index + 1].clone() }
+  let name = shared_name(vm, format, zone, view, long)
+  if !name.is_empty() { return name }
+  let place = zone_place(vm, format, view.id)
+  if place.is_empty() { offset_name(vm, format, view.offset, long) } else { zone_formats(vm, format.chain)[4].replace("{0}", place) }
+}
+
+priv fn shared_name(vm: Vm, format: DateRecord, zone: Zone, view: ZoneView, long: bool) -> str {
+  if view.meta.is_empty() { return "" }
+  let index: u64 = if long { 0 } else { 3 }
+  let shared = meta_word(vm, format.chain, view.meta, index)
+  if !view.daylight && !is_near_daylight(zone, view.seconds) {
+    let standard = zone_word(vm, format.chain, view, index + 1)
+    if !standard.is_empty() && standard != shared { return standard }
+  }
+  if shared.is_empty() { return "" }
+  let territory = maximize(vm, parse_tag(format.locale) ?? LocaleTag { language: "und" }).territory.clone()
+  let golden = golden_zone(vm, view.meta, territory)
+  if golden == view.id || golden.is_empty() { return shared }
+  let other = zone_of_text(std.bytes.of_str(golden)) ?? { return shared }
+  let same = floor_quotient(zone_offset(other, Span { seconds: view.seconds, nanos: 0 }), BILLION) == view.offset
+  if same && is_daylight(other, view.seconds) == view.daylight { return shared }
+  let owner = (record(vm, "@j/${view.id}") ?? "").split("|")
+  let place = if !owner[0].is_empty() && golden_zone(vm, view.meta, owner[0]) == view.id { region_place(vm, format, owner[0]) } else { zone_city(vm, format, view.id) }
+  zone_formats(vm, format.chain)[5].replace("{0}", place).replace("{1}", shared)
+}
+
+priv fn golden_zone(vm: Vm, meta: str, territory: str) -> str { record(vm, "@g/$meta/$territory") ?? record(vm, "@g/$meta/001") ?? "" }
+
+priv fn is_near_daylight(zone: Zone, seconds: i64) -> bool {
+  let epoch = Span { seconds, nanos: 0 }
+  if zone_transition(zone, epoch, false) is .Some(before) && seconds - before.seconds < DAYLIGHT_REACH && is_daylight(zone, before.seconds - 1) { return true }
+  if zone_transition(zone, epoch, true) is .Some(after) && after.seconds - seconds < DAYLIGHT_REACH && is_daylight(zone, after.seconds) { return true }
+  false
+}
+
+priv fn zone_name(vm: Vm, format: DateRecord, letter: u8, count: u64, moment: DateMoment) -> str {
+  let view = view_zone(vm, moment.zone, moment.epoch)
+  match letter {
+    'z' => specific_name(vm, format, view, count == 4)
+    'v' => generic_name(vm, format, moment.zone, view, count == 4)
+    _ => offset_name(vm, format, view.offset, count == 4)
+  }
+}

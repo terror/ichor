@@ -74,6 +74,7 @@ fetch-locales:
   mkdir -p vendor/cldr
   npm install --prefix vendor/cldr --no-audit --no-fund --ignore-scripts \
     cldr-bcp47@{{ cldr-version }}.0 \
+    cldr-cal-{buddhist,chinese,coptic,dangi,ethiopic,hebrew,indian,islamic,japanese,persian,roc}-full@{{ cldr-version }}.0 \
     cldr-core@{{ cldr-version }}.0 \
     cldr-dates-full@{{ cldr-version }}.0 \
     cldr-localenames-full@{{ cldr-version }}.0 \
@@ -83,7 +84,7 @@ fetch-locales:
   curl --fail --silent --show-error --location \
     --output vendor/cldr/common.zip \
     https://unicode.org/Public/cldr/{{ cldr-version }}/cldr-common-{{ cldr-version }}.zip
-  unzip -q -o vendor/cldr/common.zip 'common/collation/*' common/main/root.xml common/uca/FractionalUCA.txt -d vendor/cldr
+  unzip -q -o vendor/cldr/common.zip 'common/collation/*' 'common/main/*' common/uca/FractionalUCA.txt -d vendor/cldr
 
 [group: 'dev']
 fetch-segments:

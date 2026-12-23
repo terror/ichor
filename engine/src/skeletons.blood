@@ -1,0 +1,354 @@
+namespace ichor
+
+priv struct DateItem {
+  letter: u8 = 0
+  count: u64 = 0
+  text: str = ""
+}
+
+@derive(Copy, Eq)
+priv struct Skeleton {
+  letters: [u8; 16] = [0; 16]
+  counts: [u8; 16] = [0; 16]
+}
+
+priv struct SkeletonEntry {
+  skeleton: Skeleton
+  pattern: str
+  specified: bool
+}
+
+priv struct SkeletonTable {
+  entries: Vec<SkeletonEntry>
+  styles: Vec<str>
+  names: Vec<str>
+  hour: u8 = 'H'
+  decimal: str = "."
+}
+
+@derive(Copy)
+priv struct SkeletonMatch {
+  index: u64 = 0
+  missing: u32 = 0
+  extra: u32 = 0
+}
+
+priv const FIELD_LETTERS: str = "GyYurUQqMLwWEceDFdgabBHkhKmsASvzZOVXx"
+
+priv const FIELD_SLOTS: [u64; 37] = [0, 1, 1, 1, 1, 1, 2, 2, 3, 3, 4, 5, 6, 6, 6, 7, 8, 9, 9, 10, 10, 10, 11, 11, 11, 11, 12, 13, 13, 14, 15, 15, 15, 15, 15, 15, 15]
+
+priv const FIELD_SHIFTS: [i64; 37] = [0, 0, 16, 32, 48, 0, 0, -16, 0, -16, 0, 0, 0, -32, -16, 0, 0, 0, 16, 0, -16, -48, 160, 176, 0, 16, 0, 0, 16, 0, -32, 0, -16, -16, -16, -16, -16]
+
+priv const TEXT_FIELDS: str = "GUEceabBvzZOVXx"
+
+priv const APPEND_NAMES: [str; 16] = ["era", "year", "quarter", "month", "weekOfYear", "weekOfYear", "weekday", "day", "day", "day", "dayPeriod", "hour", "minute", "second", "second", "timeZoneName"]
+
+priv const SLOT_MONTH: u64 = 3
+
+priv const SLOT_WEEKDAY: u64 = 6
+
+priv const SLOT_PERIOD: u64 = 10
+
+priv const SLOT_HOUR: u64 = 11
+
+priv const SLOT_MINUTE: u64 = 12
+
+priv const SLOT_SECOND: u64 = 13
+
+priv const SLOT_FRACTION: u64 = 14
+
+priv const SLOT_ZONE: u64 = 15
+
+priv const DATE_MASK: u32 = 0x3ff
+
+priv const TIME_MASK: u32 = 0xfc00
+
+priv fn parse_date_pattern(text: str) -> Vec<DateItem> {
+  let result: Vec<DateItem> = []
+  let literal: Vec<u8> = []
+  let quoted = false
+  let at: u64 = 0
+  while at < text.len() {
+    let byte = text.byte(at)
+    if byte == '\'' {
+      if at + 1 < text.len() && text.byte(at + 1) == '\'' {
+        literal.push(byte)
+        at += 2
+      } else {
+        quoted = !quoted
+        at += 1
+      }
+      continue
+    }
+    if quoted || !is_letter(byte) {
+      literal.push(byte)
+      at += 1
+      continue
+    }
+    if !literal.is_empty() {
+      result.push(DateItem { text: std.text.from_utf8_lossy(literal) })
+      literal = []
+    }
+    let count: u64 = 1
+    while at + count < text.len() && text.byte(at + count) == byte { count += 1 }
+    result.push(DateItem { letter: byte, count })
+    at += count
+  }
+  if !literal.is_empty() { result.push(DateItem { text: std.text.from_utf8_lossy(literal) }) }
+  result
+}
+
+priv fn letter_index(letter: u8) -> Option<u64> {
+  for i in 0..FIELD_LETTERS.len() { if FIELD_LETTERS.byte(i) == letter { return .Some(i) } }
+  .None
+}
+
+priv fn field_slot(letter: u8) -> u64 { if letter_index(letter) is .Some(index) { FIELD_SLOTS[index] } else { 16 } }
+
+priv fn is_text_field(letter: u8, count: u64) -> bool {
+  match letter {
+    'M' | 'L' | 'Q' | 'q' | 'c' | 'e' => count > 2
+    _ => TEXT_FIELDS.contains(std.text.from_utf8_lossy([letter]))
+  }
+}
+
+priv fn field_type(letter: u8, count: u64) -> i64 {
+  if count == 0 { return 0 }
+  let shift = FIELD_SHIFTS[letter_index(letter) ?? return 0]
+  if !is_text_field(letter, count) {
+    let shift = if letter == 'c' { 32 } else if letter == 'e' || letter == 'L' || letter == 'q' { 16 } else { shift }
+    return 0x100 + shift + count.to_i64()
+  }
+  match letter {
+    'Z' => if count < 4 { -0x111 } else if count == 4 { -0x114 } else { -0x113 }
+    'V' => -0x113
+    'X' | 'x' => if count == 1 { -0x111 } else if count < 4 { -0x113 } else { -0x114 }
+    _ => (if count == 4 { -0x104 } else if count == 5 { -0x101 } else if count == 6 { -0x102 } else { -0x103 }) + shift
+  }
+}
+
+priv fn complete_skeleton(mut skeleton: Skeleton) {
+  if skeleton.counts[SLOT_FRACTION] > 0 && skeleton.counts[SLOT_MINUTE] > 0 && skeleton.counts[SLOT_SECOND] == 0 {
+    skeleton.letters[SLOT_SECOND] = 's'
+    skeleton.counts[SLOT_SECOND] = 1
+  }
+  if skeleton.counts[SLOT_HOUR] == 0 { return }
+  let half = skeleton.letters[SLOT_HOUR] == 'h' || skeleton.letters[SLOT_HOUR] == 'K'
+  if half && skeleton.counts[SLOT_PERIOD] == 0 {
+    skeleton.letters[SLOT_PERIOD] = 'a'
+    skeleton.counts[SLOT_PERIOD] = 1
+  }
+  if !half {
+    skeleton.letters[SLOT_PERIOD] = 0
+    skeleton.counts[SLOT_PERIOD] = 0
+  }
+}
+
+priv fn skeleton_of(items: [DateItem]) -> Skeleton {
+  let result = Skeleton {}
+  for item in items {
+    let slot = field_slot(item.letter)
+    if slot == 16 { continue }
+    result.letters[slot] = item.letter
+    result.counts[slot] = item.count.to_u8()
+  }
+  complete_skeleton(mut result)
+  result
+}
+
+priv fn skeleton_text(skeleton: Skeleton) -> str {
+  let bytes: Vec<u8> = []
+  for i in 0..16 { for _ in 0..skeleton.counts[i] { bytes.push(skeleton.letters[i]) } }
+  std.text.from_utf8_lossy(bytes)
+}
+
+priv fn skeleton_type(skeleton: Skeleton, slot: u64) -> i64 { field_type(skeleton.letters[slot], skeleton.counts[slot].to_u64()) }
+
+priv fn skeleton_mask(skeleton: Skeleton) -> u32 {
+  let mask: u32 = 0
+  for i in 0..16 { if skeleton.counts[i] > 0 { mask |= 1 << i.to_u32() } }
+  mask
+}
+
+priv fn load_section(vm: Vm, chain: [str], section: str, calendar: str) -> str {
+  let value = inherited(vm, chain, "$section/$calendar") ?? ""
+  let value = if value.starts_with("@") { inherited(vm, chain, "$section/${value[1..value.len()]}") ?? "" } else { value }
+  value.replace("\u{202f}", " ")
+}
+
+priv fn load_names(vm: Vm, chain: [str], section: str, calendar: str, width: str) -> Vec<str> {
+  let value = inherited(vm, chain, "$section/$calendar/$width") ?? ""
+  let value = if value.starts_with("@") { inherited(vm, chain, "$section/${value[1..value.len()]}/$width") ?? "" } else { value }
+  value.split("|")
+}
+
+priv fn hour_letter(items: [DateItem]) -> u8 {
+  for item in items { if field_slot(item.letter) == SLOT_HOUR { return item.letter } }
+  0
+}
+
+priv fn load_skeletons(vm: Vm, chain: [str], calendar: str) -> SkeletonTable {
+  let entries: Vec<SkeletonEntry> = []
+  let source = load_section(vm, chain, "f", calendar)
+  for part in source.split("|") {
+    let at = part.find("=") ?? { continue }
+    entries.push(SkeletonEntry { skeleton: skeleton_of(parse_date_pattern(part[1..at])), pattern: part[at + 1..part.len()].clone(), specified: part.byte(0) == '+' })
+  }
+  let styles = load_section(vm, chain, "s", calendar).split("|")
+  for _ in styles.len()..32 { styles.push("{0} {1}") }
+  let names: Vec<str> = []
+  for name in APPEND_NAMES { names.push(inherited(vm, chain, "nf/$name/long") ?? name.clone()) }
+  let common = load_section(vm, chain, "s", "gregory").split("|")
+  let hour = if common.len() > 7 { hour_letter(parse_date_pattern(common[7])) } else { 0 }
+  SkeletonTable { entries, styles, names, hour: if hour == 0 { 'H' } else { hour } }
+}
+
+priv fn best_match(table: SkeletonTable, wanted: Skeleton, mask: u32) -> SkeletonMatch {
+  let best = SkeletonMatch {}
+  let least: i64 = 0x7fff_ffff
+  for i in 0..table.entries.len() {
+    let distance: i64 = 0
+    let missing: u32 = 0
+    let extra: u32 = 0
+    for slot in 0..16 {
+      let mine = if mask & 1 << slot.to_u32() == 0 { 0 } else { skeleton_type(wanted, slot) }
+      let other = skeleton_type(table.entries[i].skeleton, slot)
+      if mine == other { continue }
+      if mine == 0 {
+        distance += 0x10000
+        extra |= 1 << slot.to_u32()
+      } else if other == 0 {
+        distance += 0x1000
+        missing |= 1 << slot.to_u32()
+      } else {
+        distance += (if mine > other { mine - other } else { other - mine })
+      }
+    }
+    if distance < least || distance == least && best.missing < missing {
+      least = distance
+      best = SkeletonMatch { index: i, missing, extra }
+      if distance == 0 { break }
+    }
+  }
+  best
+}
+
+priv fn adjusted_hour(found: u8, wanted: u8, natural: u8) -> u8 {
+  if wanted == natural { return natural }
+  match wanted {
+    'h' if natural == 'K' => 'K'
+    'H' if natural == 'k' => 'k'
+    'k' if natural == 'H' => 'H'
+    'K' if natural == 'h' => 'h'
+    _ => found
+  }
+}
+
+priv fn adjust_items(table: SkeletonTable, items: [DateItem], given: Option<Skeleton>, wanted: Skeleton, keep_hour: bool, fraction: bool) -> Vec<DateItem> {
+  let result: Vec<DateItem> = []
+  for item in items {
+    let slot = field_slot(item.letter)
+    if slot == 16 {
+      result.push(item.clone())
+      continue
+    }
+    if fraction && slot == SLOT_SECOND {
+      result.push(item.clone())
+      result.push(DateItem { text: table.decimal.clone() })
+      result.push(DateItem { letter: 'S', count: wanted.counts[SLOT_FRACTION].to_u64() })
+      continue
+    }
+    if wanted.counts[slot] == 0 {
+      result.push(item.clone())
+      continue
+    }
+    let letter = wanted.letters[slot]
+    let length = wanted.counts[slot].to_u64()
+    let length = if letter == 'E' && length < 3 { 3 } else { length }
+    let numeric = field_type(item.letter, item.count) > 0
+    let same = if given is .Some(skeleton) && letter != 'c' && letter != 'e' {
+      skeleton.counts[slot].to_u64() == length || numeric != (skeleton_type(wanted, slot) > 0)
+    } else { false }
+    let kept = slot == SLOT_HOUR && keep_hour || slot == SLOT_MINUTE || slot == SLOT_SECOND || same
+    let count = if kept { item.count } else { length }
+    let found = slot == SLOT_HOUR || slot == SLOT_MONTH || slot == SLOT_WEEKDAY || slot == 1 && letter != 'Y'
+    let shown = if found { item.letter } else { letter }
+    let shown = if shown == 'E' && count < 3 { 'e' } else { shown }
+    let shown = if slot == SLOT_HOUR { adjusted_hour(shown, letter, table.hour) } else { shown }
+    result.push(DateItem { letter: shown, count })
+  }
+  result
+}
+
+priv fn fill_template(template: str, values: [Vec<DateItem>]) -> Vec<DateItem> {
+  let result: Vec<DateItem> = []
+  for item in parse_date_pattern(template) {
+    if item.letter != 0 {
+      result.push(item.clone())
+      continue
+    }
+    let text = item.text.clone()
+    loop {
+      let at = text.find("{") ?? { break }
+      if at > 0 { result.push(DateItem { text: text[0..at].clone() }) }
+      let index = (text.byte(at + 1) - '0').to_u64()
+      for value in values[index] { result.push(value.clone()) }
+      text = text[at + 3..text.len()].clone()
+    }
+    if !text.is_empty() { result.push(DateItem { text }) }
+  }
+  result
+}
+
+priv fn matched_items(table: SkeletonTable, found: SkeletonMatch, wanted: Skeleton, keep_hour: bool) -> Vec<DateItem> {
+  let given: Option<Skeleton> = if table.entries[found.index].specified { .Some(table.entries[found.index].skeleton) } else { .None }
+  adjust_items(table, parse_date_pattern(table.entries[found.index].pattern), given, wanted, keep_hour, false)
+}
+
+priv fn append_items(table: SkeletonTable, wanted: Skeleton, mask: u32, keep_hour: bool) -> Vec<DateItem> {
+  if mask == 0 { return [] }
+  let found = best_match(table, wanted, mask)
+  let given: Option<Skeleton> = if table.entries[found.index].specified { .Some(table.entries[found.index].skeleton) } else { .None }
+  let result = matched_items(table, found, wanted, keep_hour)
+  let missing = found.missing
+  let last: u32 = 0
+  let seconds: u32 = 1 << SLOT_SECOND.to_u32()
+  let fraction: u32 = 1 << SLOT_FRACTION.to_u32()
+  while missing != 0 && missing != last {
+    if missing & (seconds | fraction) == fraction && mask & (seconds | fraction) == seconds | fraction {
+      result = adjust_items(table, result, given, wanted, keep_hour, true)
+      missing &= ~fraction
+      continue
+    }
+    let start = missing
+    let next = best_match(table, wanted, missing)
+    let items = matched_items(table, next, wanted, keep_hour)
+    let gained = start & ~next.missing
+    let top: u64 = 0
+    for i in 0..16 { if gained >> i.to_u32() & 1 == 1 { top = i } }
+    result = fill_template(table.styles[16 + top], [result, items, [DateItem { text: table.names[top].clone() }]])
+    last = start
+    missing = next.missing
+  }
+  result
+}
+
+priv fn best_pattern(table: SkeletonTable, wanted: Skeleton, keep_hour: bool) -> Vec<DateItem> {
+  if table.entries.is_empty() { return [] }
+  let found = best_match(table, wanted, 0xffff)
+  if found.missing == 0 && found.extra == 0 { return matched_items(table, found, wanted, keep_hour) }
+  let mask = skeleton_mask(wanted)
+  let date = append_items(table, wanted, mask & DATE_MASK, keep_hour)
+  let time = append_items(table, wanted, mask & TIME_MASK, keep_hour)
+  if date.is_empty() { return time }
+  if time.is_empty() { return date }
+  fill_template(table.styles[12 + glue_style(wanted)], [time, date])
+}
+
+priv fn glue_style(skeleton: Skeleton) -> u64 {
+  match skeleton.counts[SLOT_MONTH] {
+    4 => if skeleton.counts[SLOT_WEEKDAY] > 0 { 0 } else { 1 }
+    3 => 2
+    _ => 3
+  }
+}

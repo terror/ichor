@@ -1,0 +1,398 @@
+namespace ichor
+
+priv struct IntervalEntry {
+  key: str
+  widths: [i64; 58]
+  letter: u8
+  pattern: str
+}
+
+priv struct IntervalMatch {
+  key: str
+  difference: i64
+}
+
+priv struct IntervalPattern {
+  first: Vec<DateItem> = []
+  second: Vec<DateItem> = []
+}
+
+priv struct IntervalFormat {
+  table: SkeletonTable
+  entries: Vec<IntervalEntry>
+  fallback: str
+  glue: str
+  whole: Vec<DateItem>
+  date: Vec<DateItem> = []
+  time: Vec<DateItem> = []
+  patterns: Vec<IntervalPattern> = []
+}
+
+priv const GAP_ERA: u64 = 0
+
+priv const GAP_YEAR: u64 = 1
+
+priv const GAP_MONTH: u64 = 2
+
+priv const GAP_DAY: u64 = 3
+
+priv const GAP_HALF: u64 = 4
+
+priv const GAP_HOUR: u64 = 5
+
+priv const GAP_MINUTE: u64 = 6
+
+priv const GAP_NONE: u64 = 9
+
+priv const GAP_LETTERS: str = "GyMdahm"
+
+priv const GAP_LEVELS: [i64; 9] = [0, 10, 20, 30, 40, 50, 60, 70, 80]
+
+priv fn letter_level(letter: u8) -> i64 {
+  match letter {
+    'y' | 'Y' | 'u' | 'U' => 10
+    'M' | 'L' | 'Q' | 'q' | 'w' => 20
+    'd' | 'D' | 'E' | 'c' | 'e' | 'F' | 'W' => 30
+    'a' | 'A' => 40
+    'h' | 'H' | 'K' | 'k' => 50
+    'm' => 60
+    's' => 70
+    'S' => 80
+    _ => -1
+  }
+}
+
+priv fn is_gap_ignored(items: [DateItem], gap: u64) -> bool {
+  for item in items { if letter_level(item.letter) >= GAP_LEVELS[gap] { return false } }
+  true
+}
+
+priv fn letter_widths(text: str) -> [i64; 58] {
+  let widths: [i64; 58] = [0; 58]
+  for i in 0..text.len() { if is_letter(text.byte(i)) { widths[(text.byte(i) - 'A').to_u64()] += 1 } }
+  widths
+}
+
+priv fn single_period(skeleton: Skeleton) -> Skeleton {
+  let result = skeleton
+  if result.counts[SLOT_PERIOD] > 1 { result.counts[SLOT_PERIOD] = 1 }
+  result
+}
+
+priv fn load_intervals(vm: Vm, format: DateRecord, pattern: DatePattern) -> IntervalFormat {
+  let name = calendar_text(format.calendar)
+  let table = load_skeletons(vm, format.chain, name)
+  let symbols = (system_record(vm, format.chain, "y", format.system, "") ?? ".").split("|")
+  table.decimal = symbols[0].clone()
+  table.hour = HOUR_LETTERS[format.cycle]
+  let entries: Vec<IntervalEntry> = []
+  let fallback = "{0} – {1}"
+  for part in load_section(vm, format.chain, "v", name).split("|") {
+    let at = part.find("=") ?? {
+      if part.contains("{0}") { fallback = part.clone() }
+      continue
+    }
+    let slash = part.find("/") ?? { continue }
+    let letter = match part.byte(slash + 1) {
+      'H' => 'h'
+      'B' => 'a'
+      other => other
+    }
+    let key = part[0..slash].clone()
+    entries.push(IntervalEntry { widths: letter_widths(key), key, letter, pattern: part[at + 1..part.len()].clone() })
+  }
+  let glue = table.styles[10].clone()
+  let whole = best_pattern(table, single_period(skeleton_of(pattern.items)), true)
+  IntervalFormat { table, entries, fallback, glue, whole }
+}
+
+priv fn plain_skeleton(key: str) -> str { key.replace("z", "v").replace("K", "h").replace("k", "H").replace("a", "").replace("b", "") }
+
+priv fn best_interval(entries: [IntervalEntry], key: str) -> Option<IntervalMatch> {
+  let plain = plain_skeleton(key)
+  let wanted = letter_widths(plain)
+  let best: Option<IntervalMatch> = .None
+  let least: i64 = 0x7fff_ffff
+  for i in 0..entries.len() {
+    if i > 0 && entries[i].key == entries[i - 1].key { continue }
+    let distance: i64 = 0
+    let difference: i64 = 1
+    for letter in 0..58 {
+      let mine = wanted[letter]
+      let other = entries[i].widths[letter]
+      if mine == other { continue }
+      if mine == 0 || other == 0 {
+        difference = -1
+        distance += 0x1000
+      } else if letter == 12 && (mine > 2) != (other > 2) {
+        distance += 0x100
+      } else {
+        distance += (if mine > other { mine - other } else { other - mine })
+      }
+    }
+    if distance < least {
+      least = distance
+      best = .Some(IntervalMatch { key: entries[i].key.clone(), difference: if distance == 0 { 0 } else { difference } })
+    }
+  }
+  if best is .Some(found) && plain != key && found.difference != -1 { return .Some(IntervalMatch { key: found.key.clone(), difference: 2 }) }
+  best
+}
+
+priv fn interval_text(entries: [IntervalEntry], key: str, gap: u64) -> str {
+  for entry in entries { if entry.key == key && entry.letter == GAP_LETTERS.byte(gap) { return entry.pattern.clone() } }
+  ""
+}
+
+priv fn split_interval(items: [DateItem]) -> IntervalPattern {
+  let result = IntervalPattern {}
+  let seen: Vec<u8> = []
+  let repeated = false
+  for item in items {
+    if item.letter != 0 {
+      if seen.contains(item.letter) { repeated = true }
+      seen.push(item.letter)
+    }
+    if repeated { result.second.push(item.clone()) } else { result.first.push(item.clone()) }
+  }
+  result
+}
+
+priv fn widen_interval(pattern: str, key: str, found: IntervalMatch) -> Vec<DateItem> {
+  let items = parse_date_pattern(pattern)
+  if found.difference == 0 { return items }
+  let mine = letter_widths(key)
+  let other = letter_widths(found.key)
+  for item in mut items {
+    if item.letter == 0 { continue }
+    if found.difference == 2 {
+      item.letter = match item.letter {
+        'v' if key.contains("z") => 'z'
+        'h' if key.contains("K") => 'K'
+        'H' if key.contains("k") => 'k'
+        'a' if key.contains("b") => 'b'
+        letter => letter
+      }
+    }
+    let index = ((if item.letter == 'L' { 'M' } else { item.letter }) - 'A').to_u64()
+    if other[index] == item.count.to_i64() && mine[index] > other[index] { item.count = mine[index].to_u64() }
+  }
+  items
+}
+
+priv fn set_interval(mut intervals: IntervalFormat, gap: u64, key: str, found: IntervalMatch, extend: bool) -> bool {
+  let pattern = interval_text(intervals.entries, found.key, gap)
+  if !pattern.is_empty() {
+    intervals.patterns[gap] = split_interval(widen_interval(pattern, key, found))
+    return false
+  }
+  if is_gap_ignored(parse_date_pattern(found.key), gap) { return false }
+  if gap == GAP_HALF {
+    let pattern = interval_text(intervals.entries, found.key, GAP_HOUR)
+    if !pattern.is_empty() { intervals.patterns[gap] = split_interval(widen_interval(pattern, key, found)) }
+    return false
+  }
+  if !extend { return false }
+  let letter = GAP_LETTERS[gap..gap + 1].clone()
+  let longer = "$letter$key"
+  let wider = IntervalMatch { key: "$letter${found.key}", difference: found.difference }
+  let pattern = interval_text(intervals.entries, wider.key, gap)
+  if pattern.is_empty() && found.difference == 0 {
+    if best_interval(intervals.entries, wider.key) is .Some(other) && other.difference != -1 {
+      wider = IntervalMatch { key: other.key.clone(), difference: other.difference }
+      pattern = interval_text(intervals.entries, wider.key, gap)
+    }
+  }
+  if pattern.is_empty() { return false }
+  intervals.patterns[gap] = split_interval(widen_interval(pattern, longer, wider))
+  true
+}
+
+priv fn repeat_letter(letter: str, count: u64) -> str {
+  let result = ""
+  for _ in 0..count { result.push(letter) }
+  result
+}
+
+priv fn date_skeleton(fields: Skeleton, normal: bool) -> str {
+  let result = ""
+  let order: [u64; 10] = if normal { [0, 2, 4, 5, 7, 8, 1, 3, 6, 9] } else { [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] }
+  for slot in order {
+    let count = fields.counts[slot].to_u64()
+    if count == 0 { continue }
+    let letter = std.text.from_utf8_lossy([fields.letters[slot]])
+    let short = normal && (letter == "M" && count < 3 || letter == "E" && count < 4 || letter == "d")
+    result.push(repeat_letter(letter, if short { 1 } else { count }))
+  }
+  result
+}
+
+priv fn time_skeleton(fields: Skeleton, normal: bool) -> str {
+  let result = ""
+  for slot in 10..16 {
+    let count = fields.counts[slot].to_u64()
+    if count == 0 || fields.letters[slot] == 'a' && normal { continue }
+    let letter = std.text.from_utf8_lossy([fields.letters[slot]])
+    let short = normal && (slot == SLOT_HOUR || slot == SLOT_MINUTE || letter == "z" || letter == "v")
+    result.push(repeat_letter(letter, if short { 1 } else { count }))
+  }
+  result
+}
+
+priv fn pattern_of_text(table: SkeletonTable, text: str) -> Vec<DateItem> { best_pattern(table, skeleton_of(parse_date_pattern(text)), true) }
+
+priv fn add_date_fields(mut intervals: IntervalFormat, time: str) {
+  let short = IntervalPattern { second: pattern_of_text(intervals.table, "yMd$time") }
+  intervals.patterns[GAP_ERA] = IntervalPattern { second: pattern_of_text(intervals.table, "GyMd$time") }
+  for gap in GAP_YEAR..GAP_HALF { intervals.patterns[gap] = short.clone() }
+}
+
+priv fn separate_intervals(mut intervals: IntervalFormat, date: str, time: str) -> bool {
+  let key = if time.is_empty() { date.clone() } else { time.clone() }
+  let found = best_interval(intervals.entries, key) ?? { return false }
+  if !date.is_empty() { intervals.date = pattern_of_text(intervals.table, date) }
+  if !time.is_empty() { intervals.time = pattern_of_text(intervals.table, time) }
+  if found.difference == -1 { return false }
+  if !time.is_empty() {
+    for gap in GAP_HALF..GAP_MINUTE + 1 { let _ = set_interval(mut intervals, gap, key, found, false) }
+    return true
+  }
+  let _ = set_interval(mut intervals, GAP_DAY, key, found, true)
+  let extended = set_interval(mut intervals, GAP_MONTH, key, found, true)
+  let longer = if extended { "M$key" } else { key }
+  let wider = if extended { IntervalMatch { key: "M${found.key}", difference: found.difference } } else { found }
+  let _ = set_interval(mut intervals, GAP_YEAR, longer, wider, true)
+  let _ = set_interval(mut intervals, GAP_ERA, longer, wider, true)
+  true
+}
+
+priv fn prepare_intervals(mut intervals: IntervalFormat, fields: Skeleton) {
+  for _ in 0..GAP_NONE { intervals.patterns.push(IntervalPattern {}) }
+  let date = date_skeleton(fields, false)
+  let time = time_skeleton(fields, false)
+  let found = separate_intervals(mut intervals, date_skeleton(fields, true), time_skeleton(fields, true))
+  if time.is_empty() { return }
+  if date.is_empty() {
+    add_date_fields(mut intervals, time)
+    return
+  }
+  if !found { return }
+  let whole = "$date$time"
+  let gap = GAP_HALF
+  while gap > 0 {
+    gap -= 1
+    let letter = GAP_LETTERS[gap..gap + 1].clone()
+    if date.contains(letter) { continue }
+    whole = "$letter$whole"
+    intervals.patterns[gap] = IntervalPattern { second: pattern_of_text(intervals.table, whole) }
+  }
+  let single = pattern_of_text(intervals.table, date)
+  for gap in GAP_HALF..GAP_MINUTE + 1 {
+    if intervals.patterns[gap].first.is_empty() { continue }
+    let items = intervals.patterns[gap].first.clone()
+    for item in intervals.patterns[gap].second { items.push(item.clone()) }
+    intervals.patterns[gap] = split_interval(fill_template(intervals.glue, [items, single.clone()]))
+  }
+}
+
+priv fn largest_gap(calendar: Calendar, one: DateMoment, two: DateMoment) -> u64 {
+  let left = calendar_date(calendar, one.date)
+  let right = calendar_date(calendar, two.date)
+  if left.era != right.era { return GAP_ERA }
+  if left.year != right.year { return GAP_YEAR }
+  if left.month != right.month { return GAP_MONTH }
+  if left.day != right.day { return GAP_DAY }
+  let units: [i64; 5] = [43_200 * BILLION, 3600 * BILLION, 60 * BILLION, BILLION, 1_000_000]
+  for i in 0..units.len() { if one.time / units[i] != two.time / units[i] { return GAP_HALF + i } }
+  GAP_NONE
+}
+
+priv struct LetterPiece {
+  letter: u8
+  piece: Piece
+}
+
+priv fn push_moment(vm: Vm, format: DateRecord, items: [DateItem], numbers: str, moment: DateMoment, mut pieces: Vec<LetterPiece>) {
+  let date = calendar_date(format.calendar, moment.date)
+  let pattern = DatePattern { items: items.to_vec(), numbers: numbers.clone() }
+  for i in 0..pattern.items.len() {
+    let letter = pattern.items[i].letter
+    if letter == 0 { push_literal(mut pieces, pattern.items[i].text) } else {
+      let text = date_field(vm, format, pattern, i, date, moment)
+      if !text.is_empty() { pieces.push(LetterPiece { letter, piece: Piece { kind: date_field_kind(letter), text, source: 2 } }) }
+    }
+  }
+}
+
+priv fn push_literal(mut pieces: Vec<LetterPiece>, text: str) {
+  if text.is_empty() { return }
+  let last = pieces.len()
+  if last > 0 && pieces[last - 1].letter == 0 {
+    pieces[last - 1].piece.text.push(text)
+    return
+  }
+  pieces.push(LetterPiece { letter: 0, piece: Piece { kind: "literal", text: text.clone(), source: 2 } })
+}
+
+priv fn push_fallback(vm: Vm, format: DateRecord, fallback: str, items: [DateItem], one: DateMoment, two: DateMoment, mut pieces: Vec<LetterPiece>) {
+  let rest = fallback.clone()
+  loop {
+    let at = rest.find("{") ?? { break }
+    push_literal(mut pieces, rest[0..at].clone())
+    push_moment(vm, format, items, "", if rest.byte(at + 1) == '0' { one } else { two }, mut pieces)
+    rest = rest[at + 3..rest.len()].clone()
+  }
+  push_literal(mut pieces, rest)
+}
+
+priv fn mark_sources(mut pieces: Vec<LetterPiece>) {
+  let none = pieces.len()
+  let first: (u64, u64) = (none, 0)
+  let second: (u64, u64) = (none, 0)
+  for i in 0..none {
+    if pieces[i].letter == 0 { continue }
+    for j in i + 1..none {
+      if pieces[j].letter != pieces[i].letter { continue }
+      first = (std.num.min(first.0, i), std.num.max(first.1, i))
+      second = (std.num.min(second.0, j), std.num.max(second.1, j))
+      break
+    }
+  }
+  if first.0 == none { return }
+  for i in 0..none {
+    if i >= first.0 && i <= first.1 { pieces[i].piece.source = 0 } else if i >= second.0 && i <= second.1 { pieces[i].piece.source = 1 }
+  }
+}
+
+priv fn format_interval(vm: Vm, format: DateRecord, pattern: DatePattern, one: DateMoment, two: DateMoment) -> Option<Vec<Piece>> {
+  let gap = largest_gap(format.calendar, one, two)
+  if gap == GAP_NONE { return .None }
+  let intervals = load_intervals(vm, format, pattern)
+  prepare_intervals(mut intervals, single_period(skeleton_of(pattern.items)))
+  let pieces: Vec<LetterPiece> = []
+  let chosen = intervals.patterns[gap].clone()
+  if !chosen.first.is_empty() {
+    push_moment(vm, format, chosen.first, "", one, mut pieces)
+    push_moment(vm, format, chosen.second, "", two, mut pieces)
+  } else if !chosen.second.is_empty() {
+    push_fallback(vm, format, intervals.fallback, chosen.second, one, two, mut pieces)
+  } else {
+    if is_gap_ignored(intervals.whole, gap) { return .None }
+    if gap < GAP_HALF || intervals.date.is_empty() || intervals.time.is_empty() {
+      push_fallback(vm, format, intervals.fallback, intervals.whole, one, two, mut pieces)
+    } else {
+      let rest = intervals.glue.replace("'", "")
+      loop {
+        let at = rest.find("{") ?? { break }
+        push_literal(mut pieces, rest[0..at].clone())
+        if rest.byte(at + 1) == '0' { push_fallback(vm, format, intervals.fallback, intervals.time, one, two, mut pieces) } else { push_moment(vm, format, intervals.date, "", one, mut pieces) }
+        rest = rest[at + 3..rest.len()].clone()
+      }
+      push_literal(mut pieces, rest)
+    }
+  }
+  mark_sources(mut pieces)
+  let result: Vec<Piece> = []
+  for entry in pieces { result.push(entry.piece.clone()) }
+  .Some(result)
+}

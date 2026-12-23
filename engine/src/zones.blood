@@ -65,12 +65,21 @@ priv fn rule_change(rule: u64, daylight: bool, year: i64) -> i64 {
   (first + day - 1) * 86_400 + ZONE_RULES[rule][at + 3] - ZONE_RULES[rule][base]
 }
 
-priv fn rule_offset(rule: u64, seconds: i64) -> i64 {
+priv fn rule_daylight(rule: u64, seconds: i64) -> bool {
   let year = date_of(floor_quotient(seconds + ZONE_RULES[rule][0], 86_400)).year
   let start = rule_change(rule, true, year)
   let end = rule_change(rule, false, year)
-  let daylight = if start < end { seconds >= start && seconds < end } else { seconds >= start || seconds < end }
-  if daylight { ZONE_RULES[rule][1] } else { ZONE_RULES[rule][0] }
+  if start < end { seconds >= start && seconds < end } else { seconds >= start || seconds < end }
+}
+
+priv fn rule_offset(rule: u64, seconds: i64) -> i64 { if rule_daylight(rule, seconds) { ZONE_RULES[rule][1] } else { ZONE_RULES[rule][0] } }
+
+priv fn is_daylight(zone: Zone, seconds: i64) -> bool {
+  if zone.id == OFFSET_ZONE { return false }
+  let data = ZONE_DATA[ZONE_NAMES[zone.id.to_u64()].2.to_u64()]
+  let last = (data.0 + data.1 - 1).to_u64()
+  let index = find_shift(data.0.to_u64(), data.1.to_u64(), seconds)
+  if index == last && data.2 != 0 { rule_daylight(data.2.to_u64(), seconds) } else { floor_rest(ZONE_SHIFTS[index], SHIFT_SCALE) >= SHIFT_SCALE / 2 }
 }
 
 priv fn zone_offset(zone: Zone, epoch: Span) -> i64 {

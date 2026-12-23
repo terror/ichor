@@ -164,6 +164,8 @@ priv enum Native {
   ListCall
   CollatorGet
   CollatorCall
+  DateFormatGet
+  DateFormatCall
   SegmenterCall
   SegmentsCall
   SegmentNext
@@ -233,6 +235,7 @@ priv struct Realm {
   legacy_symbol: Value = UNDEFINED
   number_formatter: Value = UNDEFINED
   collator_comparer: Value = UNDEFINED
+  date_formatter: Value = UNDEFINED
   types: Vec<Value> = []
   has_instance: Value = UNDEFINED
   array_values: Value = UNDEFINED
@@ -755,6 +758,7 @@ priv fn view_realm(realm: Realm) -> Vec<Value> {
   values.push(realm.legacy_symbol)
   values.push(realm.number_formatter)
   values.push(realm.collator_comparer)
+  values.push(realm.date_formatter)
   for value in realm.typed_arrays { values.push(value) }
   for value in realm.typed_constructors { values.push(value) }
   for value in realm.types { values.push(value) }

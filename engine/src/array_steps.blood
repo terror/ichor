@@ -367,8 +367,8 @@ priv fn array_copy_within(mut vm: Vm, object: Value, call: Call) -> Value fails 
   object
 }
 
-priv fn array_text(mut vm: Vm, object: Value, local: bool) -> Value fails { Throw } {
-  if !local {
+priv fn array_text(mut vm: Vm, object: Value, call: Call) -> Value fails { Throw } {
+  if call.magic == 19 {
     let key = vm.heap.name("join")
     let join = get(mut vm, object, key)?
     if is_callable(vm, join) { return invoke(mut vm, join, object, [])? }
@@ -385,7 +385,7 @@ priv fn array_text(mut vm: Vm, object: Value, local: bool) -> Value fails { Thro
     if value.is_nullish() { continue }
     let convert = get(mut vm, value, key)?
     check_callable(mut vm, convert)?
-    let text = invoke(mut vm, convert, value, [])?
+    let text = invoke(mut vm, convert, value, [argument(vm, call, 0), argument(vm, call, 1)])?
     let text = to_text(mut vm, text)?
     result = vm.heap.concat(result, text)
   }

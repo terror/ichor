@@ -1,0 +1,266 @@
+namespace ichor
+
+@derive(Copy)
+priv struct DateMoment {
+  date: IsoDate
+  time: i64 = 0
+  zone: Zone = Zone {}
+  epoch: Span = Span {}
+}
+
+priv const HAN_DAYS: str = "一二三四五六七八九十"
+
+priv const HEBREW_ONES: str = "אבגדהוזחט"
+
+priv const HEBREW_TENS: str = "יכלמנסעפצ"
+
+priv const HEBREW_HUNDREDS: str = "קרשת"
+
+priv const ROMAN_NUMBERS: [str; 13] = ["", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii"]
+
+priv fn number_text_of(value: i64, least: u64, zeros: Vec<u32>) -> str {
+  let size = "${if value < 0 { -value } else { value }}"
+  let units: Vec<u16> = []
+  if value < 0 { units.push('-') }
+  for _ in size.len()..std.num.max(least, size.len()) { push_unit(mut units, zeros[0]) }
+  for i in 0..size.len() { push_unit(mut units, zeros[(size.byte(i) - '0').to_u64()]) }
+  scalars_text(points_of(units))
+}
+
+priv fn scalars_text(points: Vec<u32>) -> str {
+  let result = ""
+  for point in points { result.push_char(std.text.Char(point)) }
+  result
+}
+
+priv fn han_day(value: i64) -> str {
+  let digits = scalars_of(HAN_DAYS)
+  let one = if value % 10 == 0 { "" } else { scalars_text([digits[(value % 10 - 1).to_u64()]]) }
+  if value < 11 { return if value == 10 { "初十" } else { "初$one" } }
+  if value < 20 { return "十$one" }
+  if value == 20 { return "二十" }
+  if value < 30 { "廿$one" } else { "三十$one" }
+}
+
+priv fn hebrew_number(value: i64) -> str {
+  let thousands = value / 1000
+  let points: Vec<u32> = []
+  let rest = value % 1000
+  let hundreds = scalars_of(HEBREW_HUNDREDS)
+  while rest >= 400 {
+    points.push(hundreds[3])
+    rest -= 400
+  }
+  if rest >= 100 { points.push(hundreds[(rest / 100 - 1).to_u64()]) }
+  rest = rest % 100
+  let ones = scalars_of(HEBREW_ONES)
+  if rest == 15 || rest == 16 {
+    points.push(ones[8])
+    rest -= 9
+  } else {
+    if rest >= 10 { points.push(scalars_of(HEBREW_TENS)[(rest / 10 - 1).to_u64()]) }
+    rest = rest % 10
+  }
+  if rest > 0 { points.push(ones[(rest - 1).to_u64()]) }
+  let size = points.len()
+  let part = value % 1000
+  if part == 298 || part == 304 || part == 344 || part == 698 || part == 744 {
+    let last = points[size - 1]
+    points[size - 1] = points[size - 2]
+    points[size - 2] = last
+  }
+  if part % 100 == 80 && part > 100 { points[size - 1] = 0x5e3 }
+  if points.len() == 1 { points.push(0x5f3) } else if points.len() > 1 {
+    let last = points[points.len() - 1]
+    points[points.len() - 1] = 0x5f4
+    points.push(last)
+  }
+  let text = scalars_text(points)
+  if value == 1000 { return "אלף" }
+  if value == 2000 { return "אלפיים" }
+  if thousands > 0 && points.is_empty() { return "${hebrew_number(thousands)} אלפים" }
+  if thousands > 0 { "${hebrew_number(thousands)}$text" } else { text }
+}
+
+priv fn special_number(vm: Vm, format: DateRecord, numbers: str, letter: u8, value: i64, least: u64) -> str {
+  if value < 0 { return "${format.minus}${special_number(vm, format, numbers, letter, -value, least)}" }
+  let name = std.text.from_utf8_lossy([letter])
+  let system = if numbers.starts_with("$name=") { numbers[2..numbers.len()].clone() } else if numbers.contains("=") || letter_level(letter) > 30 { "" } else { numbers.clone() }
+  match system {
+    "hanidays" if value > 0 && value < 32 => han_day(value)
+    "hebr" if value > 0 && value < 10_000 => hebrew_number(if letter == 'y' && value > 5000 && value < 6000 { value - 5000 } else { value })
+    "romanlow" if value > 0 && value < 13 => ROMAN_NUMBERS[value.to_u64()].clone()
+    "jpanyear" if value == 1 => "元"
+    "hanidec" => number_text_of(value, least, system_digits(vm, "hanidec"))
+    _ => number_text_of(value, least, format.zeros)
+  }
+}
+
+priv fn era_index(calendar: Calendar, era: str) -> u64 {
+  match era {
+    "ce" | "roc" | "bh" => 1
+    "am" => if calendar == .Hebrew { 0 } else { 1 }
+    "reiwa" => 236
+    "heisei" => 235
+    "showa" => 234
+    "taisho" => 233
+    "meiji" => 232
+    _ => 0
+  }
+}
+
+priv fn width_name(count: u64) -> str {
+  match count {
+    4 => "w"
+    5 => "n"
+    _ => "a"
+  }
+}
+
+priv fn era_name(vm: Vm, format: DateRecord, date: CalendarDate, count: u64) -> str {
+  if is_lunisolar(format.calendar) { return number_text_of(floor_quotient(date.year + 2636, 60) + 1, 1, format.zeros) }
+  let common = date.era == "ce" || date.era == "bce" || format.calendar == .Iso
+  let era = if format.calendar == .Iso { if date.year < 1 { "bce" } else { "ce" } } else { date.era.clone() }
+  let names = load_names(vm, format.chain, "e", if common { "gregory" } else { calendar_text(format.calendar) }, width_name(count))
+  let index = era_index(format.calendar, era)
+  if index < names.len() { names[index].clone() } else { "" }
+}
+
+priv fn month_name(vm: Vm, format: DateRecord, date: CalendarDate, letter: u8, count: u64, numbers: str) -> str {
+  let number = if is_lunisolar(format.calendar) { date.code / 2 } else { date.month }
+  let leap = date.code % 2 == 1
+  let patterns = if leap && is_lunisolar(format.calendar) { load_section(vm, format.chain, "mp", calendar_text(format.calendar)).split("|") } else { [] }
+  if count < 3 {
+    let text = special_number(vm, format, numbers, 'M', number, count)
+    return if patterns.is_empty() { text } else { patterns[0].replace("{0}", text) }
+  }
+  let kind = if letter == 'L' { "s" } else { "f" }
+  let names = load_names(vm, format.chain, "m", calendar_text(format.calendar), "$kind${width_name(count)}")
+  let index = if format.calendar == .Hebrew {
+    let code = date.code / 2
+    if leap { 6 } else if code < 6 { code } else if code == 6 && calendar_year(.Hebrew, date.year).leap != 0 { 14 } else { code + 1 }
+  } else { number }
+  let name = if index.to_u64() <= names.len() { names[index.to_u64() - 1].clone() } else { "" }
+  if patterns.is_empty() { return name }
+  let width: u64 = if count == 4 { 1 } else if count == 5 { 2 } else { 0 }
+  let base: u64 = if letter == 'L' { 4 } else { 1 }
+  patterns[base + width].replace("{0}", name)
+}
+
+priv fn period_name(vm: Vm, format: DateRecord, count: u64, index: u64) -> str {
+  let names = (inherited(vm, format.chain, "q/f${width_name(count)}") ?? "").split("|")
+  if index < names.len() { names[index].replace("\u{202f}", " ") } else { "" }
+}
+
+priv fn flexible_period(vm: Vm, format: DateRecord, items: [DateItem], moment: DateMoment, count: u64) -> str {
+  let hour = moment.time / (3600 * BILLION)
+  let half: u64 = if hour < 12 { 1 } else { 3 }
+  let language = format.locale.split("-")[0].clone()
+  let rules = record(vm, "@x/$language") ?? { return period_name(vm, format, count, half) }
+  let exact = moment.time % (3600 * BILLION)
+  let exact = if items.any({ item => item.letter == 's' }) { exact / BILLION } else if items.any({ item => item.letter == 'm' }) { exact / (60 * BILLION) } else { 0 }
+  let chosen: u64 = 12
+  for rule in rules.split("|") {
+    let parts = rule.split("=")
+    let index = parts[0].parse_u64() ?? 12
+    let bounds = parts[1].split("-")
+    let from = bounds[0].parse_i64() ?? 0
+    if bounds.len() == 1 {
+      if index > 0 && hour == from && exact == 0 {
+        let name = period_name(vm, format, count, index)
+        if !name.is_empty() { return name }
+      }
+      continue
+    }
+    let before = bounds[1].parse_i64() ?? 24
+    if if from < before { hour >= from && hour < before } else { hour >= from || hour < before } { chosen = index }
+  }
+  let name = period_name(vm, format, count, chosen)
+  if name.is_empty() { period_name(vm, format, count, half) } else { name }
+}
+
+priv fn date_field_kind(letter: u8) -> str {
+  match letter {
+    'G' => "era"
+    'y' | 'Y' | 'u' => "year"
+    'r' => "relatedYear"
+    'U' => "yearName"
+    'M' | 'L' => "month"
+    'E' | 'c' | 'e' => "weekday"
+    'd' => "day"
+    'a' | 'b' | 'B' => "dayPeriod"
+    'h' | 'H' | 'k' | 'K' => "hour"
+    'm' => "minute"
+    's' => "second"
+    'S' => "fractionalSecond"
+    'z' | 'v' | 'O' | 'Z' | 'X' | 'x' | 'V' => "timeZoneName"
+    _ => "unknown"
+  }
+}
+
+priv fn shown_number(vm: Vm, format: DateRecord, pattern: DatePattern, at: u64, value: i64) -> str { special_number(vm, format, pattern.numbers, pattern.items[at].letter, value, pattern.items[at].count) }
+
+priv fn date_field(vm: Vm, format: DateRecord, pattern: DatePattern, at: u64, date: CalendarDate, moment: DateMoment) -> str {
+  let letter = pattern.items[at].letter
+  let count = pattern.items[at].count
+  let hour = moment.time / (3600 * BILLION)
+  match letter {
+    'G' => era_name(vm, format, date, count)
+    'y' | 'Y' | 'u' => {
+      let year = if is_lunisolar(format.calendar) { floor_rest(date.year - 4, 60) + 1 } else if has_eras(format.calendar) { date.era_year } else if date.year < 1 { 1 - date.year } else { date.year }
+      if format.calendar == .Japanese && format.chain.contains("ja") && pattern.items.any({ item => item.text.contains("年") }) { return special_number(vm, format, "jpanyear", letter, year, 1) }
+      if count == 2 { shown_number(vm, format, pattern, at, floor_rest(year, 100)) } else { shown_number(vm, format, pattern, at, year) }
+    }
+    'r' => shown_number(vm, format, pattern, at, date.year)
+    'U' => {
+      let names = load_section(vm, format.chain, "yn", calendar_text(format.calendar)).split("|")
+      let index = floor_rest(date.year - 4, 60).to_u64()
+      if index < names.len() { names[index].clone() } else { shown_number(vm, format, pattern, at, date.year) }
+    }
+    'M' | 'L' => month_name(vm, format, date, letter, count, pattern.numbers)
+    'E' | 'c' | 'e' => {
+      let width = if count == 6 { "s" } else { width_name(count) }
+      let names = (inherited(vm, format.chain, "w/${if letter == 'c' { "s" } else { "f" }}$width") ?? "").split("|")
+      let index = floor_rest(week_day(moment.date), 7).to_u64()
+      if index < names.len() { names[index].clone() } else { "" }
+    }
+    'd' => shown_number(vm, format, pattern, at, date.day)
+    'a' => period_name(vm, format, if count == 5 { 5 } else { 3 }, if hour < 12 { 1 } else { 3 })
+    'b' if moment.time / BILLION == 43_200 && !period_name(vm, format, count, 2).is_empty() => period_name(vm, format, count, 2)
+    'b' => period_name(vm, format, count, if hour < 12 { 1 } else { 3 })
+    'B' => flexible_period(vm, format, pattern.items, moment, count)
+    'h' => shown_number(vm, format, pattern, at, if hour % 12 == 0 { 12 } else { hour % 12 })
+    'K' => shown_number(vm, format, pattern, at, hour % 12)
+    'k' => shown_number(vm, format, pattern, at, if hour == 0 { 24 } else { hour })
+    'H' => shown_number(vm, format, pattern, at, hour)
+    'm' => shown_number(vm, format, pattern, at, moment.time / (60 * BILLION) % 60)
+    's' => shown_number(vm, format, pattern, at, moment.time / BILLION % 60)
+    'S' => {
+      let part = moment.time % BILLION
+      for _ in count..9 { part = part / 10 }
+      shown_number(vm, format, pattern, at, part)
+    }
+    _ => zone_name(vm, format, letter, count, moment)
+  }
+}
+
+priv fn format_moment(vm: Vm, format: DateRecord, pattern: DatePattern, moment: DateMoment, source: u8) -> Vec<Piece> {
+  let date = calendar_date(format.calendar, moment.date)
+  let result: Vec<Piece> = []
+  for i in 0..pattern.items.len() {
+    let letter = pattern.items[i].letter
+    let text = if letter == 0 { pattern.items[i].text.clone() } else { date_field(vm, format, pattern, i, date, moment) }
+    push_piece(mut result, Piece { kind: if letter == 0 { "literal" } else { date_field_kind(letter) }, text, source })
+  }
+  result
+}
+
+priv fn push_piece(mut pieces: Vec<Piece>, move piece: Piece) {
+  if piece.text.is_empty() { return }
+  let last = pieces.len()
+  if piece.kind == "literal" && last > 0 && pieces[last - 1].kind == "literal" && pieces[last - 1].source == piece.source {
+    pieces[last - 1].text.push(piece.text)
+    return
+  }
+  pieces.push(piece)
+}

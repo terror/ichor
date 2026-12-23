@@ -1,0 +1,435 @@
+namespace ichor
+
+priv struct DatePattern {
+  items: Vec<DateItem>
+  numbers: str = ""
+}
+
+priv struct DateRecord {
+  locale: str
+  chain: Vec<str>
+  calendar: Calendar
+  system: str
+  zeros: Vec<u32>
+  minus: str = "-"
+  zone: Zone
+  cycle: u64
+  date_style: u64 = 0
+  time_style: u64 = 0
+  patterns: Vec<Option<DatePattern>> = []
+}
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum DateNeed { Any, Date, Time, YearMonth, MonthDay, Zoned }
+
+priv const DATE_METHODS: [(str, u32); 4] = [("resolvedOptions", 0), ("formatToParts", 1), ("formatRange", 2), ("formatRangeToParts", 2)]
+
+priv const HOUR_CYCLES: [str; 4] = ["h11", "h12", "h23", "h24"]
+
+priv const HOUR_LETTERS: [u8; 4] = ['K', 'h', 'H', 'k']
+
+priv const DATE_STYLES: [str; 4] = ["full", "long", "medium", "short"]
+
+priv const TEXT_WIDTHS: [str; 3] = ["narrow", "short", "long"]
+
+priv const NUMBER_WIDTHS: [str; 2] = ["2-digit", "numeric"]
+
+priv const MONTH_WIDTHS: [str; 5] = ["2-digit", "numeric", "narrow", "short", "long"]
+
+priv const ZONE_WIDTHS: [str; 6] = ["short", "long", "shortOffset", "longOffset", "shortGeneric", "longGeneric"]
+
+priv const SLOTS_DATE: u32 = 0x24a
+
+priv const SLOTS_TIME: u32 = 0x7c00
+
+priv const SLOTS_ZONE: u32 = 0x8000
+
+priv fn read_width(mut vm: Vm, options: Value, name: str, choices: [str], counts: [u8]) -> u8 fails { Throw } {
+  let index = read_choice(mut vm, options, name, choices, choices.len())?
+  if index == choices.len() { 0 } else { counts[index] }
+}
+
+priv fn read_date_fields(mut vm: Vm, options: Value) -> Skeleton fails { Throw } {
+  let letters: [u8; 16] = ['G', 'y', 'Q', 'M', 'w', 'W', 'E', 'D', 'F', 'd', 'B', 'H', 'm', 's', 'S', 'z']
+  let fields = Skeleton { letters }
+  fields.counts[SLOT_WEEKDAY] = read_width(mut vm, options, "weekday", TEXT_WIDTHS, [5, 3, 4])?
+  fields.counts[0] = read_width(mut vm, options, "era", TEXT_WIDTHS, [5, 3, 4])?
+  fields.counts[1] = read_width(mut vm, options, "year", NUMBER_WIDTHS, [2, 1])?
+  fields.counts[SLOT_MONTH] = read_width(mut vm, options, "month", MONTH_WIDTHS, [2, 1, 5, 3, 4])?
+  fields.counts[9] = read_width(mut vm, options, "day", NUMBER_WIDTHS, [2, 1])?
+  fields.counts[SLOT_PERIOD] = read_width(mut vm, options, "dayPeriod", TEXT_WIDTHS, [5, 1, 4])?
+  fields.counts[SLOT_HOUR] = read_width(mut vm, options, "hour", NUMBER_WIDTHS, [2, 1])?
+  fields.counts[SLOT_MINUTE] = read_width(mut vm, options, "minute", NUMBER_WIDTHS, [2, 1])?
+  fields.counts[SLOT_SECOND] = read_width(mut vm, options, "second", NUMBER_WIDTHS, [2, 1])?
+  fields.counts[SLOT_FRACTION] = read_number_option(mut vm, options, "fractionalSecondDigits", 1.0, 3.0, 0)?.to_u8()
+  let zone = read_choice(mut vm, options, "timeZoneName", ZONE_WIDTHS, 6)?
+  if zone < 6 {
+    let shapes: [u8; 3] = ['z', 'O', 'v']
+    fields.letters[SLOT_ZONE] = shapes[zone / 2]
+    fields.counts[SLOT_ZONE] = if zone % 2 == 0 { 1 } else { 4 }
+  }
+  fields
+}
+
+priv fn needed_slots(need: DateNeed) -> u32 {
+  match need {
+    .Date => SLOTS_DATE
+    .Time => SLOTS_TIME
+    .YearMonth => 0xa
+    .MonthDay => 0x208
+    _ => SLOTS_DATE | SLOTS_TIME
+  }
+}
+
+priv fn default_slots(need: DateNeed) -> u32 {
+  match need {
+    .Date => 0x20a
+    .Time => 0x3800
+    .YearMonth => 0xa
+    .MonthDay => 0x208
+    .Any => 0x3a0a
+    .Zoned => 0xba0a
+  }
+}
+
+priv fn choose_fields(options: Skeleton, need: DateNeed, defaults: DateNeed, all: bool) -> Option<Skeleton> {
+  let present = skeleton_mask(options)
+  let wanted = needed_slots(need)
+  let kept: u32 = if all { 0xffff } else { wanted | (if need == .Time || need == .MonthDay { 0 } else { 1 }) }
+  let result = options
+  for i in 0..16 { if kept >> i.to_u32() & 1 == 0 { result.counts[i] = 0 } }
+  if present & wanted != 0 { return .Some(result) }
+  if !all && present & (SLOTS_DATE | SLOTS_TIME) != 0 { return .None }
+  for i in 0..16 { if default_slots(defaults) >> i.to_u32() & 1 == 1 && result.counts[i] == 0 { result.counts[i] = 1 } }
+  .Some(result)
+}
+
+priv fn pattern_of_fields(table: SkeletonTable, fields: Option<Skeleton>, cycle: u64) -> Option<DatePattern> {
+  let fields = fields ?? { return .None }
+  fields.letters[SLOT_HOUR] = HOUR_LETTERS[cycle]
+  complete_skeleton(mut fields)
+  .Some(DatePattern { items: with_cycle(best_pattern(table, fields, false), cycle) })
+}
+
+priv fn with_cycle(move items: Vec<DateItem>, cycle: u64) -> Vec<DateItem> {
+  for item in mut items { if field_slot(item.letter) == SLOT_HOUR { item.letter = HOUR_LETTERS[cycle] } }
+  items
+}
+
+priv fn style_pattern(table: SkeletonTable, format: DateRecord, numbers: Vec<str>) -> DatePattern {
+  let date: Vec<DateItem> = if format.date_style > 0 { parse_date_pattern(table.styles[format.date_style - 1]) } else { [] }
+  let time: Vec<DateItem> = if format.time_style > 0 { parse_date_pattern(table.styles[format.time_style + 3]) } else { [] }
+  let numbers = if format.date_style > 0 && format.date_style <= numbers.len() { numbers[format.date_style - 1].clone() } else { "" }
+  if format.time_style == 0 { return DatePattern { items: date, numbers } }
+  let items = if format.date_style == 0 { time } else { fill_template(table.styles[format.date_style + 11], [time, date]) }
+  if hour_letter(items) == HOUR_LETTERS[format.cycle] { return DatePattern { items, numbers } }
+  let fields = skeleton_of(items)
+  fields.counts[SLOT_PERIOD] = 0
+  fields.letters[SLOT_HOUR] = HOUR_LETTERS[format.cycle]
+  complete_skeleton(mut fields)
+  DatePattern { items: with_cycle(best_pattern(table, fields, false), format.cycle) }
+}
+
+priv fn narrowed_pattern(table: SkeletonTable, pattern: DatePattern, kept: u32, cycle: u64, allowed: bool) -> Option<DatePattern> {
+  if !allowed { return .None }
+  let fields = skeleton_of(pattern.items)
+  if skeleton_mask(fields) & ~kept == 0 { return .Some(pattern.clone()) }
+  for i in 0..16 { if kept >> i.to_u32() & 1 == 0 { fields.counts[i] = 0 } }
+  .Some(DatePattern { items: with_cycle(best_pattern(table, fields, false), cycle), numbers: pattern.numbers.clone() })
+}
+
+priv fn default_cycle(table: SkeletonTable) -> u64 {
+  for i in 0..4 { if HOUR_LETTERS[i] == table.hour { return i } }
+  2
+}
+
+priv fn halved_cycle(vm: Vm, locale: str, natural: u64, half: bool) -> u64 {
+  if half == (natural < 2) { return natural }
+  if !half { return 2 }
+  let tag = parse_tag(locale) ?? { return 1 }
+  if maximize(vm, tag).territory == "JP" { 0 } else { 1 }
+}
+
+priv fn local_zone(vm: Vm) -> Zone { if vm.zone == 0.0 { Zone {} } else { offset_zone(-vm.zone.to_i64()) } }
+
+priv fn read_zone(mut vm: Vm, options: Value, given: Option<Zone>) -> Zone fails { Throw } {
+  let value = read_property(mut vm, options, "timeZone")?
+  if value == UNDEFINED { return given ?? local_zone(vm) }
+  if given is .Some(_) { fail type_error(mut vm, "timeZone option is not allowed") }
+  let text = to_utf8(mut vm, value)?
+  zone_of_text(text) ?? fail range_error(mut vm, "Invalid time zone specified: ${std.text.from_utf8_lossy(text)}")
+}
+
+priv fn default_calendar(vm: Vm, locale: str) -> Calendar {
+  let tag = parse_tag(locale) ?? { return .Gregory }
+  let name = region_record(vm, tag, "@c").split("|")[0].clone()
+  calendar_of_text(std.bytes.of_str(name)) ?? .Gregory
+}
+
+priv fn read_date_format(mut vm: Vm, locales: Value, options: Value, need: DateNeed, defaults: DateNeed, zone: Option<Zone>) -> DateRecord fails { Throw } {
+  let requested = canonical_locales(mut vm, locales)?
+  let options = coerce_options(mut vm, options)?
+  read_matcher(mut vm, options)?
+  let calendar = read_type_option(mut vm, options, "calendar")?
+  let system = read_type_option(mut vm, options, "numberingSystem")?
+  let half = read_boolean_option(mut vm, options, "hour12")?
+  let cycle = read_word(mut vm, options, "hourCycle", HOUR_CYCLES, "")?
+  let cycle: Option<str> = if cycle.is_empty() { .None } else { .Some(cycle) }
+  let resolved = if half is .None { resolve_locale(vm, requested, ["ca", "nu", "hc"], [calendar, system, cycle]) } else { resolve_locale(vm, requested, ["ca", "nu"], [calendar, system]) }
+  let zone = read_zone(mut vm, options, zone)?
+  let fields = read_date_fields(mut vm, options)?
+  let _ = read_choice(mut vm, options, "formatMatcher", ["basic", "best fit"], 1)?
+  let date_style = (read_choice(mut vm, options, "dateStyle", DATE_STYLES, 4)? + 1) % 5
+  let time_style = (read_choice(mut vm, options, "timeStyle", DATE_STYLES, 4)? + 1) % 5
+  let calendar = if resolved.values[0] is .Some(name) { calendar_of_text(std.bytes.of_str(name)) ?? .Gregory } else { default_calendar(vm, resolved.locale) }
+  let system = resolved.values[1].clone() ?? inherited(vm, resolved.chain, "nu") ?? "latn"
+  let table = load_skeletons(vm, resolved.chain, calendar_text(calendar))
+  let natural = default_cycle(table)
+  let cycle = if half is .Some(value) { halved_cycle(vm, resolved.locale, natural, value) } else { cycle_index(resolved.values[2].clone() ?? "") ?? natural }
+  let format = DateRecord { locale: resolved.locale.clone(), chain: resolved.chain.clone(), calendar, zeros: system_digits(vm, system), system, zone, cycle, date_style, time_style }
+  let symbols = (system_record(vm, format.chain, "y", format.system, "") ?? ".").split("|")
+  table.decimal = symbols[0].clone()
+  if symbols.len() > 3 { format.minus = symbols[3].clone() }
+  if date_style == 0 && time_style == 0 {
+    let general = if defaults == .Zoned { DateNeed.Any } else { defaults }
+    format.patterns = [
+      pattern_of_fields(table, choose_fields(fields, need, general, true), cycle)
+      pattern_of_fields(table, choose_fields(fields, .Date, .Date, false), cycle)
+      pattern_of_fields(table, choose_fields(fields, .YearMonth, .YearMonth, false), cycle)
+      pattern_of_fields(table, choose_fields(fields, .MonthDay, .MonthDay, false), cycle)
+      pattern_of_fields(table, choose_fields(fields, .Time, .Time, false), cycle)
+      pattern_of_fields(table, choose_fields(fields, .Any, .Any, false), cycle)
+      pattern_of_fields(table, choose_fields(fields, .Any, if defaults == .Zoned { .Zoned } else { .Any }, true), cycle)
+    ]
+    return format
+  }
+  if skeleton_mask(fields) != 0 { fail type_error(mut vm, "Can't set option ${first_field(fields)} when ${if date_style > 0 { "dateStyle" } else { "timeStyle" }} is used") }
+  if time_style > 0 && (need == .Date || need == .YearMonth || need == .MonthDay) { fail type_error(mut vm, "Invalid option : timeStyle") }
+  if date_style > 0 && need == .Time { fail type_error(mut vm, "Invalid option : dateStyle") }
+  let pattern = style_pattern(table, format, load_section(vm, format.chain, "o", calendar_text(calendar)).split("|"))
+  format.patterns = [
+    .Some(pattern.clone())
+    narrowed_pattern(table, pattern, SLOTS_DATE | 1, cycle, date_style > 0)
+    narrowed_pattern(table, pattern, 0xb, cycle, date_style > 0)
+    narrowed_pattern(table, pattern, 0x208, cycle, date_style > 0)
+    narrowed_pattern(table, pattern, SLOTS_TIME, cycle, time_style > 0)
+    narrowed_pattern(table, pattern, SLOTS_DATE | SLOTS_TIME | 1, cycle, true)
+    .Some(pattern.clone())
+  ]
+  format
+}
+
+priv fn first_field(fields: Skeleton) -> str {
+  let order: [(u64, str); 11] = [
+    (SLOT_WEEKDAY, "weekday"), (0, "era"), (1, "year"), (SLOT_MONTH, "month"), (9, "day"), (SLOT_PERIOD, "dayPeriod"),
+    (SLOT_HOUR, "hour"), (SLOT_MINUTE, "minute"), (SLOT_SECOND, "second"), (SLOT_FRACTION, "fractionalSecondDigits"), (SLOT_ZONE, "timeZoneName"),
+  ]
+  for entry in order { if fields.counts[entry.0] > 0 { return entry.1.clone() } }
+  ""
+}
+
+priv fn cycle_index(text: str) -> Option<u64> {
+  for i in 0..4 { if HOUR_CYCLES[i] == text { return .Some(i) } }
+  .None
+}
+
+priv fn date_constructor_call(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let fallback = vm.realm.intls[call.magic.to_u64()]
+  let prototype = if call.target == UNDEFINED { fallback } else { prototype_from(mut vm, call.target, fallback)? }
+  let format = read_date_format(mut vm, argument(vm, call, 0), argument(vm, call, 1), .Any, .Date, .None)?
+  let result = wrap_intl(mut vm, prototype, .Date(format))
+  chain_legacy(mut vm, call, result)?
+}
+
+priv fn date_record(vm: Vm, value: Value) -> Option<DateRecord> {
+  let index = find_intl(vm, value) ?? { return .None }
+  match vm.intls[index] {
+    .Date(format) => .Some(format.clone())
+    _ => .None
+  }
+}
+
+@derive(Copy)
+priv struct Formattable {
+  pattern: u64
+  moment: DateMoment
+}
+
+priv fn moment_at(zone: Zone, epoch: Span) -> DateMoment {
+  let civil = zone_civil(zone, epoch)
+  DateMoment { date: civil.date, time: civil.time, zone, epoch }
+}
+
+priv fn moment_of_time(mut vm: Vm, format: DateRecord, time: f64) -> DateMoment fails { Throw } {
+  let time = clip_time(time)
+  if time != time { fail range_error(mut vm, "Invalid time value") }
+  let millis = time.to_i64()
+  let seconds = floor_quotient(millis, 1000)
+  moment_at(format.zone, Span { seconds, nanos: (millis - seconds * 1000) * 1_000_000 })
+}
+
+priv fn to_formattable(mut vm: Vm, value: Value) -> Value fails { Throw } {
+  if find_temporal(vm, value) is .Some(temporal) && temporal.kind != .Duration { return value }
+  Value.number(to_number(mut vm, value)?)
+}
+
+priv fn formattable_kind(vm: Vm, value: Value) -> u64 { if find_temporal(vm, value) is .Some(temporal) { kind_index(temporal.kind) } else { 0 } }
+
+priv fn formattable(mut vm: Vm, format: DateRecord, value: Value) -> Formattable fails { Throw } {
+  let temporal = find_temporal(vm, value) ?? { return Formattable { pattern: 0, moment: moment_of_time(mut vm, format, value.to_double())? } }
+  moment_of_temporal(mut vm, format, temporal)?
+}
+
+priv fn moment_of_temporal(mut vm: Vm, format: DateRecord, temporal: Temporal) -> Formattable fails { Throw } {
+  let pattern: u64 = match temporal.kind {
+    .PlainDate => 1
+    .PlainYearMonth => 2
+    .PlainMonthDay => 3
+    .PlainTime => 4
+    .PlainDateTime => 5
+    .Instant => 6
+    _ => fail type_error(mut vm, "Intl.DateTimeFormat cannot format a Temporal.${TEMPORAL_NAMES[kind_index(temporal.kind)].0}")
+  }
+  let partial = pattern == 2 || pattern == 3
+  if has_calendar(temporal.kind) && temporal.calendar != format.calendar && (partial || temporal.calendar != .Iso) {
+    fail range_error(mut vm, "Calendar ${calendar_text(temporal.calendar)} does not match the ${calendar_text(format.calendar)} calendar of the locale")
+  }
+  if format.patterns[pattern] is .None { fail type_error(mut vm, "Invalid argument for this Intl.DateTimeFormat") }
+  if pattern == 6 { return Formattable { pattern, moment: moment_at(format.zone, temporal.epoch) } }
+  let date = if pattern == 4 { IsoDate { year: 1970, month: 1, day: 1 } } else { temporal.date }
+  let time = if pattern > 3 { temporal.time } else { 12 * 3600 * BILLION }
+  Formattable { pattern, moment: DateMoment { date, time } }
+}
+
+priv fn format_value(mut vm: Vm, format: DateRecord, value: Value) -> Vec<Piece> fails { Throw } {
+  let item = formattable(mut vm, format, value)?
+  let pattern = format.patterns[item.pattern].clone() ?? DatePattern { items: [] }
+  format_moment(vm, format, pattern, item.moment, 2)
+}
+
+priv fn date_format_get(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let this = unwrap_legacy(mut vm, call.receiver, INTL_DATE_FORMAT)?
+  if date_record(vm, this) is .None { fail incompatible(mut vm, "get Intl.DateTimeFormat.prototype.format", call.receiver) }
+  bound_format(mut vm, this, vm.realm.date_formatter)
+}
+
+priv fn date_format_call(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let this = if call.magic == 0 { unwrap_legacy(mut vm, call.receiver, INTL_DATE_FORMAT)? } else { call.receiver }
+  let format = date_record(vm, this) ?? fail incompatible(mut vm, "Intl.DateTimeFormat.prototype.${if call.magic > 3 { "format" } else { DATE_METHODS[call.magic.to_u64()].0 }}", call.receiver)
+  let first = argument(vm, call, 0)
+  if call.magic == 0 { return date_options(mut vm, format) }
+  if call.magic == 2 || call.magic == 3 {
+    let second = argument(vm, call, 1)
+    if first == UNDEFINED || second == UNDEFINED { fail type_error(mut vm, "startDate or endDate cannot be undefined") }
+    let start = to_formattable(mut vm, first)?
+    let end = to_formattable(mut vm, second)?
+    let parts = format_date_range(mut vm, format, start, end)?
+    return if call.magic == 2 { vm.heap.string(parts_text(parts)) } else { parts_array(mut vm, parts, true) }
+  }
+  let value = if first == UNDEFINED { Value.number(std.f64.floor(vm.now)) } else { to_formattable(mut vm, first)? }
+  let parts = format_value(mut vm, format, value)?
+  if call.magic == 1 { parts_array(mut vm, parts, false) } else { vm.heap.string(parts_text(parts)) }
+}
+
+priv fn put_width(mut vm: Vm, result: Value, name: str, choices: [str], counts: [u64], count: u64) {
+  for i in 0..choices.len() {
+    if counts[i] == count {
+      put_text(mut vm, result, name, choices[i])
+      return
+    }
+  }
+}
+
+priv fn shown_count(fields: Skeleton, slot: u64) -> u64 { fields.counts[slot].to_u64() }
+
+priv fn date_options(mut vm: Vm, format: DateRecord) -> Value {
+  let result = plain_object(mut vm)
+  let pattern = format.patterns[0].clone() ?? DatePattern { items: [] }
+  put_text(mut vm, result, "locale", format.locale)
+  put_text(mut vm, result, "calendar", calendar_text(format.calendar))
+  put_text(mut vm, result, "numberingSystem", format.system)
+  put_text(mut vm, result, "timeZone", zone_text(format.zone))
+  if hour_letter(pattern.items) != 0 {
+    put_text(mut vm, result, "hourCycle", HOUR_CYCLES[format.cycle])
+    put_value(mut vm, result, "hour12", Value.boolean(format.cycle < 2))
+  }
+  if format.date_style == 0 && format.time_style == 0 {
+    let fields = Skeleton {}
+    for item in pattern.items {
+      let slot = field_slot(item.letter)
+      if slot == 16 { continue }
+      fields.letters[slot] = item.letter
+      fields.counts[slot] = item.count.to_u8()
+    }
+    let texts: [u64; 3] = [5, 3, 4]
+    let weekday = shown_count(fields, SLOT_WEEKDAY)
+    put_width(mut vm, result, "weekday", TEXT_WIDTHS, texts, if weekday > 0 && weekday < 3 { 3 } else { weekday })
+    let era = shown_count(fields, 0)
+    put_width(mut vm, result, "era", TEXT_WIDTHS, texts, if era > 0 && era < 3 { 3 } else { era })
+    put_width(mut vm, result, "year", NUMBER_WIDTHS, [2, 1], if shown_count(fields, 1) > 2 { 1 } else { shown_count(fields, 1) })
+    put_width(mut vm, result, "month", MONTH_WIDTHS, [2, 1, 5, 3, 4], shown_count(fields, SLOT_MONTH))
+    put_width(mut vm, result, "day", NUMBER_WIDTHS, [2, 1], shown_count(fields, 9))
+    if shown_count(fields, SLOT_PERIOD) > 0 && fields.letters[SLOT_PERIOD] == 'B' { put_width(mut vm, result, "dayPeriod", TEXT_WIDTHS, [5, 1, 4], shown_count(fields, SLOT_PERIOD)) }
+    put_width(mut vm, result, "hour", NUMBER_WIDTHS, [2, 1], shown_count(fields, SLOT_HOUR))
+    put_width(mut vm, result, "minute", NUMBER_WIDTHS, [2, 1], shown_count(fields, SLOT_MINUTE))
+    put_width(mut vm, result, "second", NUMBER_WIDTHS, [2, 1], shown_count(fields, SLOT_SECOND))
+    if shown_count(fields, SLOT_FRACTION) > 0 { put_value(mut vm, result, "fractionalSecondDigits", Value.count(shown_count(fields, SLOT_FRACTION))) }
+    if shown_count(fields, SLOT_ZONE) > 0 {
+      let base: u64 = match fields.letters[SLOT_ZONE] {
+        'O' => 2
+        'v' => 4
+        _ => 0
+      }
+      put_text(mut vm, result, "timeZoneName", ZONE_WIDTHS[base + (if shown_count(fields, SLOT_ZONE) == 4 { 1 } else { 0 })])
+    }
+  }
+  if format.date_style > 0 { put_text(mut vm, result, "dateStyle", DATE_STYLES[format.date_style - 1]) }
+  if format.time_style > 0 { put_text(mut vm, result, "timeStyle", DATE_STYLES[format.time_style - 1]) }
+  result
+}
+
+priv fn build_date_format(mut vm: Vm) {
+  let prototype = vm.realm.intls[INTL_DATE_FORMAT]
+  getter(mut vm, prototype, "format", .DateFormatGet, 0)
+  methods(mut vm, prototype, DATE_METHODS, .DateFormatCall)
+  vm.realm.date_formatter = native(mut vm, "", 1, .DateFormatCall, 4, false)
+}
+
+priv fn localize_date(mut vm: Vm, time: f64, call: Call, need: DateNeed) -> Value fails { Throw } {
+  if time != time { return vm.heap.string("Invalid Date") }
+  let format = read_date_format(mut vm, argument(vm, call, 0), argument(vm, call, 1), need, need, .None)?
+  let parts = format_value(mut vm, format, Value.number(time))?
+  vm.heap.string(parts_text(parts))
+}
+
+priv fn localize_temporal(mut vm: Vm, this: Temporal, call: Call) -> Value fails { Throw } {
+  if this.kind == .Duration {
+    let duration = read_duration_format(mut vm, argument(vm, call, 0), argument(vm, call, 1))?
+    let fields = to_period(mut vm, call.receiver)?
+    return vm.heap.string(parts_text(duration_parts(vm, duration, fields)))
+  }
+  let need: DateNeed = match this.kind {
+    .PlainDate => .Date
+    .PlainTime => .Time
+    .PlainYearMonth => .YearMonth
+    .PlainMonthDay => .MonthDay
+    _ => .Any
+  }
+  let zoned = this.kind == .ZonedDateTime
+  let zone: Option<Zone> = if zoned { .Some(this.zone) } else { .None }
+  let format = read_date_format(mut vm, argument(vm, call, 0), argument(vm, call, 1), need, if zoned { .Zoned } else { need }, zone)?
+  if zoned && this.calendar != .Iso && this.calendar != format.calendar { fail range_error(mut vm, "Calendar ${calendar_text(this.calendar)} does not match the ${calendar_text(format.calendar)} calendar of the locale") }
+  let item = moment_of_temporal(mut vm, format, if zoned { Temporal { kind: .Instant, epoch: this.epoch } } else { this })?
+  let pattern = format.patterns[item.pattern].clone() ?? DatePattern { items: [] }
+  vm.heap.string(parts_text(format_moment(vm, format, pattern, item.moment, 2)))
+}
+
+priv fn format_date_range(mut vm: Vm, format: DateRecord, start: Value, end: Value) -> Vec<Piece> fails { Throw } {
+  let types = [formattable_kind(vm, start), formattable_kind(vm, end)]
+  if types[0] != types[1] { fail type_error(mut vm, "startDate and endDate must have the same type") }
+  let one = formattable(mut vm, format, start)?
+  let two = formattable(mut vm, format, end)?
+  let pattern = format.patterns[one.pattern].clone() ?? DatePattern { items: [] }
+  format_interval(vm, format, pattern, one.moment, two.moment) ?? format_moment(vm, format, pattern, one.moment, 2)
+}
