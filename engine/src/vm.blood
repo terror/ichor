@@ -188,6 +188,8 @@ pub struct Vm {
   priv top: u64
   priv pc: u64
   priv depth: u32
+  priv nesting: u32 = 0
+  priv floor: u32 = 0
   priv fuel: u64
   priv slice: bool
   priv halted: bool
@@ -315,6 +317,13 @@ priv fn begin_call(mut vm: Vm, first: Call, landing: Landing) -> bool fails { Th
           return false
         }
       }
+      .Proxy => {
+        call = proxy_call(mut vm, call)?
+        if call.callee == UNDEFINED {
+          deliver(mut vm, landing, call.receiver)?
+          return false
+        }
+      }
       _ => fail not_callable(mut vm, call)
     }
   }
@@ -422,6 +431,9 @@ priv fn invoke_call(mut vm: Vm, call: Call) -> Result<Value, Throw> {
   }
   if floor > 0 { vm.frames[floor - 1].pc = pc.to_u32() + 1 }
   vm.depth += 1
+  let nesting = vm.nesting
+  let bottom = vm.floor
+  vm.floor = nesting
   let outcome: Result<Value, Throw> = try {
     if begin_guarded(mut vm, call, floor)? { let _ = run(mut vm, floor, false)? }
     .Ok(vm.result)
@@ -429,6 +441,8 @@ priv fn invoke_call(mut vm: Vm, call: Call) -> Result<Value, Throw> {
     Throw {} => .Err(Throw {})
   }
   vm.depth -= 1
+  vm.nesting = nesting
+  vm.floor = bottom
   vm.pc = pc
   vm.top = top
   outcome
@@ -461,6 +475,7 @@ priv fn run(mut vm: Vm, floor: u64, pending: bool) -> Signal fails { Throw } {
 }
 
 priv fn unwind(mut vm: Vm, floor: u64) -> bool fails { Throw } {
+  vm.nesting = vm.floor
   while vm.frames.len() > floor {
     let index = vm.frames.len() - 1
     let code = vm.frames[index].code.to_u64()

@@ -154,7 +154,7 @@ priv fn group_object(mut vm: Vm, pattern: u64, values: Vec<Value>) -> Value {
   for i in 0..vm.patterns[pattern].regex.pattern.names.len() {
     let key = vm.heap.name(vm.patterns[pattern].regex.pattern.names[i].name.clone())
     let value = values[vm.patterns[pattern].regex.pattern.names[i].index.to_u64()]
-    if value == UNDEFINED && has_own(mut vm, groups, key) { continue }
+    if value == UNDEFINED && raw_slot(mut vm, groups.id(), key) is .Some(_) { continue }
     vm.heap.define(groups.id(), key, value, DEFAULT_FLAGS)
   }
   groups

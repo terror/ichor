@@ -23,7 +23,7 @@ priv fn element_at(mut vm: Vm, list: Value, index: u64, checked: bool) -> Value 
     if value != HOLE { return value }
   }
   let key = index_key(mut vm, index)
-  if checked && !has(mut vm, list, key) { return HOLE }
+  if checked && !has(mut vm, list, key)? { return HOLE }
   get(mut vm, list, key)?
 }
 
@@ -283,8 +283,7 @@ priv fn write_sorted(mut vm: Vm, base: u64, copies: bool) -> Step fails { Throw 
   let length = counter(vm, base + LENGTH)
   let last = std.num.max(first, std.num.min(length, first + PATIENCE))
   for i in first..last {
-    let key = index_key(mut vm, i)
-    if has(mut vm, list, key) { delete_strict(mut vm, list, i)? }
+    delete_strict(mut vm, list, i)?
   }
   vm.stack[base + CURRENT] = Value.count(last)
   if last < length { return .Again }

@@ -191,17 +191,17 @@ priv fn revive(mut vm: Vm, holder: Value, key: Key, reviver: Value) -> Value fai
   let value = get(mut vm, holder, key)?
   if value.is_object() {
     let keys: Vec<Key> = []
-    if kind_of(vm, value) == .Array {
+    if is_array(mut vm, value)? {
       for i in 0..length_of(mut vm, value)? { keys.push(Key.index(i.to_u32())) }
     } else {
-      for key in own_keys(mut vm, value.id()) {
+      for key in own_keys(mut vm, value.id())? {
         if key.is_symbol() { continue }
-        if own_slot(mut vm, value.id(), key) is .Some(slot) && slot.flags & ENUMERABLE != 0 { keys.push(key) }
+        if own_slot(mut vm, value.id(), key)? is .Some(slot) && slot.flags & ENUMERABLE != 0 { keys.push(key) }
       }
     }
     for key in keys {
       let next = revive(mut vm, value, key, reviver)?
-      if next == UNDEFINED { let _ = delete_own(mut vm, value.id(), key) } else {
+      if next == UNDEFINED { let _ = delete_own(mut vm, value.id(), key)? } else {
         let descriptor = Descriptor { value: .Some(next), flags: DEFAULT_FLAGS, mask: DEFAULT_FLAGS }
         let _ = define_own(mut vm, value.id(), key, descriptor)?
       }
@@ -253,7 +253,7 @@ priv fn quote_units(mut out: Vec<u16>, units: Vec<u16>) {
 priv fn json_stringify(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let replacer = argument(vm, call, 1)
   let writer = JsonWriter { units: [], replacer: if is_callable(vm, replacer) { replacer } else { UNDEFINED }, allowed: .None, gap: [], indent: [], stack: [] }
-  if kind_of(vm, replacer) == .Array {
+  if !is_callable(vm, replacer) && is_array(mut vm, replacer)? {
     let allowed: Vec<Key> = []
     for i in 0..length_of(mut vm, replacer)? {
       let item = get(mut vm, replacer, Key.index(i.to_u32()))?
@@ -332,7 +332,7 @@ priv fn json_write(mut vm: Vm, mut writer: JsonWriter, holder: Value, key: Key) 
   let depth = writer.indent.len()
   let gap = writer.gap.clone()
   writer.indent.append_copy(gap)
-  if kind_of(vm, value) == .Array { json_write_array(mut vm, mut writer, value, depth)? } else { json_write_object(mut vm, mut writer, value, depth)? }
+  if is_array(mut vm, value)? { json_write_array(mut vm, mut writer, value, depth)? } else { json_write_object(mut vm, mut writer, value, depth)? }
   let _ = writer.stack.try_pop()
   true
 }
@@ -354,9 +354,9 @@ priv fn json_write_object(mut vm: Vm, mut writer: JsonWriter, value: Value, dept
   writer.units.push('{')
   let keys: Vec<Key> = if writer.allowed is .Some(allowed) { allowed.clone() } else {
     let keys: Vec<Key> = []
-    for key in own_keys(mut vm, value.id()) {
+    for key in own_keys(mut vm, value.id())? {
       if key.is_symbol() { continue }
-      if own_slot(mut vm, value.id(), key) is .Some(slot) && slot.flags & ENUMERABLE != 0 { keys.push(key) }
+      if own_slot(mut vm, value.id(), key)? is .Some(slot) && slot.flags & ENUMERABLE != 0 { keys.push(key) }
     }
     keys
   }

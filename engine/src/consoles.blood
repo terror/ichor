@@ -75,9 +75,9 @@ priv fn width_of(text: str) -> u64 {
 
 priv fn own_entries(mut vm: Vm, object: Value) -> Vec<(str, Value)> fails { Throw } {
   let entries: Vec<(str, Value)> = []
-  for key in own_keys(mut vm, object.id()) {
+  for key in raw_keys(mut vm, object.id()) {
     if key.is_symbol() { continue }
-    if own_slot(mut vm, object.id(), key) is .Some(slot) && slot.flags & ENUMERABLE != 0 {
+    if raw_slot(mut vm, object.id(), key) is .Some(slot) && slot.flags & ENUMERABLE != 0 {
       let name = vm.heap.key_text(key)
       entries.push((std.text.from_utf8_lossy(vm.heap.text(name)), read_slot(mut vm, slot, object)?))
     }

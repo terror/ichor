@@ -34,7 +34,7 @@ priv fn kind_of(vm: Vm, value: Value) -> ObjectKind {
   if value.is_object() { vm.heap.objects[value.id().to_u64()].kind } else { .Accessor }
 }
 
-priv fn own_slot(mut vm: Vm, object: u32, key: Key) -> Option<Slot> {
+priv fn raw_slot(mut vm: Vm, object: u32, key: Key) -> Option<Slot> {
   let id = object.to_u64()
   if typed_key(mut vm, object, key) is .Some(index) {
     return if index is .Some(index) { .Some(Slot { value: typed_get(mut vm, Value.object(object), index), flags: DEFAULT_FLAGS }) } else { .None }
@@ -57,7 +57,7 @@ priv fn own_slot(mut vm: Vm, object: u32, key: Key) -> Option<Slot> {
   }
 }
 
-priv fn own_keys(mut vm: Vm, object: u32) -> Vec<Key> {
+priv fn raw_keys(mut vm: Vm, object: u32) -> Vec<Key> {
   let id = object.to_u64()
   let keys = vm.heap.own_keys(object)
   let kind = vm.heap.objects[id].kind
@@ -91,10 +91,10 @@ priv fn read_slot(mut vm: Vm, slot: Slot, receiver: Value) -> Value fails { Thro
   invoke(mut vm, getter, receiver, [])?
 }
 
-priv fn find_slot(mut vm: Vm, object: Value, key: Key) -> Option<Slot> {
+priv fn raw_find(mut vm: Vm, object: Value, key: Key) -> Option<Slot> {
   let current = object
   while current.is_object() {
-    if own_slot(mut vm, current.id(), key) is .Some(slot) { return .Some(slot) }
+    if raw_slot(mut vm, current.id(), key) is .Some(slot) { return .Some(slot) }
     if typed_key(mut vm, current.id(), key) is .Some(_) { return .None }
     current = vm.heap.objects[current.id().to_u64()].prototype
   }
@@ -102,7 +102,15 @@ priv fn find_slot(mut vm: Vm, object: Value, key: Key) -> Option<Slot> {
 }
 
 priv fn get_from(mut vm: Vm, object: Value, key: Key, receiver: Value) -> Value fails { Throw } {
-  if find_slot(mut vm, object, key) is .Some(slot) { read_slot(mut vm, slot, receiver)? } else { UNDEFINED }
+  let current = object
+  while current.is_object() {
+    let id = current.id()
+    if traps(vm, id, key) { return proxy_get(mut vm, id, key, receiver)? }
+    if raw_slot(mut vm, id, key) is .Some(slot) { return read_slot(mut vm, slot, receiver)? }
+    if typed_key(mut vm, id, key) is .Some(_) { return UNDEFINED }
+    current = vm.heap.objects[id.to_u64()].prototype
+  }
+  UNDEFINED
 }
 
 priv fn get(mut vm: Vm, value: Value, key: Key) -> Value fails { Throw } {
@@ -129,9 +137,19 @@ priv fn key_display(mut vm: Vm, key: Key) -> str {
   if key.is_symbol() && !vm.heap.symbols[key.id().to_u64()].private { "Symbol($text)" } else { text }
 }
 
-priv fn has(mut vm: Vm, object: Value, key: Key) -> bool { find_slot(mut vm, object, key) is .Some(_) }
+priv fn has(mut vm: Vm, object: Value, key: Key) -> bool fails { Throw } {
+  let current = object
+  while current.is_object() {
+    let id = current.id()
+    if traps(vm, id, key) { return proxy_has(mut vm, id, key)? }
+    if raw_slot(mut vm, id, key) is .Some(_) { return true }
+    if typed_key(mut vm, id, key) is .Some(_) { return false }
+    current = vm.heap.objects[id.to_u64()].prototype
+  }
+  false
+}
 
-priv fn has_own(mut vm: Vm, object: Value, key: Key) -> bool { own_slot(mut vm, object.id(), key) is .Some(_) }
+priv fn has_own(mut vm: Vm, object: Value, key: Key) -> bool fails { Throw } { own_slot(mut vm, object.id(), key)? is .Some(_) }
 
 priv fn write_own(mut vm: Vm, object: u32, key: Key, value: Value, flags: u8) {
   if vm.heap.objects[object.to_u64()].kind == .Array && key == vm.names.length {
@@ -145,6 +163,7 @@ priv fn set_on(mut vm: Vm, object: Value, key: Key, value: Value, receiver: Valu
   let current = object
   while current.is_object() {
     let id = current.id()
+    if traps(vm, id, key) { return proxy_set(mut vm, id, key, value, receiver)? }
     if typed_key(mut vm, id, key) is .Some(index) {
       if current == receiver {
         let number = typed_value(mut vm, current, value)?
@@ -153,7 +172,7 @@ priv fn set_on(mut vm: Vm, object: Value, key: Key, value: Value, receiver: Valu
       }
       if index is .None { return true }
     }
-    if own_slot(mut vm, id, key) is .Some(slot) {
+    if raw_slot(mut vm, id, key) is .Some(slot) {
       if slot.flags & ACCESSOR != 0 {
         let setter = vm.heap.objects[slot.value.id().to_u64()].slots[1]
         if setter == UNDEFINED { return false }
@@ -174,8 +193,15 @@ priv fn set_on(mut vm: Vm, object: Value, key: Key, value: Value, receiver: Valu
     current = vm.heap.objects[id.to_u64()].prototype
   }
   if !receiver.is_object() { return false }
+  if is_proxy(vm, receiver.id()) {
+    if own_slot(mut vm, receiver.id(), key)? is .Some(slot) {
+      if slot.flags & ACCESSOR != 0 || slot.flags & WRITABLE == 0 { return false }
+      return define_own(mut vm, receiver.id(), key, Descriptor { value: .Some(value) })?
+    }
+    return define_own(mut vm, receiver.id(), key, Descriptor { value: .Some(value), flags: DEFAULT_FLAGS, mask: DEFAULT_FLAGS })?
+  }
   if typed_key(mut vm, receiver.id(), key) is .Some(index) { return typed_define(mut vm, receiver.id(), index, Descriptor { value: .Some(value) })? }
-  if own_slot(mut vm, receiver.id(), key) is .Some(slot) {
+  if raw_slot(mut vm, receiver.id(), key) is .Some(slot) {
     if slot.flags & ACCESSOR != 0 || slot.flags & WRITABLE == 0 { return false }
     write_own(mut vm, receiver.id(), key, value, slot.flags)
     return true
@@ -231,7 +257,7 @@ priv fn set_array_length(mut vm: Vm, object: u32, length: u64) -> bool {
     while i > 0 {
       i -= 1
       if !keys[i].is_index() || keys[i].id().to_u64() < length { continue }
-      if own_slot(mut vm, object, keys[i]) is .Some(slot) {
+      if raw_slot(mut vm, object, keys[i]) is .Some(slot) {
         if slot.flags & CONFIGURABLE == 0 {
           vm.heap.objects[id].data = keys[i].id().to_u64() + 1
           return false
@@ -257,7 +283,7 @@ priv fn set(mut vm: Vm, target: Value, key: Key, value: Value, strict: bool) fai
 
 priv fn cannot_assign(mut vm: Vm, target: Value, key: Key) -> Throw {
   let name = key_display(mut vm, key)
-  if target.is_object() && find_slot(mut vm, target, key) is .Some(slot) {
+  if target.is_object() && raw_find(mut vm, target, key) is .Some(slot) {
     if slot.flags & ACCESSOR != 0 { return type_error(mut vm, "Cannot set property $name of object which has only a getter") }
     return type_error(mut vm, "Cannot assign to read only property '$name' of object")
   }
@@ -266,7 +292,7 @@ priv fn cannot_assign(mut vm: Vm, target: Value, key: Key) -> Throw {
 
 priv fn delete_property(mut vm: Vm, target: Value, key: Key, strict: bool) -> bool fails { Throw } {
   let object = to_object(mut vm, target)?
-  if delete_own(mut vm, object.id(), key) { return true }
+  if delete_own(mut vm, object.id(), key)? { return true }
   if strict {
     let name = key_display(mut vm, key)
     fail type_error(mut vm, "Cannot delete property '$name' of object")
@@ -274,9 +300,9 @@ priv fn delete_property(mut vm: Vm, target: Value, key: Key, strict: bool) -> bo
   false
 }
 
-priv fn delete_own(mut vm: Vm, object: u32, key: Key) -> bool {
+priv fn raw_delete(mut vm: Vm, object: u32, key: Key) -> bool {
   if typed_key(mut vm, object, key) is .Some(index) { return index is .None }
-  if own_slot(mut vm, object, key) is .Some(slot) {
+  if raw_slot(mut vm, object, key) is .Some(slot) {
     if slot.flags & CONFIGURABLE == 0 { return false }
     vm.heap.delete(object, key)
   }
@@ -291,7 +317,7 @@ priv fn define_value(mut vm: Vm, object: Value, key: Key, value: Value) fails { 
 priv fn define_or_throw(mut vm: Vm, object: Value, key: Key, descriptor: Descriptor) fails { Throw } {
   if define_own(mut vm, object.id(), key, descriptor)? { return }
   let name = key_display(mut vm, key)
-  if has_own(mut vm, object, key) { fail type_error(mut vm, "Cannot redefine property: $name") }
+  if has_own(mut vm, object, key)? { fail type_error(mut vm, "Cannot redefine property: $name") }
   fail type_error(mut vm, "Cannot define property $name, object is not extensible")
 }
 
@@ -299,33 +325,14 @@ priv fn accessor_pair(mut vm: Vm, getter: Value, setter: Value) -> Value {
   Value.object(vm.heap.add_object(Object { kind: .Accessor, slots: [getter, setter] }))
 }
 
-priv fn define_own(mut vm: Vm, object: u32, key: Key, descriptor: Descriptor) -> bool fails { Throw } {
-  let id = object.to_u64()
-  if typed_key(mut vm, object, key) is .Some(index) { return typed_define(mut vm, object, index, descriptor)? }
+priv fn is_compatible(mut vm: Vm, extensible: bool, descriptor: Descriptor, actual: Option<Slot>) -> bool {
+  let current = actual ?? return extensible
   let accessor = descriptor.getter is .Some(_) || descriptor.setter is .Some(_)
-  let getter = descriptor.getter ?? UNDEFINED
-  let setter = descriptor.setter ?? UNDEFINED
-  let given = descriptor.value is .Some(_)
-  let value = descriptor.value ?? UNDEFINED
-  if vm.heap.objects[id].kind == .Array && key == vm.names.length {
-    let length = if given { array_length_value(mut vm, value)? } else { array_length(vm, object) }
-    if accessor || descriptor.flags & (ENUMERABLE | CONFIGURABLE) != 0 { return false }
-    if vm.heap.objects[id].fixed_length && (length != array_length(vm, object) || descriptor.flags & WRITABLE != 0) { return false }
-    let changed = set_array_length(mut vm, object, length)
-    if descriptor.mask & WRITABLE != 0 && descriptor.flags & WRITABLE == 0 { vm.heap.objects[id].fixed_length = true }
-    return changed
-  }
-  if !(own_slot(mut vm, object, key) is .Some(_)) {
-    if accessor {
-      let pair = accessor_pair(mut vm, getter, setter)
-      return add_property(mut vm, object, key, pair, descriptor.flags & (ENUMERABLE | CONFIGURABLE) | ACCESSOR)
-    }
-    return add_property(mut vm, object, key, value, descriptor.flags & DEFAULT_FLAGS)
-  }
-  let current = own_slot(mut vm, object, key) ?? Slot { value: UNDEFINED, flags: 0 }
   let was_accessor = current.flags & ACCESSOR != 0
   let old_getter = if was_accessor { vm.heap.objects[current.value.id().to_u64()].slots[0] } else { UNDEFINED }
   let old_setter = if was_accessor { vm.heap.objects[current.value.id().to_u64()].slots[1] } else { UNDEFINED }
+  let given = descriptor.value is .Some(_)
+  let value = descriptor.value ?? UNDEFINED
   let data = given || descriptor.mask & WRITABLE != 0
   if current.flags & CONFIGURABLE == 0 {
     if descriptor.flags & CONFIGURABLE != 0 { return false }
@@ -340,6 +347,39 @@ priv fn define_own(mut vm: Vm, object: u32, key: Key, descriptor: Descriptor) ->
       if given && !same_value(mut vm, value, current.value) { return false }
     }
   }
+  true
+}
+
+priv fn define_own(mut vm: Vm, object: u32, key: Key, descriptor: Descriptor) -> bool fails { Throw } {
+  let id = object.to_u64()
+  if traps(vm, object, key) { return proxy_define(mut vm, object, key, descriptor)? }
+  if typed_key(mut vm, object, key) is .Some(index) { return typed_define(mut vm, object, index, descriptor)? }
+  let accessor = descriptor.getter is .Some(_) || descriptor.setter is .Some(_)
+  let getter = descriptor.getter ?? UNDEFINED
+  let setter = descriptor.setter ?? UNDEFINED
+  let given = descriptor.value is .Some(_)
+  let value = descriptor.value ?? UNDEFINED
+  if vm.heap.objects[id].kind == .Array && key == vm.names.length {
+    let length = if given { array_length_value(mut vm, value)? } else { array_length(vm, object) }
+    if accessor || descriptor.flags & (ENUMERABLE | CONFIGURABLE) != 0 { return false }
+    if vm.heap.objects[id].fixed_length && (length != array_length(vm, object) || descriptor.flags & WRITABLE != 0) { return false }
+    let changed = set_array_length(mut vm, object, length)
+    if descriptor.mask & WRITABLE != 0 && descriptor.flags & WRITABLE == 0 { vm.heap.objects[id].fixed_length = true }
+    return changed
+  }
+  if !(raw_slot(mut vm, object, key) is .Some(_)) {
+    if accessor {
+      let pair = accessor_pair(mut vm, getter, setter)
+      return add_property(mut vm, object, key, pair, descriptor.flags & (ENUMERABLE | CONFIGURABLE) | ACCESSOR)
+    }
+    return add_property(mut vm, object, key, value, descriptor.flags & DEFAULT_FLAGS)
+  }
+  let current = raw_slot(mut vm, object, key) ?? Slot { value: UNDEFINED, flags: 0 }
+  let was_accessor = current.flags & ACCESSOR != 0
+  let old_getter = if was_accessor { vm.heap.objects[current.value.id().to_u64()].slots[0] } else { UNDEFINED }
+  let old_setter = if was_accessor { vm.heap.objects[current.value.id().to_u64()].slots[1] } else { UNDEFINED }
+  if !is_compatible(mut vm, true, descriptor, .Some(current)) { return false }
+  let data = given || descriptor.mask & WRITABLE != 0
   let kept = current.flags & (ENUMERABLE | CONFIGURABLE) & ~descriptor.mask | descriptor.flags & (ENUMERABLE | CONFIGURABLE) & descriptor.mask
   if accessor || was_accessor && !data {
     let pair = accessor_pair(mut vm, descriptor.getter ?? old_getter, descriptor.setter ?? old_setter)
@@ -363,13 +403,13 @@ priv fn to_descriptor(mut vm: Vm, value: Value) -> Descriptor fails { Throw } {
   for i in 0..3 {
     let key = if i == 0 { vm.names.enumerable } else if i == 1 { vm.names.configurable } else { vm.names.writable }
     let flag = if i == 0 { ENUMERABLE } else if i == 1 { CONFIGURABLE } else { WRITABLE }
-    if i == 2 && has(mut vm, value, vm.names.value) { descriptor.value = .Some(get(mut vm, value, vm.names.value)?) }
-    if !has(mut vm, value, key) { continue }
+    if i == 2 && has(mut vm, value, vm.names.value)? { descriptor.value = .Some(get(mut vm, value, vm.names.value)?) }
+    if !has(mut vm, value, key)? { continue }
     descriptor.mask |= flag
     let set = get(mut vm, value, key)?
     if to_boolean(vm, set) { descriptor.flags |= flag }
   }
-  if has(mut vm, value, vm.names.get) {
+  if has(mut vm, value, vm.names.get)? {
     let getter = get(mut vm, value, vm.names.get)?
     if getter != UNDEFINED && !is_callable(vm, getter) {
       let text = display(mut vm, getter)
@@ -377,7 +417,7 @@ priv fn to_descriptor(mut vm: Vm, value: Value) -> Descriptor fails { Throw } {
     }
     descriptor.getter = .Some(getter)
   }
-  if has(mut vm, value, vm.names.set) {
+  if has(mut vm, value, vm.names.set)? {
     let setter = get(mut vm, value, vm.names.set)?
     if setter != UNDEFINED && !is_callable(vm, setter) {
       let text = display(mut vm, setter)
@@ -416,13 +456,14 @@ priv fn prototype_from(mut vm: Vm, target: Value, fallback: Value) -> Value fail
   if prototype.is_object() { prototype } else { fallback }
 }
 
-priv fn set_prototype(mut vm: Vm, object: Value, prototype: Value) -> bool {
+priv fn raw_set_prototype(mut vm: Vm, object: Value, prototype: Value) -> bool {
   let id = object.id().to_u64()
   if vm.heap.objects[id].prototype == prototype { return true }
   if !vm.heap.objects[id].extensible || object == vm.realm.object { return false }
   let current = prototype
   while current.is_object() {
     if current == object { return false }
+    if is_proxy(vm, current.id()) { break }
     current = vm.heap.objects[current.id().to_u64()].prototype
   }
   vm.heap.objects[id].prototype = prototype
@@ -432,7 +473,7 @@ priv fn set_prototype(mut vm: Vm, object: Value, prototype: Value) -> bool {
 priv fn copy_properties(mut vm: Vm, target: Value, source: Value, excluded: Value) fails { Throw } {
   if source.is_nullish() { return }
   let source = to_object(mut vm, source)?
-  for key in own_keys(mut vm, source.id()) {
+  for key in own_keys(mut vm, source.id())? {
     if excluded.is_object() {
       let skipped = false
       for i in 0..vm.heap.objects[excluded.id().to_u64()].elements.len() {
@@ -441,7 +482,7 @@ priv fn copy_properties(mut vm: Vm, target: Value, source: Value, excluded: Valu
       }
       if skipped { continue }
     }
-    if own_slot(mut vm, source.id(), key) is .Some(slot) {
+    if raw_slot(mut vm, source.id(), key) is .Some(slot) {
       if slot.flags & ENUMERABLE == 0 { continue }
       let value = read_slot(mut vm, slot, source)?
       vm.heap.define(target.id(), key, value, DEFAULT_FLAGS)
@@ -471,7 +512,7 @@ priv fn name_function(mut vm: Vm, function: Value, key: Value, prefix: u8) {
     let lead = vm.heap.string(if prefix == 1 { "get " } else { "set " })
     vm.heap.concat(lead, name)
   }
-  if own_slot(mut vm, function.id(), vm.names.name) is .Some(slot) {
+  if raw_slot(mut vm, function.id(), vm.names.name) is .Some(slot) {
     if slot.flags & ACCESSOR != 0 || slot.value != Value.string(EMPTY_STRING) { return }
   }
   vm.heap.define(function.id(), vm.names.name, name, CONFIGURABLE)

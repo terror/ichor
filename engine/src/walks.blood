@@ -177,7 +177,7 @@ priv fn add_to_group(mut vm: Vm, output: Value, name: Value, value: Value, keyed
     return
   }
   let key = to_key(mut vm, name)?
-  if own_slot(mut vm, output.id(), key) is .Some(slot) { push_element(mut vm, slot.value, value) } else {
+  if own_slot(mut vm, output.id(), key)? is .Some(slot) { push_element(mut vm, slot.value, value) } else {
     let list = new_array(mut vm, [value])
     define_value(mut vm, output, key, list)?
   }
@@ -387,9 +387,13 @@ priv fn legacy_accessor(mut vm: Vm, call: Call) -> Value fails { Throw } {
     return UNDEFINED
   }
   let key = to_key(mut vm, argument(vm, call, 0))?
-  if find_slot(mut vm, object, key) is .Some(slot) && slot.flags & ACCESSOR != 0 {
-    let descriptor = from_descriptor(mut vm, slot)
-    return get(mut vm, descriptor, if setter { vm.names.set } else { vm.names.get })?
+  let current = object
+  while current.is_object() {
+    if own_slot(mut vm, current.id(), key)? is .Some(slot) {
+      if slot.flags & ACCESSOR == 0 { return UNDEFINED }
+      return vm.heap.objects[slot.value.id().to_u64()].slots[if setter { 1u64 } else { 0u64 }]
+    }
+    current = prototype_of(mut vm, current)?
   }
   UNDEFINED
 }

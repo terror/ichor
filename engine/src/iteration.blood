@@ -174,11 +174,11 @@ priv fn enumerate(mut vm: Vm, value: Value) -> Value fails { Throw } {
   let seen: Map<Key, bool> = Map.new()
   let current = object
   while current.is_object() {
-    let keys = own_keys(mut vm, current.id())
-    let next = vm.heap.objects[current.id().to_u64()].prototype
+    let keys = own_keys(mut vm, current.id())?
+    let next = prototype_of(mut vm, current)?
     for key in keys {
       if key.is_symbol() || seen.contains(key) { continue }
-      if own_slot(mut vm, current.id(), key) is .Some(slot) {
+      if own_slot(mut vm, current.id(), key)? is .Some(slot) {
         seen.insert(key, true)
         if slot.flags & ENUMERABLE != 0 { elements.push(vm.heap.key_text(key)) }
       }
@@ -188,14 +188,14 @@ priv fn enumerate(mut vm: Vm, value: Value) -> Value fails { Throw } {
   Value.object(vm.heap.add_object(Object { kind: .Enumerator, inner: object, elements }))
 }
 
-priv fn next_key(mut vm: Vm, enumerator: Value) -> Value {
+priv fn next_key(mut vm: Vm, enumerator: Value) -> Value fails { Throw } {
   let id = enumerator.id().to_u64()
   while vm.heap.objects[id].data < vm.heap.objects[id].elements.len() {
     let value = vm.heap.objects[id].elements[vm.heap.objects[id].data]
     vm.heap.objects[id].data += 1
     let key = vm.heap.key_of_string(value)
     let object = vm.heap.objects[id].inner
-    if has(mut vm, object, key) { return value }
+    if has(mut vm, object, key)? { return value }
   }
   HOLE
 }

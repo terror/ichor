@@ -245,6 +245,6 @@ priv fn iterator_accessor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   if this == vm.realm.iterator { fail type_error(mut vm, "Cannot assign to this property") }
   let key = if tagged { Key.symbol(SYMBOL_TO_STRING_TAG) } else { vm.names.constructor }
   let value = argument(vm, call, 0)
-  if has_own(mut vm, this, key) { set(mut vm, this, key, value, true)? } else { define_value(mut vm, this, key, value)? }
+  if has_own(mut vm, this, key)? { set(mut vm, this, key, value, true)? } else { define_value(mut vm, this, key, value)? }
   UNDEFINED
 }

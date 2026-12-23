@@ -1,0 +1,400 @@
+namespace ichor
+
+priv const MAX_NESTING: u32 = 200
+
+priv fn is_proxy(vm: Vm, object: u32) -> bool { vm.heap.objects[object.to_u64()].kind == .Proxy }
+
+priv fn is_private(vm: Vm, key: Key) -> bool { key.is_symbol() && vm.heap.symbols[key.id().to_u64()].private }
+
+priv fn traps(vm: Vm, object: u32, key: Key) -> bool { is_proxy(vm, object) && !is_private(vm, key) }
+
+priv fn proxy_parts(mut vm: Vm, proxy: u32, name: str) -> (Value, Value) fails { Throw } {
+  let pair = vm.heap.objects[proxy.to_u64()].inner
+  if pair == NULL { fail type_error(mut vm, "Cannot perform '$name' on a proxy that has been revoked") }
+  let pair = pair.id().to_u64()
+  (vm.heap.objects[pair].slots[0], vm.heap.objects[pair].slots[1])
+}
+
+priv fn proxy_trap(mut vm: Vm, proxy: u32, name: str) -> (Value, Value, Value) fails { Throw } {
+  let (target, handler) = proxy_parts(mut vm, proxy, name)?
+  if vm.nesting >= MAX_NESTING { fail range_error(mut vm, "Maximum call stack size exceeded") }
+  let trap = get(mut vm, handler, vm.heap.name(name))?
+  if trap.is_nullish() { return (target, handler, UNDEFINED) }
+  if !is_callable(vm, trap) {
+    let text = display(mut vm, trap)
+    fail type_error(mut vm, "$text returned for property '$name' of a proxy handler is not a function")
+  }
+  (target, handler, trap)
+}
+
+priv fn trap_error(mut vm: Vm, name: str, key: Key, reason: str) -> Throw {
+  let text = key_display(mut vm, key)
+  type_error(mut vm, "'$name' on proxy: $reason for property '$text'")
+}
+
+priv fn prototype_of(mut vm: Vm, object: Value) -> Value fails { Throw } {
+  let id = object.id()
+  if !is_proxy(vm, id) { return vm.heap.objects[id.to_u64()].prototype }
+  let (target, handler, trap) = proxy_trap(mut vm, id, "getPrototypeOf")?
+  vm.nesting += 1
+  let result = if trap == UNDEFINED { prototype_of(mut vm, target)? } else {
+    let result = invoke(mut vm, trap, handler, [target])?
+    if !result.is_object() && result != NULL { fail type_error(mut vm, "'getPrototypeOf' on proxy: trap returned neither object nor null") }
+    if !is_extensible(mut vm, target)? && prototype_of(mut vm, target)? != result {
+      fail type_error(mut vm, "'getPrototypeOf' on proxy: proxy target is non-extensible but the trap did not return its actual prototype")
+    }
+    result
+  }
+  vm.nesting -= 1
+  result
+}
+
+priv fn set_prototype(mut vm: Vm, object: Value, prototype: Value) -> bool fails { Throw } {
+  let id = object.id()
+  if !is_proxy(vm, id) { return raw_set_prototype(mut vm, object, prototype) }
+  let (target, handler, trap) = proxy_trap(mut vm, id, "setPrototypeOf")?
+  vm.nesting += 1
+  let result = if trap == UNDEFINED { set_prototype(mut vm, target, prototype)? } else {
+    let result = invoke(mut vm, trap, handler, [target, prototype])?
+    let changed = to_boolean(vm, result)
+    if changed && !is_extensible(mut vm, target)? && prototype_of(mut vm, target)? != prototype {
+      fail type_error(mut vm, "'setPrototypeOf' on proxy: trap returned truish for setting a new prototype on the non-extensible proxy target")
+    }
+    changed
+  }
+  vm.nesting -= 1
+  result
+}
+
+priv fn is_extensible(mut vm: Vm, object: Value) -> bool fails { Throw } {
+  let id = object.id()
+  if !is_proxy(vm, id) { return vm.heap.objects[id.to_u64()].extensible }
+  let (target, handler, trap) = proxy_trap(mut vm, id, "isExtensible")?
+  vm.nesting += 1
+  let actual = is_extensible(mut vm, target)?
+  let result = if trap == UNDEFINED { actual } else {
+    let result = invoke(mut vm, trap, handler, [target])?
+    let actual = is_extensible(mut vm, target)?
+    if to_boolean(vm, result) != actual { fail type_error(mut vm, "'isExtensible' on proxy: trap result does not reflect extensibility of proxy target") }
+    actual
+  }
+  vm.nesting -= 1
+  result
+}
+
+priv fn prevent_extensions(mut vm: Vm, object: Value) -> bool fails { Throw } {
+  let id = object.id()
+  if !is_proxy(vm, id) {
+    if !is_lockable(vm, object, false) { return false }
+    vm.heap.objects[id.to_u64()].extensible = false
+    return true
+  }
+  let (target, handler, trap) = proxy_trap(mut vm, id, "preventExtensions")?
+  vm.nesting += 1
+  let result = if trap == UNDEFINED { prevent_extensions(mut vm, target)? } else {
+    let result = invoke(mut vm, trap, handler, [target])?
+    let done = to_boolean(vm, result)
+    if done && is_extensible(mut vm, target)? { fail type_error(mut vm, "'preventExtensions' on proxy: trap returned truish but the proxy target is extensible") }
+    done
+  }
+  vm.nesting -= 1
+  result
+}
+
+priv fn own_slot(mut vm: Vm, object: u32, key: Key) -> Option<Slot> fails { Throw } {
+  if !traps(vm, object, key) { return raw_slot(mut vm, object, key) }
+  let (target, handler, trap) = proxy_trap(mut vm, object, "getOwnPropertyDescriptor")?
+  vm.nesting += 1
+  if trap == UNDEFINED {
+    let slot = own_slot(mut vm, target.id(), key)?
+    vm.nesting -= 1
+    return slot
+  }
+  let name = key_value(mut vm, key)
+  let result = invoke(mut vm, trap, handler, [target, name])?
+  if !result.is_object() && result != UNDEFINED { fail trap_error(mut vm, "getOwnPropertyDescriptor", key, "trap returned neither object nor undefined") }
+  let actual = own_slot(mut vm, target.id(), key)?
+  let extensible = is_extensible(mut vm, target)?
+  if result == UNDEFINED {
+    if actual is .Some(slot) {
+      if slot.flags & CONFIGURABLE == 0 { fail trap_error(mut vm, "getOwnPropertyDescriptor", key, "trap returned undefined for a non-configurable property") }
+      if !extensible { fail trap_error(mut vm, "getOwnPropertyDescriptor", key, "trap returned undefined for a property of a non-extensible target") }
+    }
+    vm.nesting -= 1
+    return .None
+  }
+  let descriptor = to_descriptor(mut vm, result)?
+  let accessor = descriptor.getter is .Some(_) || descriptor.setter is .Some(_)
+  descriptor.mask = if accessor { ENUMERABLE | CONFIGURABLE } else { DEFAULT_FLAGS }
+  if accessor {
+    descriptor.getter = .Some(descriptor.getter ?? UNDEFINED)
+    descriptor.setter = .Some(descriptor.setter ?? UNDEFINED)
+  } else {
+    descriptor.value = .Some(descriptor.value ?? UNDEFINED)
+  }
+  if !is_compatible(mut vm, extensible, descriptor, actual) { fail trap_error(mut vm, "getOwnPropertyDescriptor", key, "trap returned a descriptor that is incompatible with the existing property in the proxy target") }
+  if descriptor.flags & CONFIGURABLE == 0 {
+    let flags = if actual is .Some(slot) { slot.flags } else { CONFIGURABLE }
+    if flags & CONFIGURABLE != 0 || !accessor && descriptor.flags & WRITABLE == 0 && flags & WRITABLE != 0 {
+      fail trap_error(mut vm, "getOwnPropertyDescriptor", key, "trap reported non-configurability that does not match the proxy target")
+    }
+  }
+  vm.nesting -= 1
+  let value = if accessor { accessor_pair(mut vm, descriptor.getter ?? UNDEFINED, descriptor.setter ?? UNDEFINED) } else { descriptor.value ?? UNDEFINED }
+  .Some(Slot { value, flags: if accessor { descriptor.flags & (ENUMERABLE | CONFIGURABLE) | ACCESSOR } else { descriptor.flags } })
+}
+
+priv fn partial_descriptor(mut vm: Vm, descriptor: Descriptor) -> Value {
+  let id = plain_object(mut vm).id()
+  if descriptor.value is .Some(value) { vm.heap.define(id, vm.names.value, value, DEFAULT_FLAGS) }
+  if descriptor.mask & WRITABLE != 0 { vm.heap.define(id, vm.names.writable, Value.boolean(descriptor.flags & WRITABLE != 0), DEFAULT_FLAGS) }
+  if descriptor.getter is .Some(getter) { vm.heap.define(id, vm.names.get, getter, DEFAULT_FLAGS) }
+  if descriptor.setter is .Some(setter) { vm.heap.define(id, vm.names.set, setter, DEFAULT_FLAGS) }
+  if descriptor.mask & ENUMERABLE != 0 { vm.heap.define(id, vm.names.enumerable, Value.boolean(descriptor.flags & ENUMERABLE != 0), DEFAULT_FLAGS) }
+  if descriptor.mask & CONFIGURABLE != 0 { vm.heap.define(id, vm.names.configurable, Value.boolean(descriptor.flags & CONFIGURABLE != 0), DEFAULT_FLAGS) }
+  Value.object(id)
+}
+
+priv fn proxy_define(mut vm: Vm, proxy: u32, key: Key, descriptor: Descriptor) -> bool fails { Throw } {
+  let (target, handler, trap) = proxy_trap(mut vm, proxy, "defineProperty")?
+  vm.nesting += 1
+  if trap == UNDEFINED {
+    let result = define_own(mut vm, target.id(), key, descriptor)?
+    vm.nesting -= 1
+    return result
+  }
+  let shown = partial_descriptor(mut vm, descriptor)
+  let name = key_value(mut vm, key)
+  let result = invoke(mut vm, trap, handler, [target, name, shown])?
+  if !to_boolean(vm, result) {
+    vm.nesting -= 1
+    return false
+  }
+  let actual = own_slot(mut vm, target.id(), key)?
+  let extensible = is_extensible(mut vm, target)?
+  let locks = descriptor.mask & CONFIGURABLE != 0 && descriptor.flags & CONFIGURABLE == 0
+  if actual is .Some(slot) {
+    if !is_compatible(mut vm, extensible, descriptor, actual) { fail trap_error(mut vm, "defineProperty", key, "trap returned truish for adding a property that is incompatible with the existing property in the proxy target") }
+    if locks && slot.flags & CONFIGURABLE != 0 { fail trap_error(mut vm, "defineProperty", key, "trap returned truish for defining a non-configurable property which is configurable in the proxy target") }
+    if slot.flags & (ACCESSOR | CONFIGURABLE | WRITABLE) == WRITABLE && descriptor.mask & WRITABLE != 0 && descriptor.flags & WRITABLE == 0 {
+      fail trap_error(mut vm, "defineProperty", key, "trap returned truish for defining a non-writable property which is writable in the proxy target")
+    }
+  } else {
+    if !extensible { fail trap_error(mut vm, "defineProperty", key, "trap returned truish for adding a property to the non-extensible proxy target") }
+    if locks { fail trap_error(mut vm, "defineProperty", key, "trap returned truish for defining a non-configurable property which is non-existent in the proxy target") }
+  }
+  vm.nesting -= 1
+  true
+}
+
+priv fn proxy_has(mut vm: Vm, proxy: u32, key: Key) -> bool fails { Throw } {
+  let (target, handler, trap) = proxy_trap(mut vm, proxy, "has")?
+  vm.nesting += 1
+  let result = if trap == UNDEFINED { has(mut vm, target, key)? } else {
+    let name = key_value(mut vm, key)
+    let result = invoke(mut vm, trap, handler, [target, name])?
+    let found = to_boolean(vm, result)
+    if !found && own_slot(mut vm, target.id(), key)? is .Some(slot) {
+      if slot.flags & CONFIGURABLE == 0 { fail trap_error(mut vm, "has", key, "trap returned falsish for a non-configurable property") }
+      if !is_extensible(mut vm, target)? { fail trap_error(mut vm, "has", key, "trap returned falsish for a property of a non-extensible target") }
+    }
+    found
+  }
+  vm.nesting -= 1
+  result
+}
+
+priv fn proxy_get(mut vm: Vm, proxy: u32, key: Key, receiver: Value) -> Value fails { Throw } {
+  let (target, handler, trap) = proxy_trap(mut vm, proxy, "get")?
+  vm.nesting += 1
+  let result = if trap == UNDEFINED { get_from(mut vm, target, key, receiver)? } else {
+    let name = key_value(mut vm, key)
+    let result = invoke(mut vm, trap, handler, [target, name, receiver])?
+    if own_slot(mut vm, target.id(), key)? is .Some(slot) && slot.flags & CONFIGURABLE == 0 {
+      if slot.flags & (ACCESSOR | WRITABLE) == 0 && !same_value(mut vm, result, slot.value) { fail trap_error(mut vm, "get", key, "trap returned a different value for a read-only and non-configurable property") }
+      if slot.flags & ACCESSOR != 0 && vm.heap.objects[slot.value.id().to_u64()].slots[0] == UNDEFINED && result != UNDEFINED {
+        fail trap_error(mut vm, "get", key, "trap returned a value for a non-configurable accessor property without a getter")
+      }
+    }
+    result
+  }
+  vm.nesting -= 1
+  result
+}
+
+priv fn proxy_set(mut vm: Vm, proxy: u32, key: Key, value: Value, receiver: Value) -> bool fails { Throw } {
+  let (target, handler, trap) = proxy_trap(mut vm, proxy, "set")?
+  vm.nesting += 1
+  let result = if trap == UNDEFINED { set_on(mut vm, target, key, value, receiver)? } else {
+    let name = key_value(mut vm, key)
+    let result = invoke(mut vm, trap, handler, [target, name, value, receiver])?
+    let done = to_boolean(vm, result)
+    if done && own_slot(mut vm, target.id(), key)? is .Some(slot) && slot.flags & CONFIGURABLE == 0 {
+      if slot.flags & (ACCESSOR | WRITABLE) == 0 && !same_value(mut vm, value, slot.value) { fail trap_error(mut vm, "set", key, "trap returned truish with a different value for a read-only and non-configurable property") }
+      if slot.flags & ACCESSOR != 0 && vm.heap.objects[slot.value.id().to_u64()].slots[1] == UNDEFINED {
+        fail trap_error(mut vm, "set", key, "trap returned truish for a non-configurable accessor property without a setter")
+      }
+    }
+    done
+  }
+  vm.nesting -= 1
+  result
+}
+
+priv fn delete_own(mut vm: Vm, object: u32, key: Key) -> bool fails { Throw } {
+  if !traps(vm, object, key) { return raw_delete(mut vm, object, key) }
+  let (target, handler, trap) = proxy_trap(mut vm, object, "deleteProperty")?
+  vm.nesting += 1
+  let result = if trap == UNDEFINED { delete_own(mut vm, target.id(), key)? } else {
+    let name = key_value(mut vm, key)
+    let result = invoke(mut vm, trap, handler, [target, name])?
+    let done = to_boolean(vm, result)
+    if done && own_slot(mut vm, target.id(), key)? is .Some(slot) {
+      if slot.flags & CONFIGURABLE == 0 { fail trap_error(mut vm, "deleteProperty", key, "trap returned truish for a non-configurable property") }
+      if !is_extensible(mut vm, target)? { fail trap_error(mut vm, "deleteProperty", key, "trap returned truish for a property of a non-extensible target") }
+    }
+    done
+  }
+  vm.nesting -= 1
+  result
+}
+
+priv fn own_keys(mut vm: Vm, object: u32) -> Vec<Key> fails { Throw } {
+  if !is_proxy(vm, object) { return raw_keys(mut vm, object) }
+  let (target, handler, trap) = proxy_trap(mut vm, object, "ownKeys")?
+  vm.nesting += 1
+  if trap == UNDEFINED {
+    let keys = own_keys(mut vm, target.id())?
+    vm.nesting -= 1
+    return keys
+  }
+  let list = invoke(mut vm, trap, handler, [target])?
+  if !list.is_object() { fail type_error(mut vm, "CreateListFromArrayLike called on non-object") }
+  let keys: Vec<Key> = []
+  let unchecked: Map<Key, bool> = Map.new()
+  for i in 0..length_of(mut vm, list)? {
+    let name = get(mut vm, list, index_key(mut vm, i))?
+    if !name.is_string() && !name.is_symbol() {
+      let text = display(mut vm, name)
+      fail type_error(mut vm, "$text is not a valid property name")
+    }
+    let key = to_key(mut vm, name)?
+    if unchecked.contains(key) { fail trap_error(mut vm, "ownKeys", key, "trap returned duplicate entries") }
+    unchecked.insert(key, true)
+    keys.push(key)
+  }
+  let extensible = is_extensible(mut vm, target)?
+  let loose: Vec<Key> = []
+  let fixed: Vec<Key> = []
+  for key in own_keys(mut vm, target.id())? {
+    if own_slot(mut vm, target.id(), key)? is .Some(slot) && slot.flags & CONFIGURABLE == 0 { fixed.push(key) } else { loose.push(key) }
+  }
+  for key in fixed {
+    if !unchecked.contains(key) { fail trap_error(mut vm, "ownKeys", key, "trap result did not include a non-configurable key") }
+    unchecked.remove(key)
+  }
+  if !extensible {
+    for key in loose {
+      if !unchecked.contains(key) { fail trap_error(mut vm, "ownKeys", key, "trap result did not include a key of the non-extensible target") }
+      unchecked.remove(key)
+    }
+    if !unchecked.is_empty() { fail type_error(mut vm, "'ownKeys' on proxy: trap returned extra keys but proxy target is non-extensible") }
+  }
+  vm.nesting -= 1
+  keys
+}
+
+priv fn is_array(mut vm: Vm, value: Value) -> bool fails { Throw } {
+  let current = value
+  while kind_of(vm, current) == .Proxy {
+    let (target, _) = proxy_parts(mut vm, current.id(), "IsArray")?
+    current = target
+  }
+  kind_of(vm, current) == .Array
+}
+
+priv fn lock_object(mut vm: Vm, target: Value, freezes: bool) fails { Throw } {
+  if !is_proxy(vm, target.id()) {
+    freeze(mut vm, target.id(), freezes)
+    return
+  }
+  if !prevent_extensions(mut vm, target)? { fail type_error(mut vm, "'preventExtensions' on proxy: trap returned falsish") }
+  for key in own_keys(mut vm, target.id())? {
+    let data = if freezes {
+      let slot = own_slot(mut vm, target.id(), key)?
+      if slot is .None { continue }
+      slot is .Some(slot) && slot.flags & ACCESSOR == 0
+    } else {
+      false
+    }
+    define_or_throw(mut vm, target, key, Descriptor { mask: if data { CONFIGURABLE | WRITABLE } else { CONFIGURABLE } })?
+  }
+}
+
+priv fn new_proxy(mut vm: Vm, target: Value, handler: Value) -> Value fails { Throw } {
+  if !target.is_object() || !handler.is_object() { fail type_error(mut vm, "Cannot create proxy with a non-object as target or handler") }
+  let data: u64 = if is_constructor(vm, target) { 3 } else if is_callable(vm, target) { 1 } else { 0 }
+  let inner = accessor_pair(mut vm, target, handler)
+  Value.object(vm.heap.add_object(Object { kind: .Proxy, inner, data }))
+}
+
+priv fn proxy_function(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let first = argument(vm, call, 0)
+  let second = argument(vm, call, 1)
+  match call.magic {
+    0 => {
+      if call.target == UNDEFINED { fail type_error(mut vm, "Constructor Proxy requires 'new'") }
+      new_proxy(mut vm, first, second)?
+    }
+    1 => {
+      let proxy = new_proxy(mut vm, first, second)?
+      let native = vm.realm.proxy_revoker
+      let revoke = bound_native(mut vm, native, [proxy])
+      vm.heap.define(revoke.id(), vm.names.length, Value.integer(0), CONFIGURABLE)
+      let result = plain_object(mut vm)
+      vm.heap.define(result.id(), vm.heap.name("proxy"), proxy, DEFAULT_FLAGS)
+      vm.heap.define(result.id(), vm.heap.name("revoke"), revoke, DEFAULT_FLAGS)
+      result
+    }
+    _ => {
+      vm.heap.objects[call.receiver.id().to_u64()].inner = NULL
+      UNDEFINED
+    }
+  }
+}
+
+priv fn proxy_call(mut vm: Vm, call: Call) -> Call fails { Throw } {
+  let constructs = call.target != UNDEFINED
+  let proxy = call.callee.id()
+  let data = vm.heap.objects[proxy.to_u64()].data
+  if constructs && data & 2 == 0 { fail not_constructor(mut vm, call) }
+  if data & 1 == 0 { fail not_callable(mut vm, call) }
+  let (target, handler, trap) = proxy_trap(mut vm, proxy, if constructs { "construct" } else { "apply" })?
+  if trap == UNDEFINED { return Call { callee: target, receiver: call.receiver, start: call.start, count: call.count, target: call.target } }
+  let elements: Vec<Value> = []
+  for i in 0..call.count { elements.push(argument(vm, call, i)) }
+  let list = new_array(mut vm, move elements)
+  if constructs {
+    let result = invoke(mut vm, trap, handler, [target, list, call.target])?
+    if !result.is_object() {
+      let text = display(mut vm, result)
+      fail type_error(mut vm, "proxy [[Construct]] must return an object, not $text")
+    }
+    return Call { callee: UNDEFINED, receiver: result, start: 0, count: 0 }
+  }
+  let start = vm.top
+  ensure(mut vm, start + 4)
+  vm.stack[start] = target
+  vm.stack[start + 1] = call.receiver
+  vm.stack[start + 2] = list
+  vm.top = start + 3
+  Call { callee: trap, receiver: handler, start, count: 3 }
+}
+
+priv fn build_proxies(mut vm: Vm) {
+  let global = vm.realm.global
+  let function = native(mut vm, "Proxy", 2, .Proxy, 0, true)
+  hidden(mut vm, global, "Proxy", function)
+  method(mut vm, function, "revocable", 2, .Proxy, 1)
+  vm.realm.proxy_revoker = native(mut vm, "", 0, .Proxy, 2, false)
+}

@@ -42,6 +42,7 @@ priv fn display(mut vm: Vm, value: Value) -> str {
     return "\"$text\""
   }
   if value.is_symbol() { return symbol_text(mut vm, value) }
+  if value.is_bigint() { return big_text(vm, value, 10) }
   if !value.is_object() { return primitive_text(value) }
   if is_callable(vm, value) {
     let name = function_name(mut vm, value)
@@ -60,7 +61,7 @@ priv fn symbol_text(mut vm: Vm, value: Value) -> str {
 }
 
 priv fn plain_text(mut vm: Vm, object: Value, key: Key) -> str {
-  if find_slot(mut vm, object, key) is .Some(slot) {
+  if raw_find(mut vm, object, key) is .Some(slot) {
     if slot.flags & ACCESSOR == 0 && slot.value.is_string() { return std.text.from_utf8_lossy(vm.heap.text(slot.value)) }
   }
   ""
@@ -71,7 +72,7 @@ priv fn function_name(mut vm: Vm, value: Value) -> str { plain_text(mut vm, valu
 priv fn constructor_name(mut vm: Vm, value: Value) -> str {
   let current = value
   while current.is_object() {
-    if own_slot(mut vm, current.id(), vm.names.constructor) is .Some(slot) {
+    if raw_slot(mut vm, current.id(), vm.names.constructor) is .Some(slot) {
       if slot.flags & ACCESSOR == 0 && is_callable(vm, slot.value) { return function_name(mut vm, slot.value) }
     }
     current = vm.heap.objects[current.id().to_u64()].prototype
@@ -143,6 +144,15 @@ priv fn inspect_object(mut vm: Vm, value: Value, depth: u32, indent: u64) -> Sho
   }
   let kind = vm.heap.objects[id.to_u64()].kind
   let inner = vm.heap.objects[id.to_u64()].inner
+  if kind == .Proxy {
+    let target = value
+    while kind_of(vm, target) == .Proxy && vm.heap.objects[target.id().to_u64()].inner != NULL {
+      target = vm.heap.objects[vm.heap.objects[target.id().to_u64()].inner.id().to_u64()].slots[0]
+    }
+    if kind_of(vm, target) != .Proxy { return inspect_object(mut vm, target, depth, indent) }
+    shown.add(.Muted, "<Revoked Proxy>")
+    return shown
+  }
   let name = constructor_name(mut vm, value)
   let label = if name.is_empty() { "[Object: null prototype] " } else if name == "Object" { "" } else { "$name " }
   let tag = plain_text(mut vm, value, Key.symbol(SYMBOL_TO_STRING_TAG))
@@ -175,7 +185,7 @@ priv fn inspect_object(mut vm: Vm, value: Value, depth: u32, indent: u64) -> Sho
   let bare = !shown.parts.is_empty()
   let size = if kind == .TypedArray { typed_length(vm, value) } else if array { vm.heap.objects[id.to_u64()].elements.len() } else { 0 }
   if depth == 0 && !bare {
-    let empty = own_keys(mut vm, id).is_empty()
+    let empty = raw_keys(mut vm, id).is_empty()
     if !empty || size > 0 {
       shown.add(.Muted, if array { "[Array]" } else if name.is_empty() { "[Object]" } else { "[$name]" })
       return shown
@@ -218,9 +228,9 @@ priv fn inspect_object(mut vm: Vm, value: Value, depth: u32, indent: u64) -> Sho
     item.add(.Number, "$size")
     items.push(item)
   }
-  for key in own_keys(mut vm, id) {
+  for key in raw_keys(mut vm, id) {
     if array && key.is_index() || kind == .String && key.is_index() { continue }
-    if own_slot(mut vm, id, key) is .Some(slot) {
+    if raw_slot(mut vm, id, key) is .Some(slot) {
       if slot.flags & ENUMERABLE == 0 { continue }
       if items.len() >= MAX_ITEMS * 2 { break }
       items.push(inspect_property(mut vm, key, slot, deeper, indent + 2))
@@ -249,13 +259,13 @@ priv fn inspect_elements(mut vm: Vm, value: Value, depth: u32, indent: u64, mut 
   let length = if kind_of(vm, value) == .Array { array_length(vm, id) } else if kind_of(vm, value) == .TypedArray { typed_length(vm, value) } else { vm.heap.objects[id.to_u64()].elements.len() }
   let i: u64 = 0
   while i < length && items.len() < MAX_ITEMS {
-    if own_slot(mut vm, id, Key.index(i.to_u32())) is .Some(slot) {
+    if raw_slot(mut vm, id, Key.index(i.to_u32())) is .Some(slot) {
       items.push(if slot.flags & ACCESSOR != 0 { accessor_shown(vm, slot) } else { inspect(mut vm, slot.value, depth, indent) })
       i += 1
       continue
     }
     let start = i
-    while i < length && !(own_slot(mut vm, id, Key.index(i.to_u32())) is .Some(_)) && (i - start < 1_000_000) { i += 1 }
+    while i < length && !(raw_slot(mut vm, id, Key.index(i.to_u32())) is .Some(_)) && (i - start < 1_000_000) { i += 1 }
     let item = Shown { parts: [] }
     if i - start == 1_000_000 { i = length }
     let missing = i - start

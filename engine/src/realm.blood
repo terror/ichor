@@ -54,6 +54,7 @@ priv enum Native {
   TextMatcher
   TextExtra
   Uri
+  Proxy
   BigIntConstructor
   BigIntWrap
   BigIntMethod
@@ -130,6 +131,7 @@ priv struct Realm {
   boolean: Value = UNDEFINED
   symbol: Value = UNDEFINED
   bigint: Value = UNDEFINED
+  proxy_revoker: Value = UNDEFINED
   iterator: Value = UNDEFINED
   array_iterator: Value = UNDEFINED
   string_iterator: Value = UNDEFINED
@@ -430,6 +432,7 @@ priv fn build_realm(mut vm: Vm) {
   build_helpers(mut vm)
   build_buffers(mut vm)
   build_bigints(mut vm)
+  build_proxies(mut vm)
   collect_roots(mut vm)
 }
 
@@ -579,6 +582,7 @@ priv fn view_realm(vm: Vm) -> Vec<Value> {
     vm.realm.typed_array,
     vm.realm.data_view,
     vm.realm.bigint,
+    vm.realm.proxy_revoker,
     vm.realm.has_instance,
     vm.realm.array_values,
     vm.realm.array_constructor,

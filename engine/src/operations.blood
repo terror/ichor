@@ -8,6 +8,7 @@ priv fn is_callable(vm: Vm, value: Value) -> bool {
   if !value.is_object() { return false }
   match vm.heap.objects[value.id().to_u64()].kind {
     .Closure | .Native | .Bound => true
+    .Proxy => vm.heap.objects[value.id().to_u64()].data & 1 != 0
     _ => false
   }
 }
@@ -24,6 +25,7 @@ priv fn is_constructor(vm: Vm, value: Value) -> bool {
     }
     .Native => vm.natives[data].constructor
     .Bound => is_constructor(vm, vm.closures[data].captures[0])
+    .Proxy => data & 2 != 0
     _ => false
   }
 }
@@ -364,10 +366,10 @@ priv fn ordinary_instance_of(mut vm: Vm, value: Value, target: Value) -> bool fa
   if !value.is_object() { return false }
   let prototype = get(mut vm, target, vm.names.prototype)?
   if !prototype.is_object() { fail type_error(mut vm, "Function has non-object prototype in instanceof check") }
-  let current = vm.heap.objects[value.id().to_u64()].prototype
+  let current = prototype_of(mut vm, value)?
   while current.is_object() {
     if current == prototype { return true }
-    current = vm.heap.objects[current.id().to_u64()].prototype
+    current = prototype_of(mut vm, current)?
   }
   false
 }

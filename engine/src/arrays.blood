@@ -66,7 +66,7 @@ priv fn array_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
 }
 
 priv fn array_species(mut vm: Vm, original: Value, length: u64) -> Value fails { Throw } {
-  let constructor = if kind_of(vm, original) == .Array { get(mut vm, original, vm.names.constructor)? } else { UNDEFINED }
+  let constructor = if is_array(mut vm, original)? { get(mut vm, original, vm.names.constructor)? } else { UNDEFINED }
   let constructor = if constructor.is_object() {
     if constructor == vm.realm.array_constructor { UNDEFINED } else {
       let found = get(mut vm, constructor, Key.symbol(SYMBOL_SPECIES))?
@@ -106,7 +106,7 @@ priv fn delete_strict(mut vm: Vm, object: Value, index: u64) fails { Throw } {
 
 priv fn move_element(mut vm: Vm, object: Value, from: u64, to: u64) fails { Throw } {
   let source = index_key(mut vm, from)
-  if has(mut vm, object, source) {
+  if has(mut vm, object, source)? {
     let value = get(mut vm, object, source)?
     let target = index_key(mut vm, to)
     set(mut vm, object, target, value, true)?
@@ -238,7 +238,7 @@ priv fn array_slice(mut vm: Vm, object: Value, call: Call) -> Value fails { Thro
   }
   for i in 0..count {
     let key = index_key(mut vm, start + i)
-    if has(mut vm, object, key) {
+    if has(mut vm, object, key)? {
       let value = get(mut vm, object, key)?
       define_value(mut vm, result, index_key(mut vm, i), value)?
     }
@@ -273,7 +273,7 @@ priv fn array_splice(mut vm: Vm, object: Value, call: Call) -> Value fails { Thr
   }
   for i in 0..removed {
     let key = index_key(mut vm, start + i)
-    if has(mut vm, object, key) {
+    if has(mut vm, object, key)? {
       let value = get(mut vm, object, key)?
       define_value(mut vm, result, index_key(mut vm, i), value)?
     }
@@ -302,7 +302,7 @@ priv fn is_spreadable(mut vm: Vm, value: Value) -> bool fails { Throw } {
   if !value.is_object() { return false }
   let flag = get(mut vm, value, Key.symbol(SYMBOL_SPREADABLE))?
   if flag != UNDEFINED { return to_boolean(vm, flag) }
-  kind_of(vm, value) == .Array
+  is_array(mut vm, value)?
 }
 
 priv fn array_concat(mut vm: Vm, object: Value, call: Call) -> Value fails { Throw } {
@@ -325,7 +325,7 @@ priv fn array_concat(mut vm: Vm, object: Value, call: Call) -> Value fails { Thr
     } else {
       for n in 0..length {
         let key = index_key(mut vm, n)
-        if has(mut vm, value, key) {
+        if has(mut vm, value, key)? {
           let element = get(mut vm, value, key)?
           define_value(mut vm, result, index_key(mut vm, at + n), element)?
         }
@@ -373,9 +373,9 @@ priv fn array_reverse(mut vm: Vm, object: Value) -> Value fails { Throw } {
   for low in 0..length / 2 {
     let lower = index_key(mut vm, low)
     let upper = index_key(mut vm, length - 1 - low)
-    let has_lower = has(mut vm, object, lower)
+    let has_lower = has(mut vm, object, lower)?
     let first = if has_lower { get(mut vm, object, lower)? } else { UNDEFINED }
-    let has_upper = has(mut vm, object, upper)
+    let has_upper = has(mut vm, object, upper)?
     let last = if has_upper { get(mut vm, object, upper)? } else { UNDEFINED }
     if has_upper { set(mut vm, object, lower, last, true)? } else if has_lower { delete_strict(mut vm, object, low)? }
     if has_lower { set(mut vm, object, upper, first, true)? } else if has_upper { delete_strict(mut vm, object, length - 1 - low)? }
@@ -403,7 +403,7 @@ priv fn array_search(mut vm: Vm, object: Value, call: Call) -> Value fails { Thr
     while i > 0 {
       i -= 1
       let key = index_key(mut vm, i)
-      if has(mut vm, object, key) {
+      if has(mut vm, object, key)? {
         let value = get(mut vm, object, key)?
         if strict_equals(mut vm, value, needle) { return Value.count(i) }
       }
@@ -415,7 +415,7 @@ priv fn array_search(mut vm: Vm, object: Value, call: Call) -> Value fails { Thr
     if call.magic == 11 {
       let value = get(mut vm, object, key)?
       if same_value_zero(mut vm, value, needle) { return TRUE }
-    } else if has(mut vm, object, key) {
+    } else if has(mut vm, object, key)? {
       let value = get(mut vm, object, key)?
       if strict_equals(mut vm, value, needle) { return Value.count(i) }
     }

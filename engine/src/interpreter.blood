@@ -64,7 +64,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           let key = vm.program.keys[keys + i.a.to_u64()]
           check_lexical(mut vm, key)?
           let global = vm.realm.global
-          if !has_own(mut vm, global, key) { vm.heap.define(global.id(), key, UNDEFINED, WRITABLE | ENUMERABLE) }
+          if !has_own(mut vm, global, key)? { vm.heap.define(global.id(), key, UNDEFINED, WRITABLE | ENUMERABLE) }
         }
         .DeclareLexical => {
           let key = vm.program.keys[keys + i.b.to_u64()]
@@ -177,7 +177,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
             fail type_error(mut vm, "Cannot use 'in' operator to search for $left in $right")
           }
           let key = to_key(mut vm, vm.stack[b])?
-          vm.stack[a] = Value.boolean(has(mut vm, object, key))
+          vm.stack[a] = Value.boolean(has(mut vm, object, key)?)
         }
         .Instanceof => { vm.stack[a] = Value.boolean(instance_of(mut vm, vm.stack[b], vm.stack[c])?) }
         .Not => { vm.stack[a] = Value.boolean(!to_boolean(vm, vm.stack[b])) }
@@ -332,18 +332,18 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
         .HasPrivate => {
           let object = vm.stack[b]
           if !object.is_object() { fail type_error(mut vm, "Cannot use 'in' operator to search for a private field in a non-object") }
-          vm.stack[a] = Value.boolean(has_own(mut vm, object, Key.symbol(vm.stack[c].id())))
+          vm.stack[a] = Value.boolean(has_own(mut vm, object, Key.symbol(vm.stack[c].id()))?)
         }
         .DefinePrivate => define_private(mut vm, vm.stack[a], vm.stack[b], vm.stack[c], i.x)?
         .GetSuper => {
           let key = to_key(mut vm, vm.stack[b + 2])?
-          let home = vm.heap.objects[vm.stack[b].id().to_u64()].prototype
+          let home = prototype_of(mut vm, vm.stack[b])?
           if home == NULL { let _ = get(mut vm, NULL, key)? }
           vm.stack[a] = get_from(mut vm, home, key, vm.stack[b + 1])?
         }
         .SetSuper => {
           let key = to_key(mut vm, vm.stack[a + 2])?
-          let home = vm.heap.objects[vm.stack[a].id().to_u64()].prototype
+          let home = prototype_of(mut vm, vm.stack[a])?
           if !set_on(mut vm, home, key, vm.stack[a + 3], vm.stack[a + 1])? && strict { fail cannot_assign(mut vm, vm.stack[a + 1], key) }
         }
         .NewObject => { vm.stack[a] = plain_object(mut vm) }
@@ -377,7 +377,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
         }
         .SetPrototype => {
           let value = vm.stack[b]
-          if value.is_object() || value == NULL { let _ = set_prototype(mut vm, vm.stack[a], value) }
+          if value.is_object() || value == NULL { let _ = set_prototype(mut vm, vm.stack[a], value)? }
         }
         .SetName => name_function(mut vm, vm.stack[a], vm.stack[b], i.x)
         .NewPrivateName => {
@@ -500,7 +500,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
         }
         .ForIn => { vm.stack[a] = enumerate(mut vm, vm.stack[b])? }
         .ForInNext => {
-          let value = next_key(mut vm, vm.stack[b])
+          let value = next_key(mut vm, vm.stack[b])?
           vm.stack[a] = value
           vm.stack[c] = Value.boolean(value == HOLE)
         }
@@ -616,7 +616,7 @@ priv fn get_global(mut vm: Vm, key: Key, quiet: bool) -> Value fails { Throw } {
     fail throw_error(mut vm, .ReferenceError, "Cannot access '$name' before initialization")
   }
   let global = vm.realm.global
-  if find_slot(mut vm, global, key) is .Some(slot) { return read_slot(mut vm, slot, global)? }
+  if raw_find(mut vm, global, key) is .Some(slot) { return read_slot(mut vm, slot, global)? }
   if quiet { return UNDEFINED }
   let name = key_display(mut vm, key)
   fail throw_error(mut vm, .ReferenceError, "$name is not defined")
@@ -632,7 +632,7 @@ priv fn set_global(mut vm: Vm, key: Key, value: Value, strict: bool) fails { Thr
     return
   }
   let global = vm.realm.global
-  if strict && !has(mut vm, global, key) {
+  if strict && !has(mut vm, global, key)? {
     let name = key_display(mut vm, key)
     fail throw_error(mut vm, .ReferenceError, "$name is not defined")
   }
@@ -676,7 +676,7 @@ priv fn display_key(mut vm: Vm, value: Value) -> str {
 
 priv fn get_private(mut vm: Vm, object: Value, name: Value) -> Value fails { Throw } {
   if object.is_object() {
-    if own_slot(mut vm, object.id(), Key.symbol(name.id())) is .Some(slot) {
+    if own_slot(mut vm, object.id(), Key.symbol(name.id()))? is .Some(slot) {
       if slot.flags & ACCESSOR != 0 && vm.heap.objects[slot.value.id().to_u64()].slots[0] == UNDEFINED {
         let text = key_display(mut vm, Key.symbol(name.id()))
         fail type_error(mut vm, "'$text' was defined without a getter")
@@ -692,7 +692,7 @@ priv fn set_private(mut vm: Vm, object: Value, name: Value, value: Value) fails 
   let key = Key.symbol(name.id())
   let text = key_display(mut vm, key)
   if object.is_object() {
-    if own_slot(mut vm, object.id(), key) is .Some(slot) {
+    if own_slot(mut vm, object.id(), key)? is .Some(slot) {
       if slot.flags & ACCESSOR != 0 {
         let setter = vm.heap.objects[slot.value.id().to_u64()].slots[1]
         if setter == UNDEFINED { fail type_error(mut vm, "'$text' was defined without a setter") }
@@ -709,7 +709,7 @@ priv fn set_private(mut vm: Vm, object: Value, name: Value, value: Value) fails 
 
 priv fn define_private(mut vm: Vm, object: Value, name: Value, value: Value, kind: u8) fails { Throw } {
   let key = Key.symbol(name.id())
-  let known = own_slot(mut vm, object.id(), key)
+  let known = own_slot(mut vm, object.id(), key)?
   if kind >= 2 {
     let getter = if kind == 2 { value } else { UNDEFINED }
     let setter = if kind == 3 { value } else { UNDEFINED }
