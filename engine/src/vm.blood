@@ -536,7 +536,8 @@ priv fn enter_closure(mut vm: Vm, call: Call, landing: Landing) -> bool fails { 
       let fallback = vm.realm.object
       let prototype = prototype_from(mut vm, call.target, fallback)?
       let room = vm.program.codes[code].room.to_u64()
-      Value.object(vm.heap.add_sized(Object { kind: .Ordinary, prototype }, room))
+      let shape = if prototype.is_object() { vm.heap.root_shape(prototype) } else { 0 }
+      Value.object(vm.heap.add_sized(Object { kind: .Ordinary, prototype, shape }, room))
     }
   } else if vm.program.codes[code].strict || kind == .Arrow {
     call.receiver

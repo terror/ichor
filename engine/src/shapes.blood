@@ -36,6 +36,8 @@ priv const KEY_SYMBOL: u64 = 1
 priv const KEY_INDEX: u64 = 2
 priv const LINEAR_LIMIT: u64 = 8
 priv const SHARED_LIMIT: u64 = 64
+priv const ROOTED: u64 = 1 << 32
+priv const ROOT_USES: u64 = 8
 
 pub fn Key.name(id: u32) -> Key { Key { bits: id.to_u64() } }
 
@@ -86,6 +88,22 @@ pub fn Heap.extend_shape(mut heap: Heap, shape: u32, key: Key, flags: u8) -> u32
   heap.shapes.push(new_shape(move properties, false))
   heap.transitions.insert(transition, next)
   next
+}
+
+pub fn Heap.root_shape(mut heap: Heap, prototype: Value) -> u32 {
+  let id = prototype.id().to_u64()
+  if heap.objects[id].kind != .Ordinary { return 0 }
+  let data = heap.objects[id].data
+  if data >= ROOTED { return data.to_u32() }
+  if data < ROOT_USES {
+    heap.objects[id].data = data + 1
+    return 0
+  }
+  let shape = heap.shapes.len()
+  heap.allocated += 64
+  heap.shapes.push(new_shape([], false))
+  heap.objects[id].data = ROOTED | shape
+  shape.to_u32()
 }
 
 pub fn Heap.own_shape(mut heap: Heap, object: u32) -> u64 {
