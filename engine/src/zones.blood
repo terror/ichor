@@ -214,8 +214,9 @@ priv struct OffsetRule {
 priv fn epoch_with_offset(mut vm: Vm, zone: Zone, date: IsoDate, time: Option<i64>, rule: OffsetRule) -> Span fails { Throw } {
   let time = time ?? { return day_start(mut vm, zone, date)? }
   let civil = CivilTime { date, time }
+  if rule.source == .Exact { return exact_epoch(mut vm, civil, rule.offset)? }
   if rule.source == .Wall || rule.rule == 2 { return zone_epoch(mut vm, zone, civil, rule.choice)? }
-  if rule.source == .Exact || rule.rule == 1 { return exact_epoch(mut vm, civil, rule.offset)? }
+  if rule.rule == 1 { return exact_epoch(mut vm, civil, rule.offset)? }
   let days = days_of(date)
   if days < -LAST_DAY || days > LAST_DAY { fail range_error(mut vm, "Time is outside the supported range") }
   let utc = epoch_of(civil)

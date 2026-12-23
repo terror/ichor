@@ -139,6 +139,28 @@ function pack(offset, daylight) {
   return Number(daylight) * 2 ** 18 + offset + 2 ** 17
 }
 
+function verify(name, complete, shifts, footer) {
+  const last = shifts.at(-1)
+
+  for (let i = 1; i < complete.length; i++) {
+    const [start, value] = complete[i]
+    const end = complete[i + 1]?.[0] ?? start + 1
+
+    for (let time = start; time < end; time = Math.min(time + 30 * 86_400, end)) {
+      for (const moment of [time, end - 1]) {
+        const found =
+          moment >= last[0] && footer.values !== undefined
+            ? predict(footer, moment)
+            : shifts.findLast((shift) => shift[0] <= moment)[1]
+
+        if (found !== value) {
+          throw new Error(`${name} has the wrong offset at ${new Date(moment * 1000).toISOString()}`)
+        }
+      }
+    }
+  }
+}
+
 function read(name) {
   const data = readFileSync(join(scratch, 'zones', name))
   const count = (start, index) => data.readUInt32BE(start + 20 + index * 4)
@@ -175,15 +197,21 @@ function read(name) {
   }
 
   const steady = footer.values === undefined
+  const complete = [...shifts]
 
   while (
     shifts.length > 1 &&
     predict(footer, shifts.at(-1)[0]) === shifts.at(-1)[1] &&
     predict(footer, shifts.at(-1)[0] - 1) === shifts.at(-2)[1] &&
-    (steady || shifts.at(-1)[1] !== shifts.at(-2)[1])
+    (steady ||
+      (shifts.at(-1)[1] !== shifts.at(-2)[1] &&
+        shifts.at(-1)[0] - shifts.at(-2)[0] < 300 * 86_400 &&
+        predict(footer, shifts.at(-2)[0]) === shifts.at(-2)[1]))
   ) {
     shifts.pop()
   }
+
+  verify(name, complete, shifts, footer)
 
   return { shifts: shifts.map(([time, value]) => time * 2 ** 19 + value), rule: footer.values }
 }

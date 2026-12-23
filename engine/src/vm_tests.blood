@@ -37,7 +37,8 @@ priv fn text_of(lines: Vec<Line>) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 158] = [
+  let cases: [(str, str); 159] = [
+    ("console.log(new Temporal.Duration(0, 0, 0, 0, 0, 0, 0, 0, 8642428755304999936).toString(), new Temporal.Duration(0, 0, 0, 0, 0, 0, 0, 0, 0, -9900000000000002048).toString(), Temporal.ZonedDateTime.from('2046-12-23T12:00Z[+05:30]', { offset: 'ignore' }).toString(), new Temporal.PlainDate(2006, 11, 4).toZonedDateTime('America/New_York').offset); try { Temporal.PlainTime.from('05-17[u-ca=gregory]') } catch (e) { console.log(e.message) } console.log(Temporal.PlainMonthDay.from({ year: 275760, month: 12, day: 32, calendar: 'japanese' }).toString())", "PT8642428755304.999936S -PT9900000000.000002048S 2046-12-23T17:30:00+05:30[+05:30] -05:00\nInvalid time: 05-17[u-ca=gregory]\n1972-12-31[u-ca=japanese]"),
     ("const foo = []; Function.prototype.bind.call(new Proxy(function () {}, new Proxy({}, { get(_, key) { foo.push(key) } }))); console.log(foo.join())", "getPrototypeOf,getOwnPropertyDescriptor,get,get"),
     ("const foo = [1][Symbol.iterator](), bar = new Map([[1, 2]])[Symbol.iterator](); for (const baz of [() => foo.next.call(bar), () => ''[Symbol.iterator]().next.call(foo), () => [].values.call(new Map([[1, 2]])).next().done]) try { console.log(baz()) } catch (e) { console.log(e.name) }", "TypeError\nTypeError\ntrue"),
     ("const foo = Array.from({ length: 40 }, (_, i) => [i, i]), bar = new Map(foo), baz = bar.keys(); baz.next(); for (let i = 0; i < 39; i++) bar.delete(i); for (let i = 40; i < 100; i++) bar.set(i, i); console.log(baz.next().value, bar.size)", "39 61"),

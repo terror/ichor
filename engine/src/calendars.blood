@@ -485,7 +485,9 @@ priv fn day_of_fields(mut vm: Vm, calendar: Calendar, fields: Fields, reject: bo
   }
   if dated {
     let date = resolve_date(mut vm, calendar, fields, day, reject)?
-    let whole = calendar_date(calendar, check_date(mut vm, date)?)
+    let year = calendar_year_of(calendar, days_of(date))
+    if calendar_year(calendar, year).start > LAST_DAY || calendar_year(calendar, year + 1).start <= FIRST_DAY { fail range_error(mut vm, "Year $year is outside the supported range") }
+    let whole = calendar_date(calendar, date)
     return reference_date(mut vm, calendar, whole.code, whole.day, reject)?
   }
   check_code(mut vm, calendar, fields.values[FIELD_CODE])?

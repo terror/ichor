@@ -247,7 +247,8 @@ priv fn parse_bare_clock(text: [u8]) -> Option<IsoText> {
 priv fn parse_clock_text(text: [u8]) -> Option<IsoText> {
   let result = parse_bare_clock(text) ?? { parse_civil(text) ?? { return .None } }
   if result.utc || result.time is .None { return .None }
-  if !has_time_mark(text) && (parse_short_day(text) is .Some(_) || parse_short_month(text) is .Some(_)) { return .None }
+  let bare = text[0..std.bytes.find_byte(text, 0, text.len(), '[')]
+  if !has_time_mark(text) && (parse_short_day(bare) is .Some(_) || parse_short_month(bare) is .Some(_)) { return .None }
   .Some(result)
 }
 

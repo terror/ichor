@@ -203,6 +203,8 @@ priv fn span_count(size: Span, scale: i64) -> f64 {
   std.bigint.BigInt.from_i64(size.seconds).mul(std.bigint.BigInt.from_i64(scale)).add(std.bigint.BigInt.from_i64(part)).to_f64()
 }
 
+priv fn split_count(count: i64, scale: i64) -> Span { new_span(count / scale, count % scale * (BILLION / scale)) }
+
 priv fn fields_span(fields: [f64; 10], from: u64) -> Option<Span> {
   let scales: [f64; 10] = [0.0, 0.0, 0.0, 86400.0, 3600.0, 60.0, 1.0, 1000.0, 1000000.0, 1000000000.0]
   let total = Span {}
@@ -214,10 +216,9 @@ priv fn fields_span(fields: [f64; 10], from: u64) -> Option<Span> {
       if std.f64.abs(value * scale) > limit { return .None }
       total = plus_span(total, Span { seconds: value.to_i64() * scale.to_i64(), nanos: 0 })
     } else {
-      let rest = remainder(value, scale)
-      let whole = (value - rest) / scale
-      if std.f64.abs(whole) > limit { return .None }
-      total = plus_span(total, new_span(whole.to_i64(), rest.to_i64() * (BILLION / scale.to_i64())))
+      if std.f64.abs(value / scale) > limit { return .None }
+      let part = if std.f64.abs(value) < 9e18 { split_count(value.to_i64(), scale.to_i64()) } else { big_span(big_of_double(value).mul(std.bigint.BigInt.from_i64(BILLION / scale.to_i64()))) ?? { return .None } }
+      total = plus_span(total, part)
     }
   }
   if is_span_valid(total) { .Some(total) } else { .None }
