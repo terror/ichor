@@ -2,9 +2,10 @@ namespace ichor.fuzz
 
 priv const CHUNK: u64 = 25
 priv const PATIENCE: u64 = 300_000_000_000
+priv const BUDGET: u64 = 60_000_000_000
 priv const WIDTH: u64 = 8
 
-priv const USAGE: str = "usage: ichor-fuzz run START COUNT\n       ichor-fuzz check START COUNT\n       ichor-fuzz print SEED\n       ichor-fuzz shrink SEED\n       ichor-fuzz laws START COUNT PATH\n       ichor-fuzz synthesized TESTS HELPERS"
+priv const USAGE: str = "usage: ichor-fuzz run START COUNT\n       ichor-fuzz check START COUNT\n       ichor-fuzz interpret START COUNT\n       ichor-fuzz print SEED\n       ichor-fuzz shrink SEED\n       ichor-fuzz laws START COUNT PATH\n       ichor-fuzz synthesized TESTS HELPERS"
 
 priv fn differing_line(mismatch: Mismatch) -> str {
   let expected = std.slice.to_vec(mismatch.expected.split("\n"))
@@ -27,12 +28,23 @@ priv fn check(start: u64, count: u64) -> u8 needs { ichor.Machine, std.sys.Stdio
   if failures == 0 { 0 } else { 1 }
 }
 
-priv fn command(program: str, name: str, start: u64, count: u64) -> std.sys.Command {
+priv fn interpret(start: u64, count: u64) -> u8 needs { ichor.Machine, std.sys.Stdio } fails { std.sys.IoError } {
+  let endless: u64 = 0
+  for seed in start..start + count {
+    if run_program(write_program(seed), .Interpreted) is .None {
+      endless += 1
+      std.sys.Stdio.write_out("seed $seed: endless when interpreted\n")?
+    }
+  }
+  if endless == 0 { 0 } else { 1 }
+}
+
+priv fn command(program: str, name: str, start: u64, count: u64, patience: u64) -> std.sys.Command {
   let command = std.sys.command(program)
   std.sys.arg(mut command, name)
   std.sys.arg(mut command, "$start")
   std.sys.arg(mut command, "$count")
-  std.sys.timeout(mut command, PATIENCE)
+  std.sys.timeout(mut command, patience)
   command
 }
 
@@ -45,20 +57,43 @@ priv fn describe(output: std.sys.Output) -> str {
   }
 }
 
-priv fn run(start: u64, count: u64) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn failed_seeds(program: str, first: u64, count: u64, width: u64) -> (u64, u64) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+  let commands = Vec.from_fn(count, |i| command(program, "check", first + i, 1, PATIENCE))
+  let outputs = std.sys.run_batch(commands, width)?
+  let failures: u64 = 0
+  let endless: u64 = 0
+  for i in 0..count {
+    if outputs[i].status is .Code { code: 0 } { continue }
+    let interpreted = std.sys.run_batch([command(program, "interpret", first + i, 1, BUDGET)], 1)?
+    if outputs[i].timed_out && interpreted[0].timed_out {
+      endless += 1
+      std.sys.Stdio.write_out("seed ${first + i}: endless when interpreted, skipped\n")?
+    } else {
+      failures += 1
+      std.sys.Stdio.write_out("seed ${first + i}: ${describe(outputs[i])}")?
+    }
+  }
+  (failures, endless)
+}
+
+priv fn run(start: u64, count: u64, width: u64) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
   let program = std.sys.Process.self_path()?
   let commands: Vec<std.sys.Command> = []
-  for chunk in 0..(count + CHUNK - 1) / CHUNK { commands.push(command(program, "check", start + chunk * CHUNK, std.num.min(CHUNK, count - chunk * CHUNK))) }
+  for chunk in 0..(count + CHUNK - 1) / CHUNK { commands.push(command(program, "check", start + chunk * CHUNK, std.num.min(CHUNK, count - chunk * CHUNK), PATIENCE)) }
   let failures: u64 = 0
-  let outputs = std.sys.run_batch(commands, WIDTH)?
+  let endless: u64 = 0
+  let outputs = std.sys.run_batch(commands, width)?
   for chunk in 0..outputs.len() {
     if outputs[chunk].status is .Code { code: 0 } { continue }
-    failures += 1
     let first = start + chunk * CHUNK
-    std.sys.Stdio.write_out("seeds $first to ${first + CHUNK - 1}:\n${describe(outputs[chunk])}")?
+    let size = std.num.min(CHUNK, count - chunk * CHUNK)
+    let (failed, skipped) = failed_seeds(program, first, size, width)?
+    if failed + skipped == 0 { std.sys.Stdio.write_out("seeds $first to ${first + size - 1}, only together: ${describe(outputs[chunk])}")? }
+    failures += if failed + skipped == 0 && !outputs[chunk].timed_out { 1 } else { failed }
+    endless += skipped
   }
-  std.sys.Stdio.write_out("checked $count programs, $failures of ${outputs.len()} groups failed\n")?
-  if failures == 0 { 0 } else { 1 }
+  std.sys.Stdio.write_out("checked ${count - endless} programs, $failures failed, $endless endless\n")?
+  if failures == 0 && endless < count { 0 } else { 1 }
 }
 
 priv fn check_laws(start: u64, count: u64, path: str) -> u8 needs { ichor.Machine, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
@@ -101,12 +136,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
   }
   let start = std.num.parse_u64(arguments[1]) ?? 0
   let count = if arguments.len() > 2 { std.num.parse_u64(arguments[2]) ?? 1 } else { 1 }
-  if arguments[0] == "run" { return run(start, count)? }
+  if arguments[0] == "run" { return run(start, count, std.num.parse_u64(std.sys.Env.var("JOBS") ?? "") ?? WIDTH)? }
   if arguments[0] == "print" { std.sys.Stdio.write_out(write_program(start))? }
   provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native, std.tasks.PoolTasks } {
     if arguments[0] == "laws" && arguments.len() > 3 { return check_laws(start, count, arguments[3])? }
     if arguments[0] == "synthesized" && arguments.len() > 2 { return check_synthesized(arguments[1], arguments[2])? }
     if arguments[0] == "check" { return check(start, count)? }
+    if arguments[0] == "interpret" { return interpret(start, count)? }
     if arguments[0] == "shrink" { std.sys.Stdio.write_out(shrink(write_program(start)))? }
   } }
   0

@@ -18,6 +18,13 @@ const show = (value, depth = 0) => {
   return text + '}';
 };
 const attempt = (action) => { try { return action(); } catch (error) { return error; } };
+const measure = (value, left) => {
+  if (!Array.isArray(value)) return left - 1;
+  for (let i = 0; i < value.length && left > 0; i++) left = measure(value[i], left);
+  return left;
+};
+const small = (value) => typeof value === 'string' ? value.slice(0, 99) : measure(value, 99) > 0 ? value : 1;
+const near = (key) => typeof key !== 'symbol' && String(key) > 1023 ? 'far' : key;
 class Point {
   constructor(x, y) { this.x = x; this.y = y; }
   get sum() { effects++; return this.x + this.y; }
@@ -74,7 +81,7 @@ priv fn Writer.index(mut w: Writer) -> str {
 }
 
 priv fn Writer.place(mut w: Writer) -> str {
-  if w.chance(6) { return w.pick(["-1", "1.5", "'x'", "'2'", "-0", "NaN", "o"]) }
+  if w.chance(6) { return w.pick(["-1", "1.5", "'x'", "'2'", "-0", "NaN", "near(o)"]) }
   if w.chance(15) {
     let number = w.number(1)
     return "($number & 1023)"
@@ -238,6 +245,8 @@ priv fn Writer.value(mut w: Writer, depth: u64) -> str {
   }
 }
 
+priv fn Writer.guard(mut w: Writer) { w.line("if (typeof n !== 'number' || typeof m !== 'number') { n = small(n); m = small(m); }") }
+
 priv fn Writer.block(mut w: Writer, depth: u64) {
   let count = 1 + w.rng.below(3)
   for _ in 0..count { w.statement(depth) }
@@ -255,7 +264,7 @@ priv fn Writer.statement(mut w: Writer, depth: u64) {
     0 | 1 | 2 | 3 | 4 => {
       let name = w.pick(["n", "m", "n", "m", "a", "b", "c"])
       let value = w.number(3)
-      w.line("$name = $value;")
+      w.line(if name == "n" || name == "m" { "$name = $value;" } else if w.steady { "$name = +$value;" } else { "$name = small($value);" })
     }
     5 | 6 => {
       let name = w.pick(["n", "m"])
@@ -267,13 +276,13 @@ priv fn Writer.statement(mut w: Writer, depth: u64) {
       let list = if w.steady { w.pick(STEADY_LISTS) } else { w.pick(LISTS) }
       let index = w.place()
       let value = w.value(2)
-      w.line("$list[$index] = $value;")
+      w.line(if w.steady { "$list[$index] = $value;" } else { "$list[$index] = small($value);" })
     }
     9 | 10 => {
       let object = w.object()
       let field = w.pick(["x", "y", "z", "w", "sum"])
       let value = w.value(2)
-      w.line("$object.$field = $value;")
+      w.line(if w.steady { "$object.$field = $value;" } else { "$object.$field = small($value);" })
     }
     11 | 12 | 13 => {
       let condition = w.condition(2)
@@ -292,6 +301,7 @@ priv fn Writer.statement(mut w: Writer, depth: u64) {
       let start = w.pick(["0", "0", "0", "1"])
       let end = w.pick(["4", "9", "r.length", "20", "s.length"])
       w.open("for (let $name = $start; $name < $end && fuel-- > 0; $name++) {")
+      w.guard()
       w.loops += 1
       w.block(depth - 1)
       if w.chance(15) {
@@ -335,7 +345,7 @@ priv fn Writer.statement(mut w: Writer, depth: u64) {
     }
     21 => {
       let value = w.value(2)
-      w.line("o = $value;")
+      w.line("o = small($value);")
     }
     22 => {
       let action = w.pick(["delete o.x;", "delete p.y;", "Object.freeze(o);", "Object.setPrototypeOf(p, Solid.prototype);", "Object.defineProperty(p, 'y', { get() { effects++; return n; }, configurable: true });", "Point.prototype.z = n;", "delete Point.prototype.z;", "p = p.add(shared.point);", "o = { ...p, z: n };", "({ x: n, y: m = 3 } = p);", "[n, m = 2] = r;", "p = Object.create(shared.point);"])
@@ -361,6 +371,7 @@ priv fn Writer.statement(mut w: Writer, depth: u64) {
       let source = w.pick(["r", "s", "shared.words", "new Set(r)", "Object.keys(o ?? 1)", "count(n & 7)"])
       w.open("for (const value of $source) {")
       w.line("if (fuel-- < 0) break;")
+      w.guard()
       w.line("m = value;")
       w.block(depth - 1)
       w.close("}")
@@ -368,6 +379,7 @@ priv fn Writer.statement(mut w: Writer, depth: u64) {
     25 => {
       w.open("for (const key in o) {")
       w.line("if (fuel-- < 0) break;")
+      w.guard()
       w.line("s = key + s.slice(0, 9);")
       w.block(depth - 1)
       w.close("}")
@@ -412,6 +424,7 @@ pub fn write_program(seed: u64) -> str {
     w.line("let n = 0, m = 0.5, s = 'foo', o = c, r = [1, 2, 3], p = new Point(a, b), big = 1n;")
     if w.chance(40) { w.block(2) }
     w.open("for (let i0 = 0; i0 < 12; i0++) {")
+    w.guard()
     w.loops = 1
     let count = 2 + w.rng.below(4)
     for _ in 0..count { w.statement(3) }

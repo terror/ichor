@@ -5,7 +5,7 @@ pub enum Mode { Interpreted, Compiled, Eager, Stressed, Restless }
 
 pub const MODES: [Mode; 4] = [.Compiled, .Eager, .Stressed, .Restless]
 
-priv const SLICES: u64 = 400
+priv const SLICES: u64 = 2000
 
 pub struct Mismatch { pub mode: Mode, pub expected: str, pub actual: str }
 
