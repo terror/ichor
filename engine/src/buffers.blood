@@ -171,7 +171,7 @@ priv fn element_bits(vm: Vm, value: Value, element: ElementType) -> u64 {
   match element {
     .Int8 | .Uint8 | .Int16 | .Uint16 | .Int32 | .Uint32 => double_to_int32(number).to_u32().to_u64()
     .Uint8Clamped => if !(number > 0.0) { 0 } else if number >= 255.0 { 255 } else { std.f64.round_ties_even(number).to_u64() }
-    .Float16 => number.to_f16().to_bits().to_u64()
+    .Float16 => half(number).to_bits().to_u64()
     .Float32 => number.to_f32().to_bits().to_u64()
     _ => number.to_bits()
   }

@@ -89,7 +89,7 @@ pub fn compute(magic: u64, x: f64, y: f64) -> f64 {
     27 => std.f64.trunc(x)
     28 => std.f64.atan2(x, y)
     29 => power(x, y)
-    _ => x.to_f16().to_f64()
+    _ => half(x).to_f64()
   }
 }
 

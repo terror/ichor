@@ -23,3 +23,15 @@ test "strings are read as numbers" {
     assert value != value
   }
 }
+
+test "doubles are rounded to half precision once" {
+  let wrong: Vec<f64> = []
+  for bits in 0u32..0x7c00 {
+    let exact = std.f16.from_bits(bits.to_u16()).to_f64()
+    let middle = (exact + std.f16.from_bits((bits + 1).to_u16()).to_f64()) / 2.0
+    for value in [exact, middle, std.f64.from_bits(middle.to_bits() + 1), std.f64.from_bits(middle.to_bits() - 1)] {
+      for value in [value, -value] { if half(value).to_bits() != value.to_f16().to_bits() { wrong.push(value) } }
+    }
+  }
+  assert wrong == []
+}
