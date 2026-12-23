@@ -1,0 +1,87 @@
+namespace ichor
+
+priv const RESERVED: str = ";/?:@&=+$$,#"
+priv const UNRESERVED: str = "-_.!~*'()"
+priv const HEX_DIGITS: str = "0123456789ABCDEF"
+
+priv fn listed(text: str, unit: u16) -> bool {
+  for byte in std.bytes.of_str(text) {
+    if byte.to_u16() == unit { return true }
+  }
+  false
+}
+
+priv fn is_alphanumeric(unit: u16) -> bool { unit >= '0' && unit <= '9' || unit >= 'a' && unit <= 'z' || unit >= 'A' && unit <= 'Z' }
+
+priv fn malformed(mut vm: Vm) -> Throw { throw_error(mut vm, .URIError, "URI malformed") }
+
+priv fn push_percent(mut units: Vec<u16>, byte: u32) {
+  units.push('%')
+  units.push(HEX_DIGITS.byte((byte >> 4).to_u64()).to_u16())
+  units.push(HEX_DIGITS.byte((byte & 15).to_u64()).to_u16())
+}
+
+priv fn hex_value(unit: u16) -> Option<u32> {
+  if unit >= '0' && unit <= '9' { return .Some((unit - '0').to_u32()) }
+  let letter = unit | 32
+  if letter >= 'a' && letter <= 'f' { .Some((letter - 'a').to_u32() + 10) } else { .None }
+}
+
+priv fn escaped_byte(units: Vec<u16>, at: u64) -> Option<u32> {
+  if at + 2 >= units.len() || units[at] != '%' { return .None }
+  if hex_value(units[at + 1]) is .Some(high) && hex_value(units[at + 2]) is .Some(low) { .Some(high * 16 + low) } else { .None }
+}
+
+priv fn uri_function(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let text = to_text(mut vm, argument(vm, call, 0))?
+  let units = vm.heap.units(text)
+  let kept = if call.magic % 2 == 0 { RESERVED } else { "" }
+  let result: Vec<u16> = []
+  let i: u64 = 0
+  while i < units.len() {
+    let unit = units[i]
+    if call.magic < 2 {
+      if is_alphanumeric(unit) || listed(UNRESERVED, unit) || listed(kept, unit) {
+        result.push(unit)
+        i += 1
+        continue
+      }
+      let (code, width) = code_point(units, i)
+      if code >= 0xd800 && code < 0xe000 { fail malformed(mut vm) }
+      if code < 0x80 { push_percent(mut result, code) } else {
+        if code < 0x800 { push_percent(mut result, 0xc0 | code >> 6) } else {
+          if code < 0x10000 { push_percent(mut result, 0xe0 | code >> 12) } else {
+            push_percent(mut result, 0xf0 | code >> 18)
+            push_percent(mut result, 0x80 | code >> 12 & 63)
+          }
+          push_percent(mut result, 0x80 | code >> 6 & 63)
+        }
+        push_percent(mut result, 0x80 | code & 63)
+      }
+      i += width
+      continue
+    }
+    if unit != '%' {
+      result.push(unit)
+      i += 1
+      continue
+    }
+    let first = escaped_byte(units, i) ?? fail malformed(mut vm)
+    let extra: u64 = if first < 0x80 { 0 } else if first >= 0xc2 && first < 0xe0 { 1 } else if first >= 0xe0 && first < 0xf0 { 2 } else if first >= 0xf0 && first < 0xf5 { 3 } else { fail malformed(mut vm) }
+    let code = if extra == 0 { first } else { first & (63 >> extra.to_u32()) }
+    for n in 0..extra {
+      let next = escaped_byte(units, i + 3 * (n + 1)) ?? fail malformed(mut vm)
+      if next >> 6 != 2 { fail malformed(mut vm) }
+      code = code << 6 | next & 63
+    }
+    if extra == 2 && (code < 0x800 || code >= 0xd800 && code < 0xe000) || extra == 3 && (code < 0x10000 || code > 0x10ffff) { fail malformed(mut vm) }
+    let end = i + 3 * (extra + 1)
+    if extra == 0 && listed(kept, code.to_u16()) {
+      for n in i..end { result.push(units[n]) }
+    } else {
+      push_unit(mut result, code)
+    }
+    i = end
+  }
+  vm.heap.string_of_units(move result)
+}

@@ -27,6 +27,7 @@ pub enum ObjectKind {
   WeakSet
   WeakRef
   AsyncGenerator
+  MatchIterator
   Free
 }
 

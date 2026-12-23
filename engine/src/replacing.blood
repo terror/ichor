@@ -1,0 +1,469 @@
+namespace ichor
+
+priv const SYMBOL_MATCH: u32 = 8
+priv const SYMBOL_MATCH_ALL: u32 = 9
+priv const SYMBOL_REPLACE: u32 = 10
+priv const SYMBOL_SEARCH: u32 = 11
+priv const SYMBOL_SPLIT: u32 = 12
+
+priv const TEXT_MATCHERS: [(str, u32); 4] = [("match", 1), ("matchAll", 1), ("search", 1), ("split", 2)]
+
+priv const REGEXP_METHODS: [(str, u32); 2] = [("test", 1), ("toString", 0)]
+
+priv fn require_object(mut vm: Vm, value: Value, name: str) fails { Throw } {
+  if !value.is_object() { fail incompatible(mut vm, name, value) }
+}
+
+priv fn run_regexp(mut vm: Vm, regexp: Value, subject: Value) -> Value fails { Throw } {
+  let method = get(mut vm, regexp, vm.heap.name("exec"))?
+  if !is_callable(vm, method) || kind_of(vm, regexp) == .RegExp && is_native(vm, method, .RegExpExec) { return exec_regexp(mut vm, regexp, subject)? }
+  let result = invoke(mut vm, method, regexp, [subject])?
+  if !result.is_object() && result != NULL { fail type_error(mut vm, "object null or function expected") }
+  result
+}
+
+priv fn flags_of(mut vm: Vm, regexp: Value) -> Vec<u8> fails { Throw } {
+  let flags = get(mut vm, regexp, vm.heap.name("flags"))?
+  to_utf8(mut vm, flags)?
+}
+
+priv fn has_flag(flags: Vec<u8>, flag: u8) -> bool {
+  for each in flags {
+    if each == flag { return true }
+  }
+  false
+}
+
+priv fn is_unicode(flags: Vec<u8>) -> bool { has_flag(flags, 'u') || has_flag(flags, 'v') }
+
+priv fn next_index(mut vm: Vm, subject: Value, index: u64, unicode: bool) -> u64 {
+  if !unicode || index + 1 >= vm.heap.length_of(subject).to_u64() { return index + 1 }
+  let paired = vm.heap.unit_at(subject, index) >> 10 == 0x36 && vm.heap.unit_at(subject, index + 1) >> 10 == 0x37
+  index + if paired { 2 } else { 1 }
+}
+
+priv fn set_last_index(mut vm: Vm, regexp: Value, value: Value) fails { Throw } { set(mut vm, regexp, vm.names.last_index, value, true)? }
+
+priv fn skip_empty(mut vm: Vm, regexp: Value, subject: Value, unicode: bool) fails { Throw } {
+  let last = get(mut vm, regexp, vm.names.last_index)?
+  let last = to_length(mut vm, last)?
+  let next = next_index(mut vm, subject, last, unicode)
+  set_last_index(mut vm, regexp, Value.count(next))?
+}
+
+priv fn matched_text(mut vm: Vm, result: Value) -> Value fails { Throw } {
+  let matched = get(mut vm, result, Key.index(0))?
+  to_text(mut vm, matched)?
+}
+
+priv fn regexp_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let this = call.receiver
+  let name = match call.magic {
+    0 => "test"
+    1 => "toString"
+    2 => "[Symbol.match]"
+    3 => "[Symbol.matchAll]"
+    4 => "[Symbol.search]"
+    5 => "[Symbol.split]"
+    _ => "flags"
+  }
+  require_object(mut vm, this, "RegExp.prototype.$name")?
+  if call.magic == 1 {
+    let source = get(mut vm, this, vm.heap.name("source"))?
+    let source = to_text(mut vm, source)?
+    let flags = get(mut vm, this, vm.heap.name("flags"))?
+    let flags = to_text(mut vm, flags)?
+    let slash = vm.heap.string("/")
+    let left = vm.heap.concat(slash, source)
+    let left = vm.heap.concat(left, slash)
+    return vm.heap.concat(left, flags)
+  }
+  if call.magic == 6 {
+    let flags = ""
+    for entry in REGEXP_FLAGS {
+      let value = get(mut vm, this, vm.heap.name(entry.0))?
+      if to_boolean(vm, value) { flags.push(entry.1) }
+    }
+    return vm.heap.string(flags)
+  }
+  let subject = to_text(mut vm, argument(vm, call, 0))?
+  match call.magic {
+    0 => Value.boolean(run_regexp(mut vm, this, subject)? != NULL)
+    2 => regexp_match(mut vm, this, subject)?
+    3 => regexp_match_all(mut vm, this, subject)?
+    4 => {
+      let previous = get(mut vm, this, vm.names.last_index)?
+      if !same_value(mut vm, previous, Value.integer(0)) { set_last_index(mut vm, this, Value.integer(0))? }
+      let result = run_regexp(mut vm, this, subject)?
+      let current = get(mut vm, this, vm.names.last_index)?
+      if !same_value(mut vm, current, previous) { set_last_index(mut vm, this, previous)? }
+      if result == NULL { Value.integer(-1) } else { get(mut vm, result, vm.names.index)? }
+    }
+    _ => regexp_split(mut vm, this, subject, argument(vm, call, 1))?
+  }
+}
+
+priv fn regexp_match(mut vm: Vm, regexp: Value, subject: Value) -> Value fails { Throw } {
+  let flags = flags_of(mut vm, regexp)?
+  if !has_flag(flags, 'g') { return run_regexp(mut vm, regexp, subject)? }
+  let results = collect_matches(mut vm, regexp, subject, is_unicode(flags), true)?
+  let elements: Vec<Value> = []
+  for result in results { elements.push(matched_text(mut vm, result)?) }
+  if elements.is_empty() { NULL } else { new_array(mut vm, move elements) }
+}
+
+priv fn collect_matches(mut vm: Vm, regexp: Value, subject: Value, unicode: bool, global: bool) -> Vec<Value> fails { Throw } {
+  let results: Vec<Value> = []
+  if global { set_last_index(mut vm, regexp, Value.integer(0))? }
+  while true {
+    let result = run_regexp(mut vm, regexp, subject)?
+    if result == NULL { break }
+    results.push(result)
+    if !global { break }
+    let matched = matched_text(mut vm, result)?
+    if vm.heap.length_of(matched) == 0 { skip_empty(mut vm, regexp, subject, unicode)? }
+  }
+  results
+}
+
+priv fn regexp_match_all(mut vm: Vm, regexp: Value, subject: Value) -> Value fails { Throw } {
+  let constructor = species(mut vm, regexp, constructor_of(vm, vm.realm.regexp))?
+  let flags = get(mut vm, regexp, vm.heap.name("flags"))?
+  let flags = to_text(mut vm, flags)?
+  let matcher = construct_with(mut vm, constructor, constructor, [regexp, flags])?
+  let last = get(mut vm, regexp, vm.names.last_index)?
+  let last = to_length(mut vm, last)?
+  set_last_index(mut vm, matcher, Value.count(last))?
+  let flags = to_utf8(mut vm, flags)?
+  let inner = new_array(mut vm, [matcher, subject])
+  let prototype = vm.realm.match_iterator
+  let data: u64 = (if has_flag(flags, 'g') { 1 } else { 0 }) + if is_unicode(flags) { 2 } else { 0 }
+  Value.object(vm.heap.add_object(Object { kind: .MatchIterator, prototype, inner, data }))
+}
+
+priv fn next_match(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  if kind_of(vm, call.receiver) != .MatchIterator { fail incompatible(mut vm, "next", call.receiver) }
+  let id = call.receiver.id().to_u64()
+  let state = vm.heap.objects[id].inner
+  if state == UNDEFINED { return step_result(mut vm, UNDEFINED, true) }
+  let matcher = vm.heap.objects[state.id().to_u64()].elements[0]
+  let subject = vm.heap.objects[state.id().to_u64()].elements[1]
+  let result = run_regexp(mut vm, matcher, subject)?
+  let global = vm.heap.objects[id].data & 1 == 1
+  if result == NULL || !global { vm.heap.objects[id].inner = UNDEFINED }
+  if result == NULL { return step_result(mut vm, UNDEFINED, true) }
+  if global {
+    let matched = matched_text(mut vm, result)?
+    if vm.heap.length_of(matched) == 0 { skip_empty(mut vm, matcher, subject, vm.heap.objects[id].data & 2 == 2)? }
+  }
+  step_result(mut vm, result, false)
+}
+
+priv fn split_limit(mut vm: Vm, limit: Value) -> u64 fails { Throw } { if limit == UNDEFINED { 4294967295 } else { to_uint32(mut vm, limit)?.to_u64() } }
+
+priv fn regexp_split(mut vm: Vm, regexp: Value, subject: Value, limit: Value) -> Value fails { Throw } {
+  let constructor = species(mut vm, regexp, constructor_of(vm, vm.realm.regexp))?
+  let flags = get(mut vm, regexp, vm.heap.name("flags"))?
+  let flags = to_text(mut vm, flags)?
+  let known = to_utf8(mut vm, flags)?
+  let unicode = is_unicode(known)
+  let flags = if has_flag(known, 'y') { flags } else {
+    let sticky = vm.heap.string("y")
+    vm.heap.concat(flags, sticky)
+  }
+  let splitter = construct_with(mut vm, constructor, constructor, [regexp, flags])?
+  let limit = split_limit(mut vm, limit)?
+  let elements: Vec<Value> = []
+  let length = vm.heap.length_of(subject).to_u64()
+  if limit == 0 { return new_array(mut vm, []) }
+  if length == 0 {
+    if run_regexp(mut vm, splitter, subject)? == NULL { elements.push(subject) }
+    return new_array(mut vm, move elements)
+  }
+  let start: u64 = 0
+  let next: u64 = 0
+  while next < length {
+    set_last_index(mut vm, splitter, Value.count(next))?
+    let result = run_regexp(mut vm, splitter, subject)?
+    if result == NULL {
+      next = next_index(mut vm, subject, next, unicode)
+      continue
+    }
+    let last = get(mut vm, splitter, vm.names.last_index)?
+    let end = std.num.min(to_length(mut vm, last)?, length)
+    if end == start {
+      next = next_index(mut vm, subject, next, unicode)
+      continue
+    }
+    elements.push(vm.heap.substring(subject, start, next))
+    if elements.len() == limit { return new_array(mut vm, move elements) }
+    start = end
+    for i in 1..std.num.max(length_of(mut vm, result)?, 1) {
+      elements.push(get(mut vm, result, Key.index(i.to_u32()))?)
+      if elements.len() == limit { return new_array(mut vm, move elements) }
+    }
+    next = start
+  }
+  elements.push(vm.heap.substring(subject, start, length))
+  new_array(mut vm, move elements)
+}
+
+priv fn method_for(mut vm: Vm, pattern: Value, symbol: u32) -> Value fails { Throw } {
+  if !pattern.is_object() { return UNDEFINED }
+  let method = get(mut vm, pattern, Key.symbol(symbol))?
+  if method.is_nullish() { return UNDEFINED }
+  check_callable(mut vm, method)?
+  method
+}
+
+priv fn check_global(mut vm: Vm, pattern: Value, name: str) fails { Throw } {
+  if !pattern.is_object() || !is_regexp(mut vm, pattern)? { return }
+  let flags = get(mut vm, pattern, vm.heap.name("flags"))?
+  if flags.is_nullish() { fail type_error(mut vm, "$name called with a RegExp without flags") }
+  let flags = to_utf8(mut vm, flags)?
+  if !has_flag(flags, 'g') { fail type_error(mut vm, "$name must be called with a global RegExp") }
+}
+
+priv fn text_matcher(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let this = call.receiver
+  let name = TEXT_MATCHERS[call.magic.to_u64()].0
+  if this.is_nullish() { fail type_error(mut vm, "String.prototype.$name called on null or undefined") }
+  let pattern = argument(vm, call, 0)
+  let limit = argument(vm, call, 1)
+  let symbol = match call.magic {
+    0 => SYMBOL_MATCH
+    1 => SYMBOL_MATCH_ALL
+    2 => SYMBOL_SEARCH
+    _ => SYMBOL_SPLIT
+  }
+  if call.magic == 1 { check_global(mut vm, pattern, "String.prototype.matchAll")? }
+  let method = method_for(mut vm, pattern, symbol)?
+  if method != UNDEFINED { return if call.magic == 3 { invoke(mut vm, method, pattern, [this, limit])? } else { invoke(mut vm, method, pattern, [this])? } }
+  let subject = to_text(mut vm, this)?
+  if call.magic == 3 { return text_split(mut vm, subject, pattern, limit)? }
+  let source = if pattern == UNDEFINED { Value.string(EMPTY_STRING) } else { to_text(mut vm, pattern)? }
+  let flags = vm.heap.string(if call.magic == 1 { "g" } else { "" })
+  let prototype = vm.realm.regexp
+  let regexp = new_regexp(mut vm, prototype, source, flags)?
+  let method = get(mut vm, regexp, Key.symbol(symbol))?
+  invoke(mut vm, method, regexp, [subject])?
+}
+
+priv fn text_split(mut vm: Vm, subject: Value, separator: Value, limit: Value) -> Value fails { Throw } {
+  let limit = split_limit(mut vm, limit)?
+  let needle = to_text(mut vm, separator)?
+  if limit == 0 { return new_array(mut vm, []) }
+  if separator == UNDEFINED { return new_array(mut vm, [subject]) }
+  let units = vm.heap.units(subject)
+  let needle = vm.heap.units(needle)
+  let elements: Vec<Value> = []
+  if needle.is_empty() {
+    for i in 0..std.num.min(units.len(), limit) { elements.push(vm.heap.substring(subject, i, i + 1)) }
+    return new_array(mut vm, move elements)
+  }
+  let start: u64 = 0
+  while find_units(units, needle, start) is .Some(at) {
+    elements.push(vm.heap.substring(subject, start, at))
+    if elements.len() == limit { return new_array(mut vm, move elements) }
+    start = at + needle.len()
+  }
+  elements.push(vm.heap.substring(subject, start, units.len()))
+  new_array(mut vm, move elements)
+}
+
+priv fn begin_replace(mut vm: Vm, base: u64, kind: u8) -> bool fails { Throw } {
+  let this = vm.stack[base + SELF]
+  let pattern = vm.stack[base + FIRST]
+  let replacement = vm.stack[base + SECOND]
+  let functional = is_callable(vm, replacement)
+  if kind == 2 { require_object(mut vm, this, "RegExp.prototype[Symbol.replace]")? } else {
+    let name = if kind == 0 { "String.prototype.replace" } else { "String.prototype.replaceAll" }
+    if this.is_nullish() { fail type_error(mut vm, "$name called on null or undefined") }
+    if kind == 1 { check_global(mut vm, pattern, name)? }
+    let method = method_for(mut vm, pattern, SYMBOL_REPLACE)?
+    if method != UNDEFINED {
+      let _ = stage(mut vm, method, pattern, [this, replacement])
+      return true
+    }
+  }
+  let subject = to_text(mut vm, if kind == 2 { pattern } else { this })?
+  vm.stack[base + VALUES] = subject
+  if kind != 2 { vm.stack[base + CURRENT] = to_text(mut vm, pattern)? }
+  if functional { vm.stack[base + CALLBACK] = replacement } else { vm.stack[base + SPARE] = to_text(mut vm, replacement)? }
+  let found: Vec<Value> = if kind == 2 {
+    let flags = flags_of(mut vm, this)?
+    collect_matches(mut vm, this, subject, is_unicode(flags), has_flag(flags, 'g'))?
+  } else {
+    find_all(mut vm, subject, vm.stack[base + CURRENT], kind == 1)
+  }
+  vm.stack[base + LENGTH] = Value.count(found.len())
+  vm.stack[base + LIST] = new_array(mut vm, move found)
+  vm.stack[base + INDEX] = Value.integer(0)
+  vm.stack[base + LEFT] = Value.integer(0)
+  vm.stack[base + OUTPUT] = Value.string(EMPTY_STRING)
+  false
+}
+
+priv fn find_all(mut vm: Vm, subject: Value, needle: Value, repeats: bool) -> Vec<Value> {
+  let units = vm.heap.units(subject)
+  let needle = vm.heap.units(needle)
+  let found: Vec<Value> = []
+  let from: u64 = 0
+  while from + needle.len() <= units.len() && find_units(units, needle, from) is .Some(at) {
+    found.push(Value.count(at))
+    if !repeats { break }
+    from = at + std.num.max(needle.len(), 1)
+  }
+  found
+}
+
+priv fn replace(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
+  if vm.stack[base + STAGE] == Value.integer(0) {
+    let delegated = begin_replace(mut vm, base, kind)?
+    vm.stack[base + STAGE] = Value.integer(if delegated { 3 } else { 1 })
+    if delegated { return .Call }
+  }
+  if vm.stack[base + STAGE] == Value.integer(3) { return finish(mut vm, vm.stack[base + RESULT]) }
+  let subject = vm.stack[base + VALUES]
+  let length = vm.heap.length_of(subject).to_u64()
+  if vm.stack[base + STAGE] == Value.integer(2) {
+    let inserted = to_text(mut vm, vm.stack[base + RESULT])?
+    insert(mut vm, base, inserted)
+    vm.stack[base + STAGE] = Value.integer(1)
+  }
+  let count = counter(vm, base + LENGTH)
+  let callback = vm.stack[base + CALLBACK]
+  for i in counter(vm, base + INDEX)..count {
+    vm.stack[base + INDEX] = Value.count(i + 1)
+    let item = vm.heap.objects[vm.stack[base + LIST].id().to_u64()].elements[i]
+    let captures: Vec<Value> = []
+    let groups = UNDEFINED
+    if kind == 2 {
+      let size = length_of(mut vm, item)?
+      vm.stack[base + CURRENT] = matched_text(mut vm, item)?
+      let position = get(mut vm, item, vm.names.index)?
+      let position = to_integer_or_infinity(mut vm, position)?
+      vm.stack[base + LOW] = Value.count(clamp_index(position, length))
+      for n in 1..std.num.max(size, 1) {
+        let capture = get(mut vm, item, Key.index(n.to_u32()))?
+        captures.push(if capture == UNDEFINED { UNDEFINED } else { to_text(mut vm, capture)? })
+      }
+      groups = get(mut vm, item, vm.names.groups)?
+    } else {
+      vm.stack[base + LOW] = item
+    }
+    let matched = vm.stack[base + CURRENT]
+    if callback != UNDEFINED {
+      let arguments: Vec<Value> = [matched]
+      arguments.append_copy(captures)
+      arguments.push(vm.stack[base + LOW])
+      arguments.push(subject)
+      if groups != UNDEFINED { arguments.push(groups) }
+      vm.stack[base + STAGE] = Value.integer(2)
+      return stage(mut vm, callback, UNDEFINED, arguments)
+    }
+    if groups != UNDEFINED { groups = to_object(mut vm, groups)? }
+    let inserted = substitute(mut vm, vm.stack[base + SPARE], subject, counter(vm, base + LOW), matched, captures, groups)?
+    insert(mut vm, base, inserted)
+  }
+  let end = counter(vm, base + LEFT)
+  let output = vm.stack[base + OUTPUT]
+  if end >= length { return finish(mut vm, output) }
+  let rest = vm.heap.substring(subject, end, length)
+  let output = vm.heap.concat(output, rest)
+  finish(mut vm, output)
+}
+
+priv fn insert(mut vm: Vm, base: u64, inserted: Value) {
+  let position = counter(vm, base + LOW)
+  let end = counter(vm, base + LEFT)
+  if position < end { return }
+  let skipped = vm.heap.substring(vm.stack[base + VALUES], end, position)
+  let output = vm.heap.concat(vm.stack[base + OUTPUT], skipped)
+  vm.stack[base + OUTPUT] = vm.heap.concat(output, inserted)
+  vm.stack[base + LEFT] = Value.count(position + vm.heap.length_of(vm.stack[base + CURRENT]).to_u64())
+}
+
+priv fn substitute(mut vm: Vm, template: Value, subject: Value, position: u64, matched: Value, captures: Vec<Value>, groups: Value) -> Value fails { Throw } {
+  let units = vm.heap.units(template)
+  if find_units(units, ['$'], 0) is .None { return template }
+  let result: Vec<u16> = []
+  let length = vm.heap.length_of(subject).to_u64()
+  let i: u64 = 0
+  while i < units.len() {
+    if units[i] != '$' || i + 1 >= units.len() {
+      result.push(units[i])
+      i += 1
+      continue
+    }
+    let symbol = units[i + 1]
+    i += 2
+    if symbol == '$' { result.push('$') } else if symbol == '&' { result.append_copy(vm.heap.units(matched)) } else if symbol == '`' {
+      let before = vm.heap.substring(subject, 0, position)
+      result.append_copy(vm.heap.units(before))
+    } else if symbol == '\'' {
+      let after = vm.heap.substring(subject, std.num.min(position + vm.heap.length_of(matched).to_u64(), length), length)
+      result.append_copy(vm.heap.units(after))
+    } else if symbol >= '0' && symbol <= '9' {
+      let single = (symbol - '0').to_u64()
+      let double = if i < units.len() && units[i] >= '0' && units[i] <= '9' { single * 10 + (units[i] - '0').to_u64() } else { 0 }
+      let paired = double >= 1 && double <= captures.len()
+      let index = if paired { double } else { single }
+      if paired { i += 1 }
+      if index >= 1 && index <= captures.len() {
+        if captures[index - 1] != UNDEFINED { result.append_copy(vm.heap.units(captures[index - 1])) }
+      } else {
+        result.push('$')
+        result.push(symbol)
+      }
+    } else if symbol == '<' && groups != UNDEFINED {
+      if find_units(units, ['>'], i) is .Some(end) {
+        let name = vm.heap.substring(template, i, end)
+        let key = to_key(mut vm, name)?
+        let value = get(mut vm, groups, key)?
+        if value != UNDEFINED {
+          let value = to_text(mut vm, value)?
+          result.append_copy(vm.heap.units(value))
+        }
+        i = end + 1
+      } else {
+        result.push('$')
+        result.push('<')
+      }
+    } else {
+      result.push('$')
+      result.push(symbol)
+    }
+  }
+  vm.heap.string_of_units(move result)
+}
+
+priv fn text_extra(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  if call.magic == 0 {
+    if call.receiver.is_nullish() { fail type_error(mut vm, "String.prototype.toWellFormed called on null or undefined") }
+    let text = to_text(mut vm, call.receiver)?
+    let units = vm.heap.units(text)
+    let i: u64 = 0
+    while i < units.len() {
+      let (code, width) = code_point(units, i)
+      if code >= 0xd800 && code < 0xe000 { units[i] = 0xfffd }
+      i += width
+    }
+    return vm.heap.string_of_units(move units)
+  }
+  let template = to_object(mut vm, argument(vm, call, 0))?
+  let raw = get(mut vm, template, vm.names.raw)?
+  let raw = to_object(mut vm, raw)?
+  let length = length_of(mut vm, raw)?
+  let result = Value.string(EMPTY_STRING)
+  for i in 0..length {
+    let part = get(mut vm, raw, index_key(mut vm, i))?
+    let part = to_text(mut vm, part)?
+    result = vm.heap.concat(result, part)
+    if i + 1 < length && i + 1 < call.count {
+      let value = to_text(mut vm, argument(vm, call, i + 1))?
+      result = vm.heap.concat(result, value)
+    }
+  }
+  result
+}

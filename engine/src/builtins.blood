@@ -2,7 +2,7 @@ namespace ichor
 
 priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Throw } {
   match native {
-    .FunctionCall | .FunctionApply | .ReflectApply | .GeneratorNext | .GeneratorReturn | .GeneratorThrow | .Invoke | .Nothing | .ArrayEach | .ArraySort | .Walk | .Algebra => UNDEFINED
+    .FunctionCall | .FunctionApply | .ReflectApply | .GeneratorNext | .GeneratorReturn | .GeneratorThrow | .Invoke | .Nothing | .ArrayEach | .ArraySort | .Walk | .Algebra | .Replace => UNDEFINED
     .FunctionBind => function_bind(mut vm, call)?
     .FunctionText => function_text(mut vm, call)?
     .FunctionHasInstance => Value.boolean(ordinary_instance_of(mut vm, argument(vm, call, 0), call.receiver)?)
@@ -99,6 +99,13 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
     .JsonParse => json_parse(mut vm, call)?
     .JsonStringify => json_stringify(mut vm, call)?
     .RegExpConstructor => regexp_constructor(mut vm, call)?
+    .RegExpMethod => regexp_method(mut vm, call)?
+    .MatchNext => next_match(mut vm, call)?
+    .TextMatcher => text_matcher(mut vm, call)?
+    .TextExtra => text_extra(mut vm, call)?
+    .Uri => uri_function(mut vm, call)?
+    .ConsoleState => console_state(mut vm, call)?
+    .DatePrimitive => date_primitive(mut vm, call)?
     .RegExpExec => regexp_exec(mut vm, call)?
     .RegExpSource => regexp_source(mut vm, call)?
     .RegExpFlag => regexp_flag(mut vm, call)?

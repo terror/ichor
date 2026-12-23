@@ -361,3 +361,11 @@ priv fn parse_date(source: [u8], zone: f64) -> f64 {
   let year = if numbers[0] > 31.0 { numbers[0] } else { numbers[1] }
   clip_time(make_time(year, month, day, clock[0], clock[1], clock[2], 0.0) + offset * 60000.0)
 }
+
+priv fn date_primitive(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  require_object(mut vm, call.receiver, "Date.prototype[Symbol.toPrimitive]")?
+  let hint = argument(vm, call, 0)
+  let name = if hint.is_string() { std.text.from_utf8_lossy(vm.heap.text(hint)) } else { display(mut vm, hint) }
+  if !hint.is_string() || name != "string" && name != "default" && name != "number" { fail type_error(mut vm, "Invalid hint: $name") }
+  ordinary_primitive(mut vm, call.receiver, name != "number")?
+}

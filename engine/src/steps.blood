@@ -36,7 +36,7 @@ priv enum Step { Finish, Call, Next, Again }
 
 priv fn is_step(native: Native) -> bool {
   match native {
-    .ArrayEach | .ArraySort | .Walk | .Algebra => true
+    .ArrayEach | .ArraySort | .Walk | .Algebra | .Replace => true
     _ => false
   }
 }
@@ -80,6 +80,7 @@ priv fn step(mut vm: Vm, base: u64) -> Step fails { Throw } {
     .ArraySort => array_sort(mut vm, base, native.magic == 1)?
     .Walk => walk(mut vm, base, native.magic)?
     .Algebra => algebra(mut vm, base, native.magic)?
+    .Replace => replace(mut vm, base, native.magic)?
     _ => .Finish
   }
 }

@@ -1,0 +1,152 @@
+namespace ichor
+
+priv struct Column {
+  name: str
+  width: u64
+}
+
+priv fn label_of(mut vm: Vm, call: Call) -> str fails { Throw } {
+  let label = argument(vm, call, 0)
+  if label == UNDEFINED { return "default" }
+  std.text.from_utf8_lossy(to_utf8(mut vm, label)?)
+}
+
+priv fn write_text(mut vm: Vm, level: Level, text: str) {
+  let shown = Shown { parts: [] }
+  shown.add(.Plain, text)
+  write_line(mut vm, level, move shown)
+}
+
+priv fn console_state(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  match call.magic {
+    0 => console_table(mut vm, call)?
+    1 => {
+      if to_boolean(vm, argument(vm, call, 0)) { return UNDEFINED }
+      if call.count < 2 { write_text(mut vm, .Error, "Assertion failed") } else { log_after(mut vm, .Error, "Assertion failed:", call)? }
+    }
+    2 => {
+      let label = label_of(mut vm, call)?
+      let count = (vm.counts.get(label) ?? 0) + 1
+      vm.counts.insert(label.clone(), count)
+      write_text(mut vm, .Log, "$label: $count")
+    }
+    3 => {
+      let label = label_of(mut vm, call)?
+      vm.counts.insert(label, 0)
+    }
+    4 => {
+      let label = label_of(mut vm, call)?
+      vm.clocks.insert(label, vm.now)
+    }
+    _ => {
+      let label = label_of(mut vm, call)?
+      let started = vm.clocks.get(label) ?? {
+        write_text(mut vm, .Warn, "Timer '$label' does not exist")
+        return UNDEFINED
+      }
+      let elapsed = fixed_text(vm.now - started, 1)
+      if call.magic == 5 { log_after(mut vm, .Log, "$label: $elapsed ms", call)? } else {
+        write_text(mut vm, .Log, "$label: $elapsed ms")
+        let _ = vm.clocks.remove(label) ?? 0.0
+      }
+    }
+  }
+  UNDEFINED
+}
+
+priv fn log_after(mut vm: Vm, level: Level, prefix: str, call: Call) fails { Throw } {
+  let shown = Shown { parts: [] }
+  shown.add(.Plain, prefix)
+  for i in 1..std.num.max(call.count, 1) {
+    shown.add(.Plain, " ")
+    let value = argument(vm, call, i)
+    if value.is_string() { shown.add(.Plain, std.text.from_utf8_lossy(vm.heap.text(value))) } else { shown.append(inspect(mut vm, value, 4, 0)) }
+  }
+  write_line(mut vm, level, move shown)
+}
+
+priv fn width_of(text: str) -> u64 {
+  let width: u64 = 0
+  for byte in std.bytes.of_str(text) {
+    if byte & 0xc0 != 0x80 { width += 1 }
+  }
+  width
+}
+
+priv fn own_entries(mut vm: Vm, object: Value) -> Vec<(str, Value)> fails { Throw } {
+  let entries: Vec<(str, Value)> = []
+  for key in own_keys(mut vm, object.id()) {
+    if key.is_symbol() { continue }
+    if own_slot(mut vm, object.id(), key) is .Some(slot) && slot.flags & ENUMERABLE != 0 {
+      let name = vm.heap.key_text(key)
+      entries.push((std.text.from_utf8_lossy(vm.heap.text(name)), read_slot(mut vm, slot, object)?))
+    }
+  }
+  entries
+}
+
+priv fn cell_text(mut vm: Vm, value: Value) -> str {
+  let shown = inspect(mut vm, value, 1, 1)
+  let text = ""
+  for part in shown.parts { text.push(part.text) }
+  text
+}
+
+priv fn console_table(mut vm: Vm, call: Call) fails { Throw } {
+  let data = argument(vm, call, 0)
+  if !data.is_object() {
+    log_values(mut vm, .Log, call, 0)?
+    return
+  }
+  let columns: Vec<Column> = [Column { name: "(index)", width: 7 }]
+  let rows: Vec<Vec<str>> = []
+  for entry in own_entries(mut vm, data)? {
+    let row: Vec<str> = [entry.0.clone()]
+    columns[0].width = std.num.max(columns[0].width, width_of(entry.0))
+    let cells: Vec<(str, Value)> = if entry.1.is_object() { own_entries(mut vm, entry.1)? } else { [("Values", entry.1)] }
+    for cell in cells {
+      let text = cell_text(mut vm, cell.1)
+      let index = for i in 1..columns.len() { if columns[i].name == cell.0 { break i } } else {
+        columns.push(Column { name: cell.0.clone(), width: width_of(cell.0) })
+        columns.len() - 1
+      }
+      while row.len() <= index { row.push("") }
+      columns[index].width = std.num.max(columns[index].width, width_of(text))
+      row[index] = text
+    }
+    rows.push(row)
+  }
+  let names: Vec<str> = []
+  for column in columns { names.push(column.name.clone()) }
+  let text = table_rule(columns, "┌", "┬", "┐")
+  text.push(table_row(columns, names))
+  text.push(table_rule(columns, "├", "┼", "┤"))
+  for row in rows { text.push(table_row(columns, row)) }
+  let last = table_rule(columns, "└", "┴", "┘")
+  text.push(last[0..last.len() - 1])
+  write_text(mut vm, .Log, text)
+}
+
+priv fn table_rule(columns: Vec<Column>, left: str, middle: str, right: str) -> str {
+  let text = left.clone()
+  for i in 0..columns.len() {
+    if i > 0 { text.push(middle) }
+    text.push("─".repeat(columns[i].width + 2))
+  }
+  text.push(right)
+  text.push("\n")
+  text
+}
+
+priv fn table_row(columns: Vec<Column>, cells: Vec<str>) -> str {
+  let text = "│"
+  for i in 0..columns.len() {
+    let cell = if i < cells.len() { cells[i].clone() } else { "" }
+    text.push(" ")
+    text.push(cell)
+    text.push(" ".repeat(columns[i].width - width_of(cell) + 1))
+    text.push("│")
+  }
+  text.push("\n")
+  text
+}

@@ -55,8 +55,12 @@ priv fn to_primitive(mut vm: Vm, value: Value, hint: Hint) -> Value fails { Thro
     if !result.is_object() { return result }
     fail type_error(mut vm, "Cannot convert object to primitive value")
   }
+  ordinary_primitive(mut vm, value, hint == .String)?
+}
+
+priv fn ordinary_primitive(mut vm: Vm, value: Value, textual: bool) -> Value fails { Throw } {
   for i in 0..2 {
-    let method = if (i == 0) == (hint == .String) { vm.names.to_string } else { vm.names.value_of }
+    let method = if (i == 0) == textual { vm.names.to_string } else { vm.names.value_of }
     let function = get(mut vm, value, method)?
     if is_callable(vm, function) {
       let result = invoke(mut vm, function, value, [])?

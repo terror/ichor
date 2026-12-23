@@ -34,6 +34,14 @@ priv enum Native {
   Walk
   Algebra
   LegacyAccessor
+  Replace
+  RegExpMethod
+  MatchNext
+  TextMatcher
+  TextExtra
+  Uri
+  ConsoleState
+  DatePrimitive
   StringConstructor
   StringCodes
   String
@@ -105,6 +113,7 @@ priv struct Realm {
   async_function: Value = UNDEFINED
   promise: Value = UNDEFINED
   regexp: Value = UNDEFINED
+  match_iterator: Value = UNDEFINED
   date: Value = UNDEFINED
   weak_ref: Value = UNDEFINED
   collections: Vec<Value> = []
@@ -242,6 +251,8 @@ pub fn Vm.new() -> Vm {
     rejections: [],
     caches: [],
     staged: Call { callee: UNDEFINED, receiver: UNDEFINED, start: 0, count: 0 },
+    counts: Map.new(),
+    clocks: Map.new(),
     output: [],
     thrown: UNDEFINED,
     result: UNDEFINED,
@@ -370,6 +381,7 @@ priv fn build_realm(mut vm: Vm) {
   build_collections(mut vm)
   build_library(mut vm)
   build_walks(mut vm)
+  build_texts(mut vm)
   collect_roots(mut vm)
   run_prelude(mut vm)
   collect_roots(mut vm)
@@ -396,6 +408,42 @@ priv fn build_walks(mut vm: Vm) {
   methods(mut vm, set, SET_ALGEBRA, .Algebra)
   let iterator = vm.realm.iterator
   for i in 0..ITERATOR_WALKS.len() { method(mut vm, iterator, ITERATOR_WALKS[i].0, ITERATOR_WALKS[i].1, .Walk, i.to_u8() + 4) }
+}
+
+priv fn build_texts(mut vm: Vm) {
+  let string = vm.realm.string
+  methods(mut vm, string, TEXT_MATCHERS, .TextMatcher)
+  methods(mut vm, string, [("replace", 2), ("replaceAll", 2)], .Replace)
+  method(mut vm, string, "toWellFormed", 0, .TextExtra, 0)
+  method(mut vm, constructor_of(vm, string), "raw", 1, .TextExtra, 1)
+  for pair in [("trimLeft", "trimStart"), ("trimRight", "trimEnd")] {
+    let key = vm.heap.name(pair.1)
+    if vm.heap.own_property(string.id(), key) is .Some(slot) { hidden(mut vm, string, pair.0, slot.value) }
+  }
+  let regexp = vm.realm.regexp
+  methods(mut vm, regexp, REGEXP_METHODS, .RegExpMethod)
+  let _ = symbol_method(mut vm, regexp, SYMBOL_MATCH, "[Symbol.match]", 1, .RegExpMethod, 2)
+  let _ = symbol_method(mut vm, regexp, SYMBOL_MATCH_ALL, "[Symbol.matchAll]", 1, .RegExpMethod, 3)
+  let _ = symbol_method(mut vm, regexp, SYMBOL_SEARCH, "[Symbol.search]", 1, .RegExpMethod, 4)
+  let _ = symbol_method(mut vm, regexp, SYMBOL_SPLIT, "[Symbol.split]", 2, .RegExpMethod, 5)
+  let _ = symbol_method(mut vm, regexp, SYMBOL_REPLACE, "[Symbol.replace]", 2, .Replace, 2)
+  getter(mut vm, regexp, "flags", .RegExpMethod, 6)
+  let iterator = vm.realm.iterator
+  vm.realm.match_iterator = new_object(mut vm, iterator)
+  let iterator = vm.realm.match_iterator
+  method(mut vm, iterator, "next", 0, .MatchNext, 0)
+  tag(mut vm, iterator, "RegExp String Iterator")
+  let date = vm.realm.date
+  let convert = native(mut vm, "[Symbol.toPrimitive]", 1, .DatePrimitive, 0, false)
+  vm.heap.define(date.id(), Key.symbol(SYMBOL_TO_PRIMITIVE), convert, CONFIGURABLE)
+  let global = vm.realm.global
+  methods(mut vm, global, [("encodeURI", 1), ("encodeURIComponent", 1), ("decodeURI", 1), ("decodeURIComponent", 1)], .Uri)
+  if vm.heap.own_property(global.id(), vm.heap.name("console")) is .Some(slot) {
+    for entry in [("table", 0u8), ("assert", 1u8), ("count", 2u8), ("countReset", 3u8), ("time", 4u8), ("timeLog", 5u8), ("timeEnd", 6u8)] {
+      let function = native(mut vm, entry.0, 0, .ConsoleState, entry.1, false)
+      vm.heap.define(slot.value.id(), vm.heap.name(entry.0), function, DEFAULT_FLAGS)
+    }
+  }
 }
 
 priv fn collect_roots(mut vm: Vm) {
@@ -434,6 +482,7 @@ priv fn view_realm(vm: Vm) -> Vec<Value> {
     vm.realm.async_function,
     vm.realm.promise,
     vm.realm.regexp,
+    vm.realm.match_iterator,
     vm.realm.date,
     vm.realm.weak_ref,
     vm.realm.has_instance,

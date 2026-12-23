@@ -80,9 +80,13 @@ priv fn is_regexp(mut vm: Vm, value: Value) -> bool fails { Throw } {
 }
 
 priv fn regexp_exec(mut vm: Vm, call: Call) -> Value fails { Throw } {
-  let regexp = call.receiver
-  if kind_of(vm, regexp) != .RegExp { fail incompatible(mut vm, "RegExp.prototype.exec", regexp) }
+  if kind_of(vm, call.receiver) != .RegExp { fail incompatible(mut vm, "RegExp.prototype.exec", call.receiver) }
   let text = to_text(mut vm, argument(vm, call, 0))?
+  exec_regexp(mut vm, call.receiver, text)?
+}
+
+priv fn exec_regexp(mut vm: Vm, regexp: Value, text: Value) -> Value fails { Throw } {
+  if kind_of(vm, regexp) != .RegExp { fail incompatible(mut vm, "RegExp.prototype.exec", regexp) }
   let last = get(mut vm, regexp, vm.names.last_index)?
   let last = to_length(mut vm, last)?
   let index = vm.heap.objects[regexp.id().to_u64()].data

@@ -175,6 +175,8 @@ pub struct Vm {
   priv rejections: Vec<Value>
   priv caches: Vec<Cache>
   priv staged: Call
+  priv counts: Map<str, u64>
+  priv clocks: Map<str, f64>
   pub output: Vec<Line>
   priv thrown: Value
   priv result: Value
