@@ -506,11 +506,11 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
             let shape = vm.heap.objects[id].shape
             let cache = vm.caches[pc - 1]
             if cache.shape == shape {
-              if cache.holder == 0 {
+              if cache.holder == 0 || cache.holder != LEXICAL && cache.epoch == vm.heap.epoch {
                 vm.heap.set_slot(id, cache.slot.to_u64(), vm.stack[c])
                 continue
               }
-              if fits(vm, id, cache) && vm.heap.objects[id].extensible && !vm.heap.objects[id].watched {
+              if cache.holder == LEXICAL && fits(vm, id, cache) && vm.heap.objects[id].extensible && !vm.heap.objects[id].watched {
                 vm.heap.objects[id].shape = cache.slot
                 vm.heap.push_slot(id, vm.stack[c])
                 continue
@@ -600,11 +600,17 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
             }
           }
           let landing = vm.frames.list[index].route.landing()
+          let extras = vm.frames.list[index].extras.to_u64()
+          let start = if extras + vm.frames.list[index].amount.to_u64() == base { extras } else { base }
           let _ = pop_frame(mut vm)
           restore_realm(mut vm)
-          vm.top = base
-          if landing.delivery == .Register && enter_simple(mut vm, vm.stack[b], vm.stack[b + 1], b + 2, i.c.to_u64(), landing.dst) { break }
-          let _ = begin_call(mut vm, Call { callee: vm.stack[b], receiver: vm.stack[b + 1], start: b + 2, count: i.c.to_u64() }, landing)?
+          let callee = vm.stack[b]
+          let receiver = vm.stack[b + 1]
+          let count = i.c.to_u64()
+          for k in 0..count { vm.stack[start + k] = vm.stack[b + 2 + k] }
+          vm.top = start + count
+          if landing.delivery == .Register && enter_simple(mut vm, callee, receiver, start, count, landing.dst) { break }
+          let _ = begin_call(mut vm, Call { callee, receiver, start, count }, landing)?
           break
         }
         .NewObject => {
@@ -982,9 +988,7 @@ priv fn enter_simple(mut vm: Vm, callee: Value, receiver: Value, start: u64, cou
 @inline(always)
 priv fn push_simple(mut vm: Vm, code: u64, base: u64, start: u64, count: u64, callee: Value, target: Value, landing: Landing) {
   for i in 0..vm.program.codes[code].parameters.to_u64() { vm.stack[base + 1 + i] = if i < count { vm.stack[start + i] } else { UNDEFINED } }
-  let extras = vm.extras.len().to_u32()
-  let amount = if vm.program.codes[code].variadic { save_extras(mut vm, start, count) } else { 0 }
-  vm.frames.push(Frame { code: code.to_u32(), pc: vm.program.codes[code].entry, base: base.to_u32(), route: landing.route(), callee, target, extras, amount, realm: vm.current })
+  vm.frames.push(Frame { code: code.to_u32(), pc: vm.program.codes[code].entry, base: base.to_u32(), route: landing.route(), callee, target, extras: start.to_u32(), amount: count.to_u32(), realm: vm.current })
 }
 
 priv fn construct_simple(mut vm: Vm, callee: Value, start: u64, count: u64, dst: u16) -> bool {
@@ -1116,7 +1120,11 @@ priv fn set_cached(mut vm: Vm, object: Value, key: Key, value: Value, strict: bo
     let slot = vm.heap.shapes[shape.to_u64()].find(key)
     if slot != NOT_FOUND {
       if vm.heap.shapes[shape.to_u64()].properties[slot.to_u64()].flags & (ACCESSOR | WRITABLE) == WRITABLE {
-        if !vm.heap.shapes[shape.to_u64()].unique { vm.caches[pc] = Cache { shape, slot } }
+        let unique = vm.heap.shapes[shape.to_u64()].unique
+        if unique { vm.heap.objects[id].watched = true }
+        let cache = Cache { shape, slot, holder: if unique { object.id() } else { 0 }, epoch: vm.heap.epoch }
+        vm.caches[pc] = cache
+        vm.stubs[place] = Stub { key, cache }
         vm.heap.set_slot(id, slot.to_u64(), value)
         return
       }

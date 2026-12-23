@@ -40,7 +40,7 @@ priv fn create_generator(mut vm: Vm) -> bool fails { Throw } {
 priv fn park(mut vm: Vm, coroutine: u32, value: u16, mode: u16) {
   let id = coroutine.to_u64()
   if vm.frames.is_empty() { return }
-  let extras = std.slice.to_vec(frame_extras(vm, vm.frames.len() - 1))
+  let extras: Vec<Value> = if vm.program.codes[vm.frames.list[vm.frames.len() - 1].code.to_u64()].variadic { std.slice.to_vec(frame_extras(vm, vm.frames.len() - 1)) } else { [] }
   if pop_frame(mut vm) is .Some(frame) {
     let base = frame.base.to_u64()
     let registers = vm.program.codes[frame.code.to_u64()].registers.to_u64()
@@ -66,17 +66,17 @@ priv fn unpark(mut vm: Vm, coroutine: u32, landing: Landing, wrap: bool) fails {
   let taken = std.mem.replace(mut vm.coroutines[id].frame, Option<Frame>.None)
   if taken is .Some(frame) {
     let saved = std.mem.take(mut vm.coroutines[id].registers)
-    let base = vm.top
+    let extras = std.mem.take(mut vm.coroutines[id].extras)
+    let start = vm.top
+    let base = start + extras.len()
     ensure(mut vm, base + saved.len() + 1)
+    for i in 0..extras.len() { vm.stack[start + i] = extras[i] }
     for i in 0..saved.len() { vm.stack[base + i] = saved[i] }
     vm.top = base + saved.len()
     vm.coroutines[id].state = .Running
-    let extras = vm.extras.len().to_u32()
-    let restored = std.mem.take(mut vm.coroutines[id].extras)
-    vm.extras.append_copy(restored)
     let route = landing.route()
     route.wrap = if wrap { 1 } else { 0 }
-    vm.frames.push(Frame { code: frame.code, pc: frame.pc, base: base.to_u32(), route, callee: frame.callee, target: frame.target, coroutine, extras, amount: frame.amount, realm: frame.realm })
+    vm.frames.push(Frame { code: frame.code, pc: frame.pc, base: base.to_u32(), route, callee: frame.callee, target: frame.target, coroutine, extras: start.to_u32(), amount: extras.len().to_u32(), realm: frame.realm })
     enter_realm(mut vm, frame.realm)
     vm.pc = frame.pc.to_u64() - 1
   }
@@ -113,8 +113,8 @@ priv fn continue_coroutine(mut vm: Vm, coroutine: u32, mode: u8, value: Value, l
   let target = vm.coroutines[id].value
   let flag = vm.coroutines[id].mode
   let raw = vm.coroutines[id].raw
-  let base = vm.top
   unpark(mut vm, coroutine, landing, wrap)?
+  let base = vm.frames.list[vm.frames.len() - 1].base.to_u64()
   if mode == 1 && raw == 0 { fail throw_value(mut vm, value) }
   if target != NO_REGISTER { vm.stack[base + target.to_u64()] = value }
   if flag != NO_REGISTER { vm.stack[base + flag.to_u64()] = Value.integer(mode.to_i32()) }

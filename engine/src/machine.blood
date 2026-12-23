@@ -4,14 +4,18 @@ pub shareable service Machine {
   fn reserve(bytes: u64) -> u64
   fn release(address: u64, bytes: u64)
   fn install(address: u64, code: [u8])
-  fn run(address: u64, mut context: Context, mut stack: [Value], objects: [Object], mut slots: [Value], caches: [Cache], mut cells: [Value], ages: [u8], closures: [Closure], targets: [Target], addresses: [u64], mut frames: [Frame])
+  fn objects_at(objects: [Object]) -> u64
+  fn bytes_at(bytes: [u8]) -> u64
+  fn run(address: u64, mut context: Context, mut stack: [Value], mut slots: [Value], caches: [Cache], mut cells: [Value], ages: [u8], closures: [Closure], targets: [Target], addresses: [u64], mut frames: [Frame], lengths: [u32], stubs: [Stub], windows: [Window])
 }
 
 pub layer Interpreted: Machine {
   fn reserve(bytes: u64) -> u64 { 0 }
   fn release(address: u64, bytes: u64) {}
   fn install(address: u64, code: [u8]) {}
-  fn run(address: u64, mut context: Context, mut stack: [Value], objects: [Object], mut slots: [Value], caches: [Cache], mut cells: [Value], ages: [u8], closures: [Closure], targets: [Target], addresses: [u64], mut frames: [Frame]) {}
+  fn objects_at(objects: [Object]) -> u64 { 0 }
+  fn bytes_at(bytes: [u8]) -> u64 { 0 }
+  fn run(address: u64, mut context: Context, mut stack: [Value], mut slots: [Value], caches: [Cache], mut cells: [Value], ages: [u8], closures: [Closure], targets: [Target], addresses: [u64], mut frames: [Frame], lengths: [u32], stubs: [Stub], windows: [Window]) {}
 }
 
 priv const CODE_BYTES: u64 = 67_108_864
@@ -58,13 +62,27 @@ priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
   vm.context.record = index
   vm.context.landing = vm.current.to_u64()
   vm.context.global = vm.realm.global
-  vm.context.extras = vm.extras.len()
-  Machine.run(vm.code_start, mut vm.context, mut vm.stack, vm.heap.objects, mut vm.heap.slots, vm.caches, mut vm.heap.cells, vm.heap.cell_ages, vm.closures, vm.targets, vm.addresses, mut vm.frames.list)
+  if vm.context.objects == 0 || vm.heap.objects.len() > RESERVED_OBJECTS { vm.context.objects = Machine.objects_at(vm.heap.objects) }
+  while vm.windows.len() < vm.views.len() { vm.windows.push(Window {}) }
+  Machine.run(vm.code_start, mut vm.context, mut vm.stack, mut vm.heap.slots, vm.caches, mut vm.heap.cells, vm.heap.cell_ages, vm.closures, vm.targets, vm.addresses, mut vm.frames.list, vm.heap.lengths, vm.stubs, vm.windows)
   let index = vm.context.record
   vm.frames.count = index + 1
   vm.frames.list[index].pc = vm.context.pc.to_u32()
   vm.fuel = vm.context.fuel
+  let i = vm.program.instructions[vm.context.pc]
+  if i.op == .GetIndex || i.op == .SetIndex { open_window(mut vm, vm.stack[vm.frames.list[index].base.to_u64() + (if i.op == .GetIndex { i.b } else { i.a }).to_u64()]) }
   1
+}
+
+priv fn open_window(mut vm: Vm, value: Value) needs { Machine } {
+  if kind_of(vm, value) != .TypedArray { return }
+  let data = vm.heap.objects[value.id().to_u64()].data
+  if data >= vm.windows.len() || vm.windows[data].address != 0 { return }
+  let view = vm.views[data]
+  let buffer = view.buffer.to_u64()
+  if view.tracking || view.length == 0 || vm.buffers[buffer].resizable || vm.buffers[buffer].immutable || vm.buffers[buffer].memory != 0 { return }
+  if view.offset + view.length * element_size(view.element) > vm.buffers[buffer].bytes.len() { return }
+  vm.windows[data] = Window { address: Machine.bytes_at(vm.buffers[buffer].bytes) + view.offset, length: view.length, element: element_index(view.element).to_u32() }
 }
 
 priv fn install_machine_code(mut vm: Vm, code: u64) needs { Machine } {
@@ -78,7 +96,7 @@ priv fn install_machine_code(mut vm: Vm, code: u64) needs { Machine } {
     Machine.install(vm.code_start, bytes)
     vm.code_used = bytes.len()
   }
-  if build_machine_code(vm.program, code) is .Some(translation) {
+  if build_machine_code(vm.program, code, vm.names.length) is .Some(translation) {
     if vm.code_used + translation.code.len() > CODE_BYTES { return }
     let start = vm.code_start + vm.code_used
     Machine.install(start, translation.code)
@@ -89,7 +107,7 @@ priv fn install_machine_code(mut vm: Vm, code: u64) needs { Machine } {
     for i in 0..translation.entries.len() { vm.addresses[entry + i] = start + translation.entries[i].to_u64() }
     let source: view Code = vm.program.codes[code]
     vm.targets[code] = Target {
-      address: if is_plain(source) { start } else { 0 },
+      address: if source.simple { start } else { 0 },
       registers: source.registers,
       parameters: source.parameters,
       room: source.room,

@@ -49,11 +49,13 @@ pub fn utf16_units(source: [u8]) -> Vec<u16> {
 pub fn Heap.add_text(mut heap: Heap, move text: Text) -> u32 {
   heap.allocated += 64 + text.bytes.len() + text.units.len() * 2
   if heap.free_strings.try_pop() is .Some(id) {
+    heap.lengths[id.to_u64()] = text.length
     heap.strings[id.to_u64()] = text
     heap.young_strings.push(id)
     return id
   }
   let id = heap.strings.len().to_u32()
+  heap.lengths.push(text.length)
   heap.strings.push(text)
   heap.young_strings.push(id)
   id

@@ -290,7 +290,6 @@ pub linear struct Vm {
   priv rejections: Vec<Value>
   priv kept: Vec<Value> = []
   priv arguments_shape: u32 = 0
-  priv extras: Vec<Value> = []
   priv regexp_shape: u32 = 0
   priv match_shape: u32 = 0
   priv matcher: Matcher = Matcher {}
@@ -301,6 +300,7 @@ pub linear struct Vm {
   priv code_used: u64 = 0
   priv addresses: Vec<u64> = []
   priv targets: Vec<Target> = []
+  priv windows: Vec<Window> = []
   priv context: Context = Context {}
   priv stubs: Vec<Stub>
   priv staged: Call
@@ -347,8 +347,9 @@ pub struct Cache {
   prototype: Value = UNDEFINED
 }
 
+@repr(C)
 @derive(Copy)
-priv struct Stub {
+pub struct Stub {
   key: Key = Key.name(0)
   cache: Cache = Cache {}
 }
@@ -504,22 +505,13 @@ priv fn spread_call(mut vm: Vm, callee: Value, receiver: Value, list: Value, tar
   Call { callee, receiver, start, count, target }
 }
 
-priv fn save_extras(mut vm: Vm, start: u64, count: u64) -> u32 {
-  for i in 0..count { vm.extras.push(vm.stack[start + i]) }
-  count.to_u32()
-}
-
 priv fn frame_extras(vm: Vm, index: u64) -> [Value] {
   let start = vm.frames.list[index].extras.to_u64()
-  vm.extras[start..start + vm.frames.list[index].amount.to_u64()]
+  vm.stack[start..start + vm.frames.list[index].amount.to_u64()]
 }
 
 @inline
-priv fn pop_frame(mut vm: Vm) -> Option<Frame> {
-  let frame = vm.frames.try_pop() ?? return .None
-  if frame.amount > 0 { vm.extras.truncate(frame.extras.to_u64()) }
-  .Some(frame)
-}
+priv fn pop_frame(mut vm: Vm) -> Option<Frame> { vm.frames.try_pop() }
 
 priv fn enter_closure(mut vm: Vm, call: Call, landing: Landing) -> bool fails { Throw } {
   let id = call.callee.id().to_u64()
@@ -548,11 +540,9 @@ priv fn enter_closure(mut vm: Vm, call: Call, landing: Landing) -> bool fails { 
   } else {
     to_object(mut vm, call.receiver)?
   }
-  let base = vm.top
+  let base = std.num.max(vm.top, call.start + call.count)
   let registers = vm.program.codes[code].registers.to_u64()
   ensure(mut vm, base + registers + 1)
-  let extras = vm.extras.len().to_u32()
-  let amount = if vm.program.codes[code].variadic { save_extras(mut vm, call.start, call.count) } else { 0 }
   vm.stack[base] = receiver
   let parameters = vm.program.codes[code].parameters.to_u64()
   for i in 0..parameters {
@@ -573,8 +563,8 @@ priv fn enter_closure(mut vm: Vm, call: Call, landing: Landing) -> bool fails { 
     callee: call.callee,
     target: call.target,
     coroutine,
-    extras,
-    amount,
+    extras: call.start.to_u32(),
+    amount: call.count.to_u32(),
     realm,
   })
   true

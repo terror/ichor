@@ -9,6 +9,7 @@ pub const HIDDEN_FLAGS: u8 = 5
 
 pub const NOT_FOUND: u32 = 0xffff_ffff
 
+@repr(C)
 @derive(Copy, Eq, Hash)
 pub struct Key { pub bits: u64 }
 

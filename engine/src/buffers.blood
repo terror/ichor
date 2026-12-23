@@ -69,6 +69,7 @@ priv fn new_view(mut vm: Vm, kind: ObjectKind, prototype: Value, buffer: Value, 
     tracking: length is .None,
   }
   let data = if vm.free_views.try_pop() is .Some(id) {
+    if id.to_u64() < vm.windows.len() { vm.windows[id.to_u64()] = Window {} }
     vm.views[id.to_u64()] = view
     id.to_u64()
   } else {
@@ -304,6 +305,7 @@ priv fn buffer_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
       if resizable && size > limit || size > MAX_BUFFER { fail range_error(mut vm, "Array buffer allocation failed") }
       let bytes = std.mem.take(mut vm.buffers[buffer].bytes)
       vm.buffers[buffer].detached = true
+      vm.windows.clear()
       let prototype = vm.realm.array_buffer
       let result = new_buffer(mut vm, prototype, move bytes)
       let index = buffer_of(vm, result)

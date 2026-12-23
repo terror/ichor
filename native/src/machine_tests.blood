@@ -12,6 +12,43 @@ function foo(n, values, object) {
   return [total, values.join(), object.bar, NaN === NaN, 1 / (0 * -n), 2147483647 + n].join(' ');
 }
 console.log(foo(9, [1, 2.5, -0, 4], { bar: 1 }));
+
+function bar(kind, value) {
+  const list = new kind(2);
+  for (let i = 0; i < 3; i++) list[i] = value * -i;
+  return [list[0], list[1], list[2], list.length].join();
+}
+for (const kind of [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float16Array, Float32Array, Float64Array]) {
+  console.log(kind.name, bar(kind, 40000), bar(kind, 0.75));
+}
+
+function baz(i) {
+  this.one = i;
+  if (i & 1) this.two = -i;
+  this.three = arguments.length;
+}
+let bob = 0;
+for (let i = 0; i < 9; i++) {
+  const foo = new baz(i, i);
+  const text = 'x'.repeat(i & 1);
+  bob += foo.one + foo.three + text.length + [i].length + (text ? 1 : 0) + (0.5 - i | 0) + (i / 2 == 1) + (text === 'y');
+}
+console.log(bob);
+"""
+
+priv const EXPECTED: str = """
+48 -9.875,-4.875,-7,-7.5 4 false -Infinity 2147483656
+Int8Array 0,-64,,2 0,0,,2
+Uint8Array 0,192,,2 0,0,,2
+Uint8ClampedArray 0,0,,2 0,0,,2
+Int16Array 0,25536,,2 0,0,,2
+Uint16Array 0,25536,,2 0,0,,2
+Int32Array 0,-40000,,2 0,0,,2
+Uint32Array 0,4294927296,,2 0,0,,2
+Float16Array 0,-40000,,2 0,-0.75,,2
+Float32Array 0,-40000,,2 0,-0.75,,2
+Float64Array 0,-40000,,2 0,-0.75,,2
+44
 """
 
 priv fn run(compiled: bool) -> str needs { ichor.Machine } {
@@ -23,6 +60,7 @@ priv fn run(compiled: bool) -> str needs { ichor.Machine } {
   let output = ""
   for line in vm.take_output() {
     for part in line.parts { output.push(part.text) }
+    output.push("\n")
   }
   vm.release_code()
   vm.close()
@@ -31,8 +69,7 @@ priv fn run(compiled: bool) -> str needs { ichor.Machine } {
 
 test "machine code matches the interpreter" {
   provide { std.Unsafe } { provide { ichor.Machine = Native } {
-    let expected = run(false)
-    assert expected == "48 -9.875,-4.875,-7,-7.5 4 false -Infinity 2147483656"
-    assert run(supported()) == expected
+    assert run(false) == "$EXPECTED\n"
+    assert run(supported()) == "$EXPECTED\n"
   } }
 }

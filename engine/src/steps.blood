@@ -66,7 +66,7 @@ priv fn build_steps(mut vm: Vm) {
 
 priv fn enter_step(mut vm: Vm, call: Call, landing: Landing) -> bool fails { Throw } {
   if vm.frames.len() >= MAX_FRAMES { fail range_error(mut vm, "Maximum call stack size exceeded") }
-  let base = vm.top
+  let base = std.num.max(vm.top, call.start + call.count)
   let registers = STEP_REGISTERS.to_u64()
   ensure(mut vm, base + registers + 1)
   let first = argument(vm, call, 0)
@@ -85,15 +85,13 @@ priv fn enter_step(mut vm: Vm, call: Call, landing: Landing) -> bool fails { Thr
   let native = vm.natives[data].id
   let realm = vm.natives[data].realm
   enter_realm(mut vm, realm)
-  let extras = vm.extras.len().to_u32()
-  let amount = if native == .PromiseTry || native == .AtomicsWait { save_extras(mut vm, call.start, call.count) } else { 0 }
   let coroutine: u32 = if native == .FromAsync || native == .DisposeAsync {
     let promise = new_promise(mut vm)
     add_coroutine(mut vm, Coroutine { state: .Running, promise })
   } else {
     0
   }
-  vm.frames.push(Frame { code: step_code(native), pc: 0, base: base.to_u32(), route: landing.route(), callee: call.callee, target: call.target, coroutine, extras, amount, realm })
+  vm.frames.push(Frame { code: step_code(native), pc: 0, base: base.to_u32(), route: landing.route(), callee: call.callee, target: call.target, coroutine, extras: call.start.to_u32(), amount: call.count.to_u32(), realm })
   true
 }
 

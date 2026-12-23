@@ -4,13 +4,15 @@ pub shareable extern service Memory {
   fn mmap(hint: u64, bytes: u64, protection: i32, flags: i32, descriptor: i32, offset: u64) -> u64 = "mmap";
   fn munmap(address: u64, bytes: u64) -> i32 = "munmap";
   fn copy(target: u64, source: [u8]) -> u64 = "memcpy";
+  fn objects_at(objects: [ichor.Object], count: u64) -> u64 = "memset";
+  fn bytes_at(bytes: [u8], count: u64) -> u64 = "memset";
   fn protect(enabled: i32) = "pthread_jit_write_protect_np";
   fn invalidate(address: u64, bytes: u64) = "sys_icache_invalidate";
 }
 
 pub shareable extern service Code {
   @indirect
-  fn enter(address: u64, mut context: ichor.Context, mut stack: [ichor.Value], objects: [ichor.Object], mut slots: [ichor.Value], caches: [ichor.Cache], mut cells: [ichor.Value], ages: [u8], closures: [ichor.Closure], targets: [ichor.Target], addresses: [u64], mut frames: [ichor.Frame]);
+  fn enter(address: u64, mut context: ichor.Context, mut stack: [ichor.Value], mut slots: [ichor.Value], caches: [ichor.Cache], mut cells: [ichor.Value], ages: [u8], closures: [ichor.Closure], targets: [ichor.Target], addresses: [u64], mut frames: [ichor.Frame], lengths: [u32], stubs: [ichor.Stub], windows: [ichor.Window]);
 }
 
 priv const PROTECTION: i32 = 7
@@ -36,7 +38,9 @@ pub layer Native: ichor.Machine needs { Code, Memory } {
       Memory.invalidate(address, code.len())
     }
   }
-  fn run(address: u64, mut context: ichor.Context, mut stack: [ichor.Value], objects: [ichor.Object], mut slots: [ichor.Value], caches: [ichor.Cache], mut cells: [ichor.Value], ages: [u8], closures: [ichor.Closure], targets: [ichor.Target], addresses: [u64], mut frames: [ichor.Frame]) {
-    Code.enter(address, mut context, mut stack, objects, mut slots, caches, mut cells, ages, closures, targets, addresses, mut frames)
+  fn objects_at(objects: [ichor.Object]) -> u64 { Memory.objects_at(objects, 0) }
+  fn bytes_at(bytes: [u8]) -> u64 { Memory.bytes_at(bytes, 0) }
+  fn run(address: u64, mut context: ichor.Context, mut stack: [ichor.Value], mut slots: [ichor.Value], caches: [ichor.Cache], mut cells: [ichor.Value], ages: [u8], closures: [ichor.Closure], targets: [ichor.Target], addresses: [u64], mut frames: [ichor.Frame], lengths: [u32], stubs: [ichor.Stub], windows: [ichor.Window]) {
+    Code.enter(address, mut context, mut stack, mut slots, caches, mut cells, ages, closures, targets, addresses, mut frames, lengths, stubs, windows)
   }
 }

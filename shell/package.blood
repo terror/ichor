@@ -5,5 +5,5 @@ Package {
   entry: "ichor.shell.main"
   deps: [Dep { name: "ichor", caps: [] }, Dep { name: "ichor.locales", caps: [] }, Dep { name: "ichor.native", caps: [], allow_ffi: true }, Dep { name: "ichor.syntax", caps: [] }]
   caps: [.Clock, .Env, .Fs, .Stdio]
-  ffi: Ffi { symbols: ["@indirect", "memcpy", "mmap", "munmap", "pthread_jit_write_protect_np", "sys_icache_invalidate"] }
+  ffi: Ffi { symbols: ["@indirect", "memcpy", "memset", "mmap", "munmap", "pthread_jit_write_protect_np", "sys_icache_invalidate"] }
 }

@@ -4,5 +4,5 @@ Package {
   src: "src"
   deps: [Dep { name: "ichor", caps: [] }]
   caps: []
-  ffi: Ffi { symbols: ["@indirect", "memcpy", "mmap", "munmap", "pthread_jit_write_protect_np", "sys_icache_invalidate"] }
+  ffi: Ffi { symbols: ["@indirect", "memcpy", "memset", "mmap", "munmap", "pthread_jit_write_protect_np", "sys_icache_invalidate"] }
 }
