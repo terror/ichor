@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+target=$1
+
+cd "$(dirname "$0")/.."
+
+version=$(sed -n 's/^  version: "\(.*\)"$/\1/p' shell/package.blood)
+name=ichor-$version-$target
+
+rm -rf vendor/package
+mkdir -p "vendor/package/$name"
+
+blood build ichor.shell.main -o vendor/package/ichor
+
+test "$(./vendor/package/ichor --version)" = "ichor $version"
+
+echo 'console.log([1.5, 2].map((x) => x * 2).join(), (1234.5).toLocaleString("de"))' > vendor/package/smoke.js
+
+test "$(./vendor/package/ichor vendor/package/smoke.js)" = '3,4 1.234,5'
+
+cp vendor/package/ichor CHANGELOG.md LICENSE README.md "vendor/package/$name"
+tar -czf "vendor/package/$name.tar.gz" -C vendor/package "$name"

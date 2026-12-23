@@ -3,10 +3,30 @@ namespace ichor.shell
 test "programs run" {
   let source = "console.group('foo'); setTimeout(() => { console.log('bar'); throw 1 }, 5)"
   provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Fs.Empty, std.sys.Stdio.Capture } {
-    let status = run_source(std.bytes.of_str(source), "baz", false) ?? 2
+    let status = run_source(std.bytes.of_str(source), "baz", false, true) ?? 2
     assert status == 1
     assert std.sys.Stdio.Capture.stdout_text()? == "foo\n  bar\n"
     assert std.sys.Stdio.Capture.stderr_text()? == "Uncaught 1\n"
     assert std.sys.Clock.Test.reading() >= 5_000_000
   } }
+}
+
+test "arguments are read" {
+  let cases: [([str; 4], Option<Action>); 10] = [
+    (["", "", "", ""], .None),
+    (["--help", "", "", ""], .Some(.Help)),
+    (["--version", "", "", ""], .Some(.Version)),
+    (["foo", "", "", ""], .Some(.Run { path: "foo", module: false, compiles: true })),
+    (["run", "foo", "", ""], .Some(.Run { path: "foo", module: false, compiles: true })),
+    (["run", "--module", "--no-jit", "foo"], .Some(.Run { path: "foo", module: true, compiles: false })),
+    (["parse", "--module", "foo", ""], .Some(.Parse { path: "foo", module: true })),
+    (["parse", "--no-jit", "foo", ""], .None),
+    (["run", "", "", ""], .None),
+    (["--foo", "bar", "", ""], .None),
+  ]
+  for (given, expected) in cases {
+    let arguments: Vec<str> = []
+    for argument in given { if !argument.is_empty() { arguments.push(argument.clone()) } }
+    assert read_action(arguments) == expected
+  }
 }

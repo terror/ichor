@@ -179,6 +179,23 @@ generate-check: generate
 lint:
   blood lint
 
+[group: 'release']
+package target:
+  ./bin/package {{ target }}
+
+[group: 'release']
+publish:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  version=$(sed -n 's/^  version: "\(.*\)"$/\1/p' shell/package.blood)
+  test "$(git branch --show-current)" = master
+  test -z "$(git status --porcelain)"
+  git fetch origin master
+  test "$(git rev-parse HEAD)" = "$(git rev-parse origin/master)"
+  grep -q "^## \[$version\]" CHANGELOG.md
+  git tag -a "$version" -m "Release $version"
+  git push origin "$version"
+
 [group: 'test']
 stress *paths='language built-ins annexB intl402 staging harness': fetch-test262
   blood build ichor.test262.main -o vendor/ichor-test262

@@ -1,6 +1,38 @@
 namespace ichor.shell
 
-priv const USAGE: str = "usage: ichor run [--module] PATH\n       ichor parse [--module] PATH"
+priv const VERSION: str = "0.1.0"
+
+priv const USAGE: str = """
+  usage: ichor [run] [--module] [--no-jit] PATH
+         ichor parse [--module] PATH
+         ichor --help
+         ichor --version
+  """
+
+@derive(Eq, std.Show)
+priv enum Action {
+  Help
+  Parse { path: str, module: bool }
+  Run { path: str, module: bool, compiles: bool }
+  Version
+}
+
+priv fn read_action(arguments: [str]) -> Option<Action> {
+  let count = arguments.len()
+  if count == 0 { return .None }
+  if count == 1 && (arguments[0] == "--help" || arguments[0] == "-h") { return .Some(.Help) }
+  if count == 1 && (arguments[0] == "--version" || arguments[0] == "-V") { return .Some(.Version) }
+  let parses = arguments[0] == "parse"
+  let first: u64 = if parses || arguments[0] == "run" { 1 } else { 0 }
+  if first == count || arguments[count - 1].starts_with("-") { return .None }
+  let module = false
+  let compiles = true
+  for argument in arguments[first..count - 1] {
+    if argument == "--module" { module = true } else if argument == "--no-jit" && !parses { compiles = false } else { return .None }
+  }
+  let path = arguments[count - 1].clone()
+  .Some(if parses { .Parse { path, module } } else { .Run { path, module, compiles } })
+}
 
 priv fn parse_file(path: str, kind: ichor.syntax.SourceKind) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
   let source = std.sys.Fs.read(path)?
@@ -14,13 +46,20 @@ priv fn parse_file(path: str, kind: ichor.syntax.SourceKind) -> u8 needs { std.s
 }
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-  let arguments = std.os.args()
-  let module = arguments.len() == 3 && arguments[1] == "--module"
-  if arguments.len() == 2 || module {
-    let path = arguments[arguments.len() - 1]
-    if arguments[0] == "parse" { return parse_file(path, if module { .Module } else { .Script })? }
-    if arguments[0] == "run" { return provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native } { run_source(std.sys.Fs.read(path)?, path, module)? } } }
+  match read_action(std.os.args()) {
+    .Some(.Help) => {
+      std.sys.Stdio.write_out("$USAGE\n")?
+      0
+    }
+    .Some(.Parse { path, module }) => parse_file(path, if module { .Module } else { .Script })?
+    .Some(.Run { path, module, compiles }) => provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native } { run_source(std.sys.Fs.read(path)?, path, module, compiles)? } }
+    .Some(.Version) => {
+      std.sys.Stdio.write_out("ichor $VERSION\n")?
+      0
+    }
+    .None => {
+      std.sys.Stdio.eprintln(USAGE)
+      2
+    }
   }
-  std.sys.Stdio.eprintln(USAGE)
-  2
 }

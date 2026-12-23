@@ -1,0 +1,93 @@
+name: Release
+
+on:
+  push:
+    tags:
+    - '*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  BLOOD_VERSION: 0.0.19
+
+jobs:
+  package:
+    strategy:
+      matrix:
+        include:
+        - target: aarch64-apple-darwin
+          os: macos-latest
+        - target: aarch64-unknown-linux-gnu
+          os: ubuntu-22.04-arm
+        - target: x86_64-unknown-linux-gnu
+          os: ubuntu-22.04
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: extractions/setup-just@v3
+
+    - name: Install Blood
+      run: |
+        curl -fsSLO "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
+        sh install.sh --version "$BLOOD_VERSION"
+        rm install.sh
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+    - name: Test
+      run: just test
+
+    - name: Package
+      env:
+        TARGET: ${{ matrix.target }}
+      run: |
+        just package "$TARGET"
+
+        if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+          [[ "$(./vendor/package/ichor --version)" == "ichor $GITHUB_REF_NAME" ]]
+        fi
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: ${{ matrix.target }}
+        path: vendor/package/*.tar.gz
+        if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: actions/download-artifact@v4
+      with:
+        path: packages
+        merge-multiple: true
+
+    - name: Publish
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        awk -v version="$GITHUB_REF_NAME" '
+          /^## \[/ { found = index($0, "## [" version "]") == 1; next }
+          found
+        ' CHANGELOG.md > notes.md
+
+        [[ -s notes.md ]]
+
+        cd packages
+        sha256sum *.tar.gz > SHA256SUMS
+        gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file ../notes.md --verify-tag ./*.tar.gz SHA256SUMS
