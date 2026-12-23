@@ -54,3 +54,14 @@ test "keys are ordered by index, then insertion" {
   heap.define(foo, Key.index(1), TRUE, DEFAULT_FLAGS)
   assert heap.own_keys(foo) == [Key.index(1), Key.index(9), Key.index(900000), name]
 }
+
+test "capacity changes when a table moves" {
+  let heap = Heap.new()
+  let first = heap.capacity()
+  for _ in 0..1000 { heap.add_object(Object { kind: .Ordinary }) }
+  let second = heap.capacity()
+  for _ in 0..1000 { heap.add_cell(UNDEFINED) }
+  let third = heap.capacity()
+  for _ in 0..1000 { heap.add_text(Text { length: 0, bytes: [], units: [] }) }
+  assert first < second && second < third && third < heap.capacity()
+}

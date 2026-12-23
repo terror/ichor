@@ -137,8 +137,9 @@ priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
     let address = if vm.natives[vm.routes.len()].id == .FunctionCall { FORWARDS } else if vm.natives[vm.routes.len()].id == .FunctionApply { APPLIES } else if routine < vm.routines.len() { vm.routines[routine] } else { 0 }
     vm.routes.push(address)
   }
-  let size = vm.routes.len() + vm.caches.len() + vm.addresses.len() + vm.targets.len() + vm.windows.len() + vm.spare.len() + vm.decimals.len()
-  if size != vm.located || vm.current != vm.located_realm || vm.heap.is_crowded() || vm.closures.len() > RESERVED_CLOSURES {
+  let capacity = if std.os.target() is .Windows || vm.heap.is_crowded() || vm.closures.len() > RESERVED_CLOSURES { vm.heap.capacity() + vm.closures.cap() } else { 0 }
+  let size = vm.routes.len() + vm.caches.len() + vm.addresses.len() + vm.targets.len() + vm.windows.len() + vm.spare.len() + vm.decimals.len() + capacity
+  if size != vm.located || vm.current != vm.located_realm {
     vm.located = size
     vm.located_realm = vm.current
     locate_tables(mut vm)

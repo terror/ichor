@@ -189,6 +189,8 @@ pub fn Heap.new() -> Heap {
 
 pub fn Heap.is_crowded(heap: Heap) -> bool { heap.objects.len() > RESERVED_OBJECTS || heap.cell_ages.len() > RESERVED_CELLS || heap.lengths.len() > RESERVED_STRINGS }
 
+pub fn Heap.capacity(heap: Heap) -> u64 { heap.objects.cap() + heap.cell_ages.cap() + heap.lengths.cap() + heap.places.cap() + heap.halves.cap() + heap.aliases.cap() }
+
 pub fn Heap.reserve(mut heap: Heap) {
   if std.os.target() is .Wasm || std.os.target() is .Windows { return }
   heap.slots.reserve(RESERVED_SLOTS)
