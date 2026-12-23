@@ -1,3 +1,3 @@
 Workspace {
-  members: ["engine", "shell", "syntax", "test262", "wasm"]
+  members: ["engine", "locales", "shell", "syntax", "test262", "wasm"]
 }

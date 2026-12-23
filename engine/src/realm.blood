@@ -152,6 +152,11 @@ priv enum Native {
   TemporalStatic
   TemporalCall
   TemporalNow
+  IntlConstructor
+  IntlStatic
+  IntlSupported
+  LocaleGet
+  LocaleCall
   DateGet
   DateSet
   DateText
@@ -211,6 +216,7 @@ priv struct Realm {
   disposables: Vec<Value> = []
   errors: Vec<Value> = []
   temporals: Vec<Value> = []
+  intls: Vec<Value> = []
   types: Vec<Value> = []
   has_instance: Value = UNDEFINED
   array_values: Value = UNDEFINED
@@ -350,6 +356,10 @@ pub fn Vm.new() -> Vm {
     clusters: Vec.new_linear(),
     views: [],
     free_views: [],
+    locale: "en-US",
+    locales: "",
+    intls: [],
+    free_intls: [],
     temporals: [],
     free_temporals: [],
     periods: [],
@@ -722,6 +732,7 @@ priv fn view_realm(realm: Realm) -> Vec<Value> {
   for value in realm.disposables { values.push(value) }
   for value in realm.errors { values.push(value) }
   for value in realm.temporals { values.push(value) }
+  for value in realm.intls { values.push(value) }
   for value in realm.typed_arrays { values.push(value) }
   for value in realm.typed_constructors { values.push(value) }
   for value in realm.types { values.push(value) }
@@ -1006,6 +1017,7 @@ priv fn build_library(mut vm: Vm) {
   methods(mut vm, prototype, DATE_TEXTS, .DateText)
   method(mut vm, prototype, "toTemporalInstant", 0, .DateInstant, 0)
   build_temporal(mut vm)
+  build_intl(mut vm)
   let console = plain_object(mut vm)
   hidden(mut vm, global, "console", console)
   tag(mut vm, console, "console")

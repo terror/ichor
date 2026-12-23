@@ -41,5 +41,5 @@ test "syntax verdicts" {
   assert check_syntax("foo bar") is .Fail(_)
   assert check_syntax("/*---\nnegative:\n  phase: parse\n---*/ foo bar") is .Pass
   assert check_syntax("/*---\nnegative:\n  phase: parse\n---*/ foo") is .Fail(_)
-  assert check_syntax("/*---\nfeatures: [Intl.Locale-info]\n---*/ @foo") is .Skip
+  assert check_syntax("/*---\nfeatures: [Intl.NumberFormat-v3]\n---*/ @foo") is .Skip
 }

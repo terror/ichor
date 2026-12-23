@@ -46,6 +46,7 @@ pub enum ObjectKind {
   DisposableStack
   AsyncDisposableStack
   Temporal
+  Intl
   Free
 }
 

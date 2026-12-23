@@ -14,10 +14,7 @@ pub struct Metadata {
 
 pub fn Metadata.has(metadata: Metadata, flag: str) -> bool { metadata.flags.contains(flag) }
 
-priv const PROPOSALS: [str; 2] = [
-  "Intl.Locale-info",
-  "Intl.NumberFormat-v3",
-]
+priv const PROPOSALS: [str; 1] = ["Intl.NumberFormat-v3"]
 
 pub fn Metadata.is_proposal(metadata: Metadata) -> bool {
   for feature in metadata.features {

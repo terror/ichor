@@ -1,0 +1,199 @@
+namespace ichor
+
+priv const LOCALE_GETTERS: [str; 12] = [
+  "baseName",
+  "calendar",
+  "caseFirst",
+  "collation",
+  "firstDayOfWeek",
+  "hourCycle",
+  "language",
+  "numberingSystem",
+  "numeric",
+  "region",
+  "script",
+  "variants",
+]
+
+priv const LOCALE_KEYS: [str; 12] = ["", "ca", "kf", "co", "fw", "hc", "", "nu", "kn", "", "", ""]
+
+priv const LOCALE_METHODS: [(str, u32); 10] = [
+  ("maximize", 0),
+  ("minimize", 0),
+  ("toString", 0),
+  ("getCalendars", 0),
+  ("getCollations", 0),
+  ("getHourCycles", 0),
+  ("getNumberingSystems", 0),
+  ("getTextInfo", 0),
+  ("getTimeZones", 0),
+  ("getWeekInfo", 0),
+]
+
+priv const WEEK_NAMES: [str; 8] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+priv fn locale_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let source = argument(vm, call, 0)
+  if !source.is_string() && !source.is_object() { fail type_error(mut vm, "A locale must be a string or an object") }
+  let tag = if locale_of(vm, source) is .Some(tag) { tag } else {
+    let text = std.text.from_utf8_lossy(to_utf8(mut vm, source)?)
+    let options = argument(vm, call, 1)
+    if parse_tag(text) is .None {
+      let _ = coerce_options(mut vm, options)?
+    }
+    require_tag(mut vm, text)?
+  }
+  let options = coerce_options(mut vm, argument(vm, call, 1))?
+  update_language(mut vm, mut tag, options)?
+  if read_type_option(mut vm, options, "calendar")? is .Some(value) { set_keyword(mut tag, "ca", canonical_type(vm, "ca", value)) }
+  if read_type_option(mut vm, options, "collation")? is .Some(value) { set_keyword(mut tag, "co", canonical_type(vm, "co", value)) }
+  if read_text_option(mut vm, options, "firstDayOfWeek")? is .Some(value) {
+    let value = if value.len() == 1 && value.byte(0) >= '0' && value.byte(0) <= '7' { WEEK_NAMES[(value.byte(0) - '0').to_u64()].clone() } else { value }
+    if !is_type(ascii_lower(std.bytes.of_str(value))) { fail range_error(mut vm, "Invalid firstDayOfWeek: $value") }
+    set_keyword(mut tag, "fw", canonical_type(vm, "fw", value))
+  }
+  let hours = read_word(mut vm, options, "hourCycle", ["h11", "h12", "h23", "h24"], "")?
+  if !hours.is_empty() { set_keyword(mut tag, "hc", hours) }
+  let first = read_word(mut vm, options, "caseFirst", ["upper", "lower", "false"], "")?
+  if !first.is_empty() { set_keyword(mut tag, "kf", first) }
+  if read_boolean_option(mut vm, options, "numeric")? is .Some(numeric) { set_keyword(mut tag, "kn", if numeric { "" } else { "false" }) }
+  if read_type_option(mut vm, options, "numberingSystem")? is .Some(value) { set_keyword(mut tag, "nu", canonical_type(vm, "nu", value)) }
+  let prototype = intl_prototype(mut vm, call)?
+  wrap_intl(mut vm, prototype, .Locale(tag))
+}
+
+priv fn update_language(mut vm: Vm, mut tag: LocaleTag, options: Value) fails { Throw } {
+  let language = read_text_option(mut vm, options, "language")?
+  if language is .Some(text) {
+    if !is_language(ascii_lower(std.bytes.of_str(text))) { fail range_error(mut vm, "Invalid language: $text") }
+  }
+  let script = read_text_option(mut vm, options, "script")?
+  if script is .Some(text) {
+    if !is_script(ascii_lower(std.bytes.of_str(text))) { fail range_error(mut vm, "Invalid script: $text") }
+  }
+  let territory = read_text_option(mut vm, options, "region")?
+  if territory is .Some(text) {
+    if !is_region(ascii_lower(std.bytes.of_str(text))) { fail range_error(mut vm, "Invalid region: $text") }
+  }
+  let variants = read_text_option(mut vm, options, "variants")?
+  if variants is .Some(text) {
+    let parts = ascii_lower(std.bytes.of_str(text)).split("-")
+    for i in 0..parts.len() {
+      if !is_variant(parts[i]) || parts.slice(0, i).contains(parts[i]) { fail range_error(mut vm, "Invalid variants: $text") }
+    }
+    tag.variants = parts
+  }
+  if language is .Some(text) { tag.language = ascii_lower(std.bytes.of_str(text)) }
+  if script is .Some(text) { tag.script = title_case(ascii_lower(std.bytes.of_str(text))) }
+  if territory is .Some(text) { tag.territory = ascii_upper(text) }
+  canonicalize_language(vm, mut tag)
+}
+
+priv fn require_locale(mut vm: Vm, value: Value) -> LocaleTag fails { Throw } {
+  locale_of(vm, value) ?? fail incompatible(mut vm, "Intl.Locale", value)
+}
+
+priv fn locale_get(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let tag = require_locale(mut vm, call.receiver)?
+  let index = call.magic.to_u64()
+  let text = match LOCALE_GETTERS[index] {
+    "baseName" => base_text(tag)
+    "language" => tag.language.clone()
+    "script" => tag.script.clone()
+    "region" => tag.territory.clone()
+    "variants" => std.text.join(tag.variants, "-")
+    "numeric" => { return Value.boolean((keyword_of(tag, "kn") ?? "false").is_empty()) }
+    _ => {
+      let value = keyword_of(tag, LOCALE_KEYS[index]) ?? { return UNDEFINED }
+      return vm.heap.string(value)
+    }
+  }
+  if text.is_empty() { UNDEFINED } else { vm.heap.string(text) }
+}
+
+priv fn region_of_subdivision(tag: LocaleTag, key: str) -> str {
+  let value = keyword_of(tag, key) ?? ""
+  let length: u64 = if !value.is_empty() && is_digit(value.byte(0)) { 3 } else { 2 }
+  if value.len() <= length { "" } else { ascii_upper(value[0..length]) }
+}
+
+priv fn region_record(vm: Vm, tag: LocaleTag, table: str) -> str {
+  let regions = [region_of_subdivision(tag, "rg"), tag.territory.clone(), region_of_subdivision(tag, "sd"), maximize(vm, tag).territory.clone()]
+  for i in 0..regions.len() {
+    if regions[i].is_empty() { continue }
+    if table == "@h" {
+      if record(vm, "@h/${tag.language}-${regions[i]}") is .Some(value) { return value }
+    }
+    if record(vm, "$table/${regions[i]}") is .Some(value) { return value }
+    if i > 0 { break }
+  }
+  if table == "@h" {
+    if record(vm, "@h/${tag.language}-001") is .Some(value) { return value }
+  }
+  record(vm, "$table/001") ?? ""
+}
+
+priv fn locale_call(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let tag = require_locale(mut vm, call.receiver)?
+  match LOCALE_METHODS[call.magic.to_u64()].0 {
+    "maximize" => {
+      let prototype = vm.realm.intls[0]
+      wrap_intl(mut vm, prototype, .Locale(maximize(vm, tag)))
+    }
+    "minimize" => {
+      let prototype = vm.realm.intls[0]
+      wrap_intl(mut vm, prototype, .Locale(minimize(vm, tag)))
+    }
+    "toString" => vm.heap.string(tag_text(tag))
+    "getCalendars" => {
+      if keyword_of(tag, "ca") is .Some(value) { return texts_array(mut vm, [value]) }
+      texts_array(mut vm, region_record(vm, tag, "@c").split("|"))
+    }
+    "getCollations" => {
+      if keyword_of(tag, "co") is .Some(value) { return texts_array(mut vm, [value]) }
+      let chain = chain_of(vm, tag)
+      texts_array(mut vm, collations_of(vm, chain))
+    }
+    "getHourCycles" => {
+      if keyword_of(tag, "hc") is .Some(value) { return texts_array(mut vm, [value]) }
+      texts_array(mut vm, region_record(vm, tag, "@h").split("|"))
+    }
+    "getNumberingSystems" => {
+      if keyword_of(tag, "nu") is .Some(value) { return texts_array(mut vm, [value]) }
+      let chain = chain_of(vm, tag)
+      texts_array(mut vm, [inherited(vm, chain, "nu") ?? "latn"])
+    }
+    "getTextInfo" => {
+      let script = if tag.script.is_empty() { maximize(vm, tag).script.clone() } else { tag.script.clone() }
+      let result = plain_object(mut vm)
+      if record(vm, "@s/$script") is .Some(direction) { put_text(mut vm, result, "direction", direction) } else { put_value(mut vm, result, "direction", UNDEFINED) }
+      result
+    }
+    "getTimeZones" => {
+      if tag.territory.is_empty() { return UNDEFINED }
+      let zones = record(vm, "@z/${tag.territory}") ?? { return texts_array(mut vm, []) }
+      texts_array(mut vm, zones.split("|"))
+    }
+    _ => {
+      let parts = region_record(vm, tag, "@w").split("|")
+      let first = parts[0].parse_u64() ?? 1
+      let day = keyword_of(tag, "fw") ?? ""
+      for i in 1..8 { if WEEK_NAMES[i] == day { first = i } }
+      let weekend: Vec<Value> = []
+      if parts.len() > 2 {
+        for i in 0..parts[2].len() { weekend.push(Value.integer((parts[2].byte(i) - '0').to_i32())) }
+      }
+      let weekend = new_array(mut vm, weekend)
+      let result = plain_object(mut vm)
+      put_value(mut vm, result, "firstDay", Value.integer(first.to_i32()))
+      put_value(mut vm, result, "weekend", weekend)
+      result
+    }
+  }
+}
+
+priv fn build_locale(mut vm: Vm) {
+  let prototype = vm.realm.intls[0]
+  for i in 0..LOCALE_GETTERS.len() { getter(mut vm, prototype, LOCALE_GETTERS[i], .LocaleGet, i.to_u8()) }
+  methods(mut vm, prototype, LOCALE_METHODS, .LocaleCall)
+}

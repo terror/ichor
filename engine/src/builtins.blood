@@ -169,6 +169,11 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
     .TemporalStatic => temporal_static(mut vm, call)?
     .TemporalCall => temporal_call(mut vm, call)?
     .TemporalNow => temporal_now(mut vm, call)?
+    .IntlConstructor => intl_constructor(mut vm, call)?
+    .IntlStatic => intl_static(mut vm, call)?
+    .IntlSupported => intl_supported(mut vm, call)?
+    .LocaleGet => locale_get(mut vm, call)?
+    .LocaleCall => locale_call(mut vm, call)?
     .DateParse => {
       let text = to_utf8(mut vm, argument(vm, call, 0))?
       Value.number(parse_date(text, vm.zone))

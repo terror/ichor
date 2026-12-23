@@ -1,0 +1,445 @@
+namespace ichor
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum IntlKind {
+  Locale
+  Collator
+  DateTimeFormat
+  DisplayNames
+  DurationFormat
+  ListFormat
+  NumberFormat
+  PluralRules
+  RelativeTimeFormat
+  Segmenter
+}
+
+priv const INTL_KINDS: [IntlKind; 10] = [
+  .Locale,
+  .Collator,
+  .DateTimeFormat,
+  .DisplayNames,
+  .DurationFormat,
+  .ListFormat,
+  .NumberFormat,
+  .PluralRules,
+  .RelativeTimeFormat,
+  .Segmenter,
+]
+
+priv const INTL_NAMES: [(str, u32); 10] = [
+  ("Locale", 1),
+  ("Collator", 0),
+  ("DateTimeFormat", 0),
+  ("DisplayNames", 2),
+  ("DurationFormat", 0),
+  ("ListFormat", 0),
+  ("NumberFormat", 0),
+  ("PluralRules", 0),
+  ("RelativeTimeFormat", 0),
+  ("Segmenter", 0),
+]
+
+priv const SANCTIONED_UNITS: [str; 45] = [
+  "acre",
+  "bit",
+  "byte",
+  "celsius",
+  "centimeter",
+  "day",
+  "degree",
+  "fahrenheit",
+  "fluid-ounce",
+  "foot",
+  "gallon",
+  "gigabit",
+  "gigabyte",
+  "gram",
+  "hectare",
+  "hour",
+  "inch",
+  "kilobit",
+  "kilobyte",
+  "kilogram",
+  "kilometer",
+  "liter",
+  "megabit",
+  "megabyte",
+  "meter",
+  "microsecond",
+  "mile",
+  "mile-scandinavian",
+  "milliliter",
+  "millimeter",
+  "millisecond",
+  "minute",
+  "month",
+  "nanosecond",
+  "ounce",
+  "percent",
+  "petabyte",
+  "pound",
+  "second",
+  "stone",
+  "terabit",
+  "terabyte",
+  "week",
+  "yard",
+  "year",
+]
+
+priv enum IntlRecord {
+  Empty
+  Locale(LocaleTag)
+}
+
+priv struct Resolved {
+  locale: str
+  chain: Vec<str>
+  values: Vec<Option<str>>
+}
+
+priv fn find_record(data: str, key: [u8]) -> Option<(u64, u64)> {
+  let low: u64 = 0
+  let high = data.len()
+  while low < high {
+    let start = (low + high) / 2
+    while start > low && data.byte(start - 1) != '\n' { start -= 1 }
+    let at: u64 = 0
+    while at < key.len() && data.byte(start + at) == key[at] { at += 1 }
+    let byte = data.byte(start + at)
+    if at == key.len() && byte == '\t' {
+      let first = start + at + 1
+      let end = first
+      while data.byte(end) != '\n' { end += 1 }
+      return .Some((first, end))
+    }
+    if at == key.len() || byte > key[at] { high = start } else {
+      while data.byte(start) != '\n' { start += 1 }
+      low = start + 1
+    }
+  }
+  .None
+}
+
+priv fn record(vm: Vm, key: str) -> Option<str> {
+  let found = find_record(vm.locales, std.bytes.of_str(key)) ?? { return .None }
+  .Some(vm.locales[found.0..found.1].clone())
+}
+
+priv fn records_under(vm: Vm, prefix: str) -> Vec<str> {
+  let key = std.bytes.of_str(prefix)
+  let low: u64 = 0
+  let high = vm.locales.len()
+  while low < high {
+    let start = (low + high) / 2
+    while start > low && vm.locales.byte(start - 1) != '\n' { start -= 1 }
+    let at: u64 = 0
+    while at < key.len() && vm.locales.byte(start + at) == key[at] { at += 1 }
+    if at == key.len() || vm.locales.byte(start + at) > key[at] { high = start } else {
+      while vm.locales.byte(start) != '\n' { start += 1 }
+      low = start + 1
+    }
+  }
+  let result: Vec<str> = []
+  while low < vm.locales.len() {
+    let end = low
+    while vm.locales.byte(end) != '\t' { end += 1 }
+    if !vm.locales[low..end].starts_with(prefix) { break }
+    result.push(vm.locales[low + prefix.len()..end].clone())
+    while vm.locales.byte(end) != '\n' { end += 1 }
+    low = end + 1
+  }
+  result
+}
+
+priv fn chain_of(vm: Vm, tag: LocaleTag) -> Vec<str> {
+  if best_available(vm, tag) is .Some(name) { locale_chain(vm, name) } else { ["und"] }
+}
+
+priv fn locale_chain(vm: Vm, name: str) -> Vec<str> {
+  let current = record(vm, "@i/${ascii_lower(std.bytes.of_str(name))}") ?? "und"
+  let result: Vec<str> = []
+  while current != "und" && current != "root" {
+    let next = record(vm, "@p/$current") ?? "und"
+    result.push(current)
+    current = next
+  }
+  result.push("und")
+  result
+}
+
+priv fn inherited(vm: Vm, chain: [str], item: str) -> Option<str> {
+  for locale in chain {
+    if record(vm, "$locale/$item") is .Some(value) { return .Some(value) }
+  }
+  .None
+}
+
+priv fn find_intl(vm: Vm, value: Value) -> Option<u64> {
+  if kind_of(vm, value) != .Intl { return .None }
+  .Some(vm.heap.objects[value.id().to_u64()].data)
+}
+
+priv fn wrap_intl(mut vm: Vm, prototype: Value, move entry: IntlRecord) -> Value {
+  let data = if vm.free_intls.try_pop() is .Some(index) {
+    vm.intls[index.to_u64()] = entry
+    index.to_u64()
+  } else {
+    vm.intls.push(entry)
+    vm.intls.len() - 1
+  }
+  Value.object(vm.heap.add_object(Object { kind: .Intl, prototype, data }))
+}
+
+priv fn drop_intl(mut vm: Vm, data: u64) {
+  vm.intls[data] = .Empty
+  vm.free_intls.push(data.to_u32())
+}
+
+priv fn locale_of(vm: Vm, value: Value) -> Option<LocaleTag> {
+  let index = find_intl(vm, value) ?? { return .None }
+  match vm.intls[index] {
+    .Locale(tag) => .Some(tag.clone())
+    _ => .None
+  }
+}
+
+priv fn require_tag(mut vm: Vm, text: str) -> LocaleTag fails { Throw } {
+  read_tag(vm, text) ?? fail range_error(mut vm, "Incorrect locale information provided: $text")
+}
+
+priv fn canonical_locales(mut vm: Vm, value: Value) -> Vec<str> fails { Throw } {
+  if value == UNDEFINED { return [] }
+  if value.is_string() {
+    let text = std.text.from_utf8_lossy(vm.heap.text(value))
+    return [tag_text(require_tag(mut vm, text)?)]
+  }
+  if locale_of(vm, value) is .Some(tag) { return [tag_text(tag)] }
+  let object = to_object(mut vm, value)?
+  let length = length_of(mut vm, object)?
+  let result: Vec<str> = []
+  for i in 0..length {
+    let key = index_key(mut vm, i)
+    if !has(mut vm, object, key)? { continue }
+    let item = get(mut vm, object, key)?
+    if !item.is_string() && !item.is_object() { fail type_error(mut vm, "A locale must be a string or an object") }
+    let text = if locale_of(vm, item) is .Some(tag) { tag_text(tag) } else {
+      let text = std.text.from_utf8_lossy(to_utf8(mut vm, item)?)
+      tag_text(require_tag(mut vm, text)?)
+    }
+    if !result.contains(text) { result.push(text) }
+  }
+  result
+}
+
+priv fn best_available(vm: Vm, tag: LocaleTag) -> Option<str> {
+  let name = base_text(tag)
+  loop {
+    if record(vm, "@i/${ascii_lower(std.bytes.of_str(name))}") is .Some(_) { return .Some(name) }
+    let at = name.len()
+    while at > 0 && name.byte(at - 1) != '-' { at -= 1 }
+    if at == 0 { return .None }
+    name = name[0..at - 1].clone()
+  }
+}
+
+priv fn is_collation(vm: Vm, chain: [str], value: str) -> bool { collations_of(vm, chain).contains(value) }
+
+priv fn collations_of(vm: Vm, chain: [str]) -> Vec<str> {
+  for locale in chain {
+    if record(vm, "@o/$locale") is .Some(names) { return names.split("|") }
+  }
+  ["emoji", "eor"]
+}
+
+priv fn supports_keyword(vm: Vm, chain: [str], key: str, value: str) -> bool {
+  match key {
+    "ca" => value == "gregorian" || calendar_of_text(std.bytes.of_str(value)) is .Some(_)
+    "co" => is_collation(vm, chain, value)
+    "hc" => value == "h11" || value == "h12" || value == "h23" || value == "h24"
+    "kf" => value == "upper" || value == "lower" || value == "false"
+    "kn" => value == "true" || value == "false"
+    "nu" => record(vm, "@n/$value") is .Some(_)
+    _ => false
+  }
+}
+
+priv fn resolve_locale(vm: Vm, requested: [str], keys: [str], options: [Option<str>]) -> Resolved {
+  let base = vm.locale.clone()
+  let source = LocaleTag { language: "und" }
+  for text in requested {
+    let tag = parse_tag(text) ?? { continue }
+    if best_available(vm, tag) is .Some(name) {
+      base = name
+      source = tag.clone()
+      break
+    }
+  }
+  let chain = locale_chain(vm, base)
+  let kept: Vec<(str, str)> = []
+  let values: Vec<Option<str>> = []
+  for i in 0..keys.len() {
+    let key = keys[i].clone()
+    let value: Option<str> = .None
+    let extension: Option<str> = .None
+    if keyword_of(source, key) is .Some(wanted) {
+      if !wanted.is_empty() && supports_keyword(vm, chain, key, wanted) {
+        value = .Some(wanted.clone())
+        extension = .Some(wanted.clone())
+      } else if wanted.is_empty() && supports_keyword(vm, chain, key, "true") {
+        value = .Some("true")
+        extension = .Some("")
+      }
+    }
+    if options[i] is .Some(wanted) {
+      let wanted = canonical_type(vm, key, wanted)
+      let wanted = if wanted.is_empty() { "true" } else { wanted }
+      let same = if value is .Some(current) { current == wanted } else { false }
+      if !same && supports_keyword(vm, chain, key, wanted) {
+        value = .Some(wanted)
+        extension = .None
+      }
+    }
+    if extension is .Some(text) { kept.push((key, text.clone())) }
+    values.push(value)
+  }
+  let locale = base.clone()
+  if !kept.is_empty() {
+    locale.push("-")
+    sort_pairs(mut kept)
+    locale.push(unicode_text(LocaleTag { language: "und", keywords: kept }))
+  }
+  Resolved { locale, chain, values }
+}
+
+priv fn read_text_option(mut vm: Vm, options: Value, name: str) -> Option<str> fails { Throw } {
+  let value = read_property(mut vm, options, name)?
+  if value == UNDEFINED { return .None }
+  .Some(std.text.from_utf8_lossy(to_utf8(mut vm, value)?))
+}
+
+priv fn read_type_option(mut vm: Vm, options: Value, name: str) -> Option<str> fails { Throw } {
+  let text = read_text_option(mut vm, options, name)? ?? { return .None }
+  if !is_type(ascii_lower(std.bytes.of_str(text))) { fail range_error(mut vm, "Invalid $name: $text") }
+  .Some(text)
+}
+
+priv fn read_boolean_option(mut vm: Vm, options: Value, name: str) -> Option<bool> fails { Throw } {
+  let value = read_property(mut vm, options, name)?
+  if value == UNDEFINED { .None } else { .Some(to_boolean(vm, value)) }
+}
+
+priv fn read_word(mut vm: Vm, options: Value, name: str, choices: [str], fallback: str) -> str fails { Throw } {
+  let index = read_choice(mut vm, options, name, choices, choices.len())?
+  if index == choices.len() { fallback.clone() } else { choices[index].clone() }
+}
+
+priv fn read_matcher(mut vm: Vm, options: Value) fails { Throw } {
+  let _ = read_choice(mut vm, options, "localeMatcher", ["lookup", "best fit"], 0)?
+}
+
+priv fn coerce_options(mut vm: Vm, value: Value) -> Value fails { Throw } {
+  if value == UNDEFINED { value } else { to_object(mut vm, value)? }
+}
+
+priv fn texts_array(mut vm: Vm, texts: [str]) -> Value {
+  let values: Vec<Value> = []
+  for text in texts { values.push(vm.heap.string(text)) }
+  new_array(mut vm, values)
+}
+
+priv fn put_text(mut vm: Vm, object: Value, name: str, text: str) {
+  let value = vm.heap.string(text)
+  put_value(mut vm, object, name, value)
+}
+
+priv fn put_value(mut vm: Vm, object: Value, name: str, value: Value) {
+  vm.heap.define(object.id(), vm.heap.name(name), value, DEFAULT_FLAGS)
+}
+
+priv fn intl_supported(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let requested = canonical_locales(mut vm, argument(vm, call, 0))?
+  let options = coerce_options(mut vm, argument(vm, call, 1))?
+  read_matcher(mut vm, options)?
+  let result: Vec<str> = []
+  for text in requested {
+    let tag = parse_tag(text) ?? { continue }
+    if best_available(vm, tag) is .Some(_) { result.push(text.clone()) }
+  }
+  texts_array(mut vm, result)
+}
+
+priv fn intl_static(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  if call.magic == 0 {
+    let locales = canonical_locales(mut vm, argument(vm, call, 0))?
+    return texts_array(mut vm, locales)
+  }
+  let key = std.text.from_utf8_lossy(to_utf8(mut vm, argument(vm, call, 0))?)
+  let values = match key {
+    "calendar" => supported_calendars()
+    "collation" => supported_collations(vm)
+    "currency" => records_under(vm, "@m/")
+    "numberingSystem" => records_under(vm, "@n/")
+    "timeZone" => primary_zones()
+    "unit" => SANCTIONED_UNITS.to_vec()
+    _ => fail range_error(mut vm, "Invalid key: $key")
+  }
+  order_texts(mut values)
+  texts_array(mut vm, values)
+}
+
+priv fn supported_calendars() -> Vec<str> { CALENDAR_NAMES.to_vec() }
+
+priv fn supported_collations(vm: Vm) -> Vec<str> {
+  let result: Vec<str> = []
+  for locale in records_under(vm, "@o/") {
+    for name in collations_of(vm, [locale.clone()]) { if !result.contains(name) { result.push(name.clone()) } }
+  }
+  result
+}
+
+priv fn primary_zones() -> Vec<str> {
+  let result: Vec<str> = []
+  for i in 0..ZONE_NAMES.len() { if ZONE_NAMES[i].1.to_u64() == i { result.push(ZONE_NAMES[i].0.clone()) } }
+  result
+}
+
+priv fn intl_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let name = INTL_NAMES[call.magic.to_u64()].0
+  let legacy = name == "Collator" || name == "DateTimeFormat" || name == "NumberFormat"
+  if call.target == UNDEFINED && !legacy { fail type_error(mut vm, "Constructor Intl.$name requires 'new'") }
+  match INTL_KINDS[call.magic.to_u64()] {
+    .Locale => locale_constructor(mut vm, call)?
+    _ => fail type_error(mut vm, "Intl.$name is not supported yet")
+  }
+}
+
+priv fn intl_prototype(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let fallback = vm.realm.intls[call.magic.to_u64()]
+  prototype_from(mut vm, call.target, fallback)?
+}
+
+priv fn build_intl(mut vm: Vm) {
+  let object = vm.realm.object
+  let global = vm.realm.global
+  let space = plain_object(mut vm)
+  hidden(mut vm, global, "Intl", space)
+  tag(mut vm, space, "Intl")
+  methods(mut vm, space, [("getCanonicalLocales", 1), ("supportedValuesOf", 1)], .IntlStatic)
+  vm.realm.intls = []
+  for i in 0..INTL_NAMES.len() {
+    let entry = INTL_NAMES[i]
+    let prototype = new_object(mut vm, object)
+    vm.realm.intls.push(prototype)
+    if INTL_KINDS[i] != .Locale { continue }
+    let function = native(mut vm, entry.0, entry.1, .IntlConstructor, i.to_u8(), true)
+    vm.heap.define(function.id(), vm.names.prototype, prototype, 0)
+    vm.heap.define(prototype.id(), vm.names.constructor, function, HIDDEN_FLAGS)
+    hidden(mut vm, space, entry.0, function)
+    tag(mut vm, prototype, "Intl.${entry.0}")
+    if INTL_KINDS[i] != .Locale { method(mut vm, function, "supportedLocalesOf", 1, .IntlSupported, i.to_u8()) }
+  }
+  build_locale(mut vm)
+}
