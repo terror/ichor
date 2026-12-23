@@ -39,6 +39,10 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
       }
       UNDEFINED
     }
+    .ShadowConstructor => shadow_constructor(mut vm, call)?
+    .ShadowMethod => shadow_method(mut vm, call)?
+    .ShadowImported => shadow_imported(mut vm, call)?
+    .WrappedCall => call_wrapped(mut vm, call)?
     .ModuleSource => {
       if call.magic == 0 { fail type_error(mut vm, "AbstractModuleSource is not constructable") }
       if kind_of(vm, call.receiver) == .ModuleSource { vm.heap.objects[call.receiver.id().to_u64()].inner } else { UNDEFINED }
@@ -194,12 +198,7 @@ priv fn function_bind(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let captures: Vec<Value> = [target, argument(vm, call, 0)]
   for i in 1..std.num.max(call.count, 1) { captures.push(argument(vm, call, i)) }
   let bound = std.num.max(call.count, 1) - 1
-  let length = if has_own(mut vm, target, vm.names.length)? {
-    let value = get(mut vm, target, vm.names.length)?
-    if value.is_number() { to_integer_or_infinity(mut vm, value)? } else { 0.0 }
-  } else {
-    0.0
-  }
+  let length = copy_length(mut vm, target)?
   let length = if length > bound.to_f64() { length - bound.to_f64() } else { 0.0 }
   let name = get(mut vm, target, vm.names.name)?
   let name = if name.is_string() { name } else { Value.string(EMPTY_STRING) }

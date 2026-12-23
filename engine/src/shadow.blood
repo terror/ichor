@@ -1,0 +1,153 @@
+namespace ichor
+
+priv fn shadow_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  if call.target == UNDEFINED { fail type_error(mut vm, "Constructor ShadowRealm requires 'new'") }
+  let fallback = vm.realm.shadow_realm
+  let prototype = prototype_from(mut vm, call.target, fallback)?
+  let data = create_realm(mut vm).to_u64()
+  Value.object(vm.heap.add_object(Object { kind: .ShadowRealm, prototype, data }))
+}
+
+priv fn copy_length(mut vm: Vm, source: Value) -> f64 fails { Throw } {
+  if !has_own(mut vm, source, vm.names.length)? { return 0.0 }
+  let value = get(mut vm, source, vm.names.length)?
+  if !value.is_number() { return 0.0 }
+  let length = to_integer_or_infinity(mut vm, value)?
+  if length > 0.0 { length } else { 0.0 }
+}
+
+priv fn wrap_across(mut vm: Vm, value: Value) -> Value fails { Throw } {
+  if !value.is_object() { return value }
+  if !is_callable(vm, value) { fail type_error(mut vm, "Only primitives and functions can cross a ShadowRealm boundary") }
+  let length: f64 = 0.0
+  let name = Value.string(EMPTY_STRING)
+  let threw = try {
+    length = copy_length(mut vm, value)?
+    let found = get(mut vm, value, vm.names.name)?
+    if found.is_string() { name = found }
+    false
+  } catch {
+    Throw {} => true
+  }
+  if threw { fail hide_error(mut vm) }
+  let data = vm.heap.objects[vm.realm.wrapped_function.id().to_u64()].data
+  let prototype = vm.realm.function
+  let function = vm.heap.add_object(Object { kind: .Native, prototype, inner: value, data })
+  vm.heap.define(function, vm.names.length, Value.number(length), CONFIGURABLE)
+  vm.heap.define(function, vm.names.name, name, CONFIGURABLE)
+  Value.object(function)
+}
+
+priv fn hide_error(mut vm: Vm) -> Throw {
+  if vm.halted { return Throw {} }
+  let error = vm.thrown
+  let text = if error.is_object() { "an object" } else { display(mut vm, error) }
+  type_error(mut vm, "ShadowRealm code threw $text")
+}
+
+priv fn call_wrapped(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let target = vm.heap.objects[call.callee.id().to_u64()].inner
+  let previous = vm.current
+  let threw = false
+  let realm = try { function_realm(mut vm, target)? } catch {
+    Throw {} => {
+      threw = true
+      previous
+    }
+  }
+  if threw { fail hide_error(mut vm) }
+  enter_realm(mut vm, realm)
+  let arguments: Vec<Value> = []
+  let crossed = try {
+    let receiver = wrap_across(mut vm, call.receiver)?
+    for i in 0..call.count { arguments.push(wrap_across(mut vm, argument(vm, call, i))?) }
+    Option<Value>.Some(receiver)
+  } catch {
+    Throw {} => Option<Value>.None
+  }
+  enter_realm(mut vm, previous)
+  let receiver = crossed ?? fail hide_error(mut vm)
+  let result = try { Option<Value>.Some(invoke(mut vm, target, receiver, arguments)?) } catch {
+    Throw {} => Option<Value>.None
+  }
+  let result = result ?? fail hide_error(mut vm)
+  wrap_across(mut vm, result)?
+}
+
+priv fn shadow_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  if kind_of(vm, call.receiver) != .ShadowRealm {
+    fail incompatible(mut vm, if call.magic == 0 { "ShadowRealm.prototype.evaluate" } else { "ShadowRealm.prototype.importValue" }, call.receiver)
+  }
+  let realm = vm.heap.objects[call.receiver.id().to_u64()].data.to_u32()
+  let first = argument(vm, call, 0)
+  if call.magic == 0 {
+    if !first.is_string() { fail type_error(mut vm, "ShadowRealm.prototype.evaluate requires a string") }
+    return shadow_evaluate(mut vm, realm, first)?
+  }
+  let specifier = to_text(mut vm, first)?
+  let name = argument(vm, call, 1)
+  if !name.is_string() { fail type_error(mut vm, "ShadowRealm.prototype.importValue requires a string export name") }
+  let source = if vm.frames.is_empty() { 0 } else { vm.program.codes[vm.frames[vm.frames.len() - 1].code.to_u64()].source.to_u64() }
+  let previous = vm.current
+  enter_realm(mut vm, realm)
+  let inner = try { Option<Value>.Some(import_call(mut vm, specifier, UNDEFINED, source, .Evaluation)?) } catch {
+    Throw {} => Option<Value>.None
+  }
+  enter_realm(mut vm, previous)
+  let inner = inner ?? fail Throw {}
+  let native = vm.realm.shadow_imported
+  let fulfilled = bound_native(mut vm, native, [UNDEFINED, name, FALSE])
+  let rejected = bound_native(mut vm, native, [UNDEFINED, name, TRUE])
+  let promise = new_promise(mut vm)
+  add_reaction(mut vm, inner, Reaction { capability: Capability { promise }, fulfilled, rejected })
+  promise
+}
+
+priv fn shadow_evaluate(mut vm: Vm, realm: u32, source: Value) -> Value fails { Throw } {
+  let source = to_utf8(mut vm, source)?
+  let previous = vm.current
+  enter_realm(mut vm, realm)
+  let function = try { Option<Value>.Some(load(mut vm, "", source, .Eval)?) } catch {
+    Throw {} => Option<Value>.None
+  }
+  let global = vm.realm.global
+  enter_realm(mut vm, previous)
+  let function = function ?? {
+    let failure = std.mem.replace(mut vm.failure, Option<Failure>.None)
+    fail throw_error(mut vm, .SyntaxError, if failure is .Some(failure) { failure.message.clone() } else { "Invalid source" })
+  }
+  let result = try { Option<Value>.Some(invoke(mut vm, function, global, [])?) } catch {
+    Throw {} => Option<Value>.None
+  }
+  let result = result ?? fail hide_error(mut vm)
+  wrap_across(mut vm, result)?
+}
+
+priv fn shadow_imported(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let value = argument(vm, call, 2)
+  if argument(vm, call, 1) == TRUE { fail throw_hidden(mut vm, value) }
+  let name = argument(vm, call, 0)
+  let key = to_key(mut vm, name)?
+  if !has_own(mut vm, value, key)? {
+    let text = key_display(mut vm, key)
+    fail type_error(mut vm, "The module does not export '$text'")
+  }
+  let result = get(mut vm, value, key)?
+  wrap_across(mut vm, result)?
+}
+
+priv fn throw_hidden(mut vm: Vm, error: Value) -> Throw {
+  vm.thrown = error
+  hide_error(mut vm)
+}
+
+priv fn build_shadow(mut vm: Vm) {
+  let object = vm.realm.object
+  vm.realm.shadow_realm = new_object(mut vm, object)
+  let prototype = vm.realm.shadow_realm
+  let _ = constructor(mut vm, "ShadowRealm", 0, .ShadowConstructor, 0, prototype)
+  methods(mut vm, prototype, [("evaluate", 1), ("importValue", 2)], .ShadowMethod)
+  tag(mut vm, prototype, "ShadowRealm")
+  vm.realm.wrapped_function = native(mut vm, "", 0, .WrappedCall, 0, false)
+  vm.realm.shadow_imported = native(mut vm, "", 0, .ShadowImported, 0, false)
+}

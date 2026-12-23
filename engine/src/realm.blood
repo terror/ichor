@@ -61,6 +61,10 @@ priv enum Native {
   ModuleSettled
   ModuleNamespace
   ModuleSource
+  ShadowConstructor
+  ShadowMethod
+  ShadowImported
+  WrappedCall
   BigIntConstructor
   BigIntWrap
   BigIntMethod
@@ -161,6 +165,9 @@ priv struct Realm {
   module_settled: Value = UNDEFINED
   module_namespace: Value = UNDEFINED
   module_source: Value = UNDEFINED
+  shadow_realm: Value = UNDEFINED
+  shadow_imported: Value = UNDEFINED
+  wrapped_function: Value = UNDEFINED
   abstract_source: Value = UNDEFINED
   iterator: Value = UNDEFINED
   array_iterator: Value = UNDEFINED
@@ -334,7 +341,7 @@ pub fn Vm.new() -> Vm {
     matches: [LegacyMatch {}],
     names,
     registry: Map.new(),
-    modules: [blank_module("")],
+    modules: [blank_module(0, "")],
     module_names: Map.new(),
     jobs: std.VecDeque.new(),
     timers: [],
@@ -662,6 +669,9 @@ priv fn view_realm(realm: Realm) -> Vec<Value> {
     realm.module_settled,
     realm.module_namespace,
     realm.module_source,
+    realm.shadow_realm,
+    realm.shadow_imported,
+    realm.wrapped_function,
     realm.abstract_source,
     realm.has_instance,
     realm.array_values,
@@ -924,6 +934,7 @@ priv fn build_collections(mut vm: Vm) {
     tag(mut vm, prototype, names[i])
   }
   build_weak(mut vm)
+  build_shadow(mut vm)
   vm.realm.promise = new_object(mut vm, object)
   let prototype = vm.realm.promise
   let function = constructor(mut vm, "Promise", 1, .PromiseConstructor, 0, prototype)

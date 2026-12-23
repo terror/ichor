@@ -3,7 +3,7 @@ namespace ichor.test262
 priv const MAX_SLICES: u64 = 2000
 priv const COMPLETE: str = "Test262:AsyncTestComplete"
 
-priv const MISSING: [str; 23] = [
+priv const MISSING: [str; 21] = [
   "Atomics",
   "Atomics.pause",
   "Atomics.waitAsync",
@@ -25,8 +25,6 @@ priv const MISSING: [str; 23] = [
   "canonical-tz",
   "CanBlockIsFalse",
   "CanBlockIsTrue",
-  "ShadowRealm",
-  "host-gc-required",
 ]
 
 pub fn Metadata.is_later(metadata: Metadata) -> bool {

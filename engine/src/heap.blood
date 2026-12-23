@@ -39,6 +39,7 @@ pub enum ObjectKind {
   Proxy
   Namespace
   ModuleSource
+  ShadowRealm
   Scope
   RawJson
   DisposableStack
