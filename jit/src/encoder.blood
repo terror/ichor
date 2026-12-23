@@ -1,0 +1,171 @@
+namespace ichor.jit
+
+@derive(Copy)
+pub struct Operand {
+  priv base: u32
+  priv index: u32 = NO_INDEX
+  priv scale: u32 = 0
+  priv offset: i32 = 0
+  priv direct: bool = false
+}
+
+pub struct Encoder { pub bytes: Vec<u8> = [] }
+
+priv const NO_INDEX: u32 = 0xff
+
+priv const RAX: u32 = 0
+priv const RCX: u32 = 1
+priv const RDX: u32 = 2
+priv const RBX: u32 = 3
+priv const RSP: u32 = 4
+priv const RBP: u32 = 5
+priv const RSI: u32 = 6
+priv const RDI: u32 = 7
+priv const XMM15: u32 = 15
+
+priv const MOVE_FROM: u32 = 0x8b
+priv const MOVE_INTO: u32 = 0x89
+priv const LOAD_ADDRESS: u32 = 0x8d
+priv const TEST: u32 = 0x85
+priv const MULTIPLY: u32 = 0x1af
+priv const GROUP_UNARY: u32 = 0xf7
+priv const GROUP_INDIRECT: u32 = 0xff
+priv const EXTEND_BYTE: u32 = 0x1b6
+priv const EXTEND_SHORT: u32 = 0x1b7
+priv const EXTEND_WORD_SIGNED: u32 = 0x63
+
+priv const ADD_GROUP: u32 = 0
+priv const OR_GROUP: u32 = 1
+priv const AND_GROUP: u32 = 4
+priv const SUBTRACT_GROUP: u32 = 5
+priv const XOR_GROUP: u32 = 6
+priv const COMPARE_GROUP: u32 = 7
+
+priv const SHIFT_LEFT: u32 = 4
+priv const SHIFT_RIGHT: u32 = 5
+priv const SHIFT_SIGNED: u32 = 7
+
+priv const COPY_VECTOR: u32 = 0x1_0128
+priv const COMPARE_VECTORS: u32 = 0x1_012e
+priv const VECTOR_FROM: u32 = 0x1_016e
+priv const VECTOR_INTO: u32 = 0x1_017e
+priv const LOAD_DOUBLE: u32 = 0x3_0110
+priv const STORE_DOUBLE: u32 = 0x3_0111
+priv const LOAD_SINGLE: u32 = 0x2_0110
+priv const STORE_SINGLE: u32 = 0x2_0111
+priv const DOUBLE_FROM: u32 = 0x3_012a
+priv const TRUNCATED_FROM: u32 = 0x3_012c
+priv const VECTOR_XOR: u32 = 0x1_0157
+priv const VECTOR_AND: u32 = 0x1_0154
+priv const VECTOR_OR: u32 = 0x1_0156
+priv const VECTOR_ONES: u32 = 0x1_0176
+priv const VECTOR_SHIFT: u32 = 0x1_0173
+priv const ROUND: u32 = 0x1_030b
+
+pub fn Operand.of(register: u32) -> Operand { Operand { base: register, direct: true } }
+
+pub fn Operand.at(base: u32, offset: i32) -> Operand { Operand { base, offset } }
+
+pub fn Operand.indexed(base: u32, index: u32, scale: u32) -> Operand { Operand { base, index, scale } }
+
+pub fn Encoder.byte(mut e: Encoder, byte: u32) { e.bytes.push((byte & 0xff).to_u8()) }
+
+pub fn Encoder.word(mut e: Encoder, word: u32) {
+  for i in 0u32..4 { e.byte(word >> (i * 8)) }
+}
+
+pub fn Encoder.long(mut e: Encoder, long: u64) {
+  e.word((long & 0xffff_ffff).to_u32())
+  e.word((long >> 32).to_u32())
+}
+
+priv fn Encoder.operand(mut e: Encoder, register: u32, operand: Operand) {
+  let register = (register & 7) << 3
+  if operand.direct {
+    e.byte(0xc0 | register | operand.base & 7)
+    return
+  }
+  let near = operand.offset >= -128 && operand.offset <= 127
+  let mode: u32 = if operand.offset == 0 && operand.base & 7 != RBP { 0 } else if near { 0x40 } else { 0x80 }
+  if operand.index != NO_INDEX {
+    e.byte(mode | register | 4)
+    e.byte(operand.scale << 6 | (operand.index & 7) << 3 | operand.base & 7)
+  } else if operand.base & 7 == RSP {
+    e.byte(mode | register | 4)
+    e.byte(0x24)
+  } else {
+    e.byte(mode | register | operand.base & 7)
+  }
+  if mode == 0x40 { e.byte(operand.offset.to_u32()) } else if mode == 0x80 { e.word(operand.offset.to_u32()) }
+}
+
+priv fn Encoder.encode(mut e: Encoder, opcode: u32, wide: bool, bytes: bool, register: u32, operand: Operand) {
+  if opcode >> 16 != 0 { e.byte(opcode >> 16) }
+  let high = if operand.index != NO_INDEX { operand.index >> 3 << 1 } else { 0 }
+  let rex = (if wide { 8u32 } else { 0 }) | register >> 3 << 2 | high | operand.base >> 3
+  if rex != 0 || bytes && (register >= 4 || operand.direct && operand.base >= 4) { e.byte(0x40 | rex) }
+  if opcode >> 8 & 0xff == 1 { e.byte(0x0f) }
+  e.byte(opcode)
+  e.operand(register, operand)
+}
+
+pub fn Encoder.instruction(mut e: Encoder, opcode: u32, wide: bool, register: u32, operand: Operand) { e.encode(opcode, wide, false, register, operand) }
+
+pub fn Encoder.narrow(mut e: Encoder, opcode: u32, register: u32, operand: Operand) { e.encode(opcode, false, true, register, operand) }
+
+pub fn Encoder.vector(mut e: Encoder, opcode: u32, wide: bool, register: u32, other: u32, operand: Operand) {
+  let high = if operand.index != NO_INDEX { operand.index >> 3 } else { 0 }
+  let last = (if wide { 0x80u32 } else { 0 }) | (other ^ 15) << 3 | opcode >> 16
+  if !wide && high == 0 && operand.base < 8 && opcode >> 8 & 0xff == 1 {
+    e.byte(0xc5)
+    e.byte((register >> 3 ^ 1) << 7 | last)
+  } else {
+    e.byte(0xc4)
+    e.byte((register >> 3 ^ 1) << 7 | (high ^ 1) << 6 | (operand.base >> 3 ^ 1) << 5 | opcode >> 8 & 0xff)
+    e.byte(last)
+  }
+  e.byte(opcode)
+  e.operand(register, operand)
+}
+
+pub fn Encoder.move_between(mut e: Encoder, wide: bool, target: u32, source: u32) { e.instruction(MOVE_INTO, wide, source, Operand.of(target)) }
+
+pub fn Encoder.constant(mut e: Encoder, target: u32, value: u64) {
+  if value <= 0xffff_ffff {
+    if target >= 8 { e.byte(0x41) }
+    e.byte(0xb8 | target & 7)
+    e.word(value.to_u32())
+  } else if value >= 0xffff_ffff_8000_0000 {
+    e.instruction(0xc7, true, 0, Operand.of(target))
+    e.word((value & 0xffff_ffff).to_u32())
+  } else {
+    e.byte(0x48 | target >> 3)
+    e.byte(0xb8 | target & 7)
+    e.long(value)
+  }
+}
+
+pub fn Encoder.arithmetic(mut e: Encoder, group: u32, wide: bool, target: Operand, value: i32) {
+  if value >= -128 && value <= 127 {
+    e.instruction(0x83, wide, group, target)
+    e.byte(value.to_u32())
+  } else {
+    e.instruction(0x81, wide, group, target)
+    e.word(value.to_u32())
+  }
+}
+
+pub fn Encoder.shift(mut e: Encoder, group: u32, wide: bool, target: u32, amount: u32) {
+  e.instruction(0xc1, wide, group, Operand.of(target))
+  e.byte(amount)
+}
+
+pub fn Encoder.push(mut e: Encoder, register: u32) {
+  if register >= 8 { e.byte(0x41) }
+  e.byte(0x50 | register & 7)
+}
+
+pub fn Encoder.pop(mut e: Encoder, register: u32) {
+  if register >= 8 { e.byte(0x41) }
+  e.byte(0x58 | register & 7)
+}
