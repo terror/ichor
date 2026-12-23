@@ -89,9 +89,12 @@ priv const SANCTIONED_UNITS: [str; 45] = [
   "year",
 ]
 
+priv const INTL_NUMBER_FORMAT: u64 = 6
+
 priv enum IntlRecord {
   Empty
   Locale(LocaleTag)
+  Number(NumberRecord)
 }
 
 priv struct Resolved {
@@ -412,6 +415,7 @@ priv fn intl_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   if call.target == UNDEFINED && !legacy { fail type_error(mut vm, "Constructor Intl.$name requires 'new'") }
   match INTL_KINDS[call.magic.to_u64()] {
     .Locale => locale_constructor(mut vm, call)?
+    .NumberFormat => number_format_constructor(mut vm, call)?
     _ => fail type_error(mut vm, "Intl.$name is not supported yet")
   }
 }
@@ -429,17 +433,26 @@ priv fn build_intl(mut vm: Vm) {
   tag(mut vm, space, "Intl")
   methods(mut vm, space, [("getCanonicalLocales", 1), ("supportedValuesOf", 1)], .IntlStatic)
   vm.realm.intls = []
+  vm.realm.intl_constructors = []
+  let description = vm.heap.string("IntlLegacyConstructedSymbol")
+  vm.heap.symbols.push(Symbol { description })
+  vm.realm.legacy_symbol = Value.symbol((vm.heap.symbols.len() - 1).to_u32())
   for i in 0..INTL_NAMES.len() {
     let entry = INTL_NAMES[i]
     let prototype = new_object(mut vm, object)
     vm.realm.intls.push(prototype)
-    if INTL_KINDS[i] != .Locale { continue }
+    if INTL_KINDS[i] != .Locale && INTL_KINDS[i] != .NumberFormat {
+      vm.realm.intl_constructors.push(UNDEFINED)
+      continue
+    }
     let function = native(mut vm, entry.0, entry.1, .IntlConstructor, i.to_u8(), true)
     vm.heap.define(function.id(), vm.names.prototype, prototype, 0)
     vm.heap.define(prototype.id(), vm.names.constructor, function, HIDDEN_FLAGS)
+    vm.realm.intl_constructors.push(function)
     hidden(mut vm, space, entry.0, function)
     tag(mut vm, prototype, "Intl.${entry.0}")
     if INTL_KINDS[i] != .Locale { method(mut vm, function, "supportedLocalesOf", 1, .IntlSupported, i.to_u8()) }
   }
   build_locale(mut vm)
+  build_number_format(mut vm)
 }

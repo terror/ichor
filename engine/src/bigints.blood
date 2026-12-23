@@ -219,16 +219,7 @@ priv fn bigint_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
     fail incompatible(mut vm, if call.magic == 1 { "BigInt.prototype.valueOf" } else { "BigInt.prototype.toString" }, call.receiver)
   }
   if call.magic == 1 { return value }
-  if call.magic == 2 {
-    let text = big_text(vm, value, 10)
-    let first: u64 = if text.byte(0) == '-' { 1 } else { 0 }
-    let result = ""
-    for i in 0..text.len() {
-      if i > first && (text.len() - i) % 3 == 0 { result.push(",") }
-      result.push_scalar(text.byte(i).to_u32())
-    }
-    return vm.heap.string(result)
-  }
+  if call.magic == 2 { return localize_number(mut vm, value, call)? }
   let option = argument(vm, call, 0)
   let radix = if option == UNDEFINED { 10.0 } else { to_integer_or_infinity(mut vm, option)? }
   if radix < 2.0 || radix > 36.0 { fail range_error(mut vm, "toString() radix must be between 2 and 36") }

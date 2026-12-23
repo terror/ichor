@@ -1,0 +1,668 @@
+namespace ichor
+
+priv struct NumberRecord {
+  locale: str
+  chain: Vec<str>
+  system: str
+  zeros: Vec<u32>
+  style: str = "decimal"
+  currency: str = ""
+  currency_display: str = "symbol"
+  accounting: bool = false
+  unit: str = ""
+  unit_display: str = "short"
+  notation: str = "standard"
+  long: bool = false
+  grouping: str = "auto"
+  sign: str = "auto"
+  digits: DigitOptions = DigitOptions {}
+  symbols: Vec<str> = []
+  pattern: NumberPattern = NumberPattern {}
+  symbol: str = ""
+  names: str = ""
+  rules: str = ""
+  least_group: i64 = 1
+}
+
+priv struct NumberPattern {
+  prefix: str = ""
+  suffix: str = ""
+  negative_prefix: str = ""
+  negative_suffix: str = ""
+  explicit: bool = false
+  primary: i64 = 0
+  secondary: i64 = 0
+  zeros: i64 = 0
+}
+
+priv struct Piece {
+  kind: str
+  text: str
+  source: u8 = 0
+}
+
+priv struct Layers {
+  number: Vec<Piece> = []
+  before: Vec<Piece> = []
+  after: Vec<Piece> = []
+  outer_before: Vec<Piece> = []
+  outer_after: Vec<Piece> = []
+  raised: bool = false
+  bare: bool = false
+  category: str = "other"
+}
+
+priv const SYMBOL_DECIMAL: u64 = 0
+priv const SYMBOL_GROUP: u64 = 1
+priv const SYMBOL_PLUS: u64 = 2
+priv const SYMBOL_MINUS: u64 = 3
+priv const SYMBOL_PERCENT: u64 = 4
+priv const SYMBOL_ABOUT: u64 = 5
+priv const SYMBOL_EXPONENT: u64 = 6
+priv const SYMBOL_INFINITY: u64 = 7
+priv const SYMBOL_NAN: u64 = 8
+priv const SYMBOL_TIME: u64 = 9
+
+priv const NUMBER_FORMAT_METHODS: [(str, u32); 4] = [("resolvedOptions", 0), ("formatToParts", 1), ("formatRange", 2), ("formatRangeToParts", 2)]
+
+priv const RANGE_SOURCES: [str; 3] = ["startRange", "endRange", "shared"]
+
+priv fn is_currency_code(text: str) -> bool { text.len() == 3 && is_letters(ascii_lower(std.bytes.of_str(text))) }
+
+priv fn is_simple_unit(text: str) -> bool {
+  for i in 0..SANCTIONED_UNITS.len() { if SANCTIONED_UNITS[i] == text { return true } }
+  false
+}
+
+priv fn is_unit(text: str) -> bool {
+  if is_simple_unit(text) { return true }
+  let parts = text.split("-per-")
+  parts.len() == 2 && is_simple_unit(parts[0]) && is_simple_unit(parts[1])
+}
+
+priv fn system_digits(vm: Vm, system: str) -> Vec<u32> { scalars_of(record(vm, "@n/$system") ?? "0123456789") }
+
+priv fn scalars_of(text: str) -> Vec<u32> {
+  let bytes = std.bytes.of_str(text)
+  let result: Vec<u32> = []
+  let at: u64 = 0
+  while at < bytes.len() {
+    let scalar = ichor.syntax.decode(bytes, at)
+    result.push(scalar.value)
+    at += scalar.width
+  }
+  result
+}
+
+priv fn system_record(vm: Vm, chain: [str], kind: str, system: str, rest: str) -> Option<str> {
+  if inherited(vm, chain, "$kind/$system$rest") is .Some(value) { return .Some(value) }
+  inherited(vm, chain, "$kind/latn$rest")
+}
+
+priv fn affix_end(text: str, backward: bool) -> u64 {
+  let quoted = false
+  let first: u64 = text.len()
+  let last: u64 = 0
+  for i in 0..text.len() {
+    let byte = text.byte(i)
+    if byte == '\'' { quoted = !quoted } else if !quoted && (byte == '#' || byte == '0' || byte == ',' || byte == '.') {
+      first = std.num.min(first, i)
+      last = i + 1
+    }
+  }
+  if backward { std.num.max(last, first) } else { first }
+}
+
+priv fn parse_pattern(text: str) -> NumberPattern {
+  let halves = text.split(";")
+  let start = affix_end(halves[0], false)
+  let end = affix_end(halves[0], true)
+  let body = halves[0][start..end].clone()
+  let whole = body.split(".")[0].clone()
+  let groups = whole.split(",")
+  let zeros: i64 = 0
+  for i in 0..whole.len() { if whole.byte(i) == '0' { zeros += 1 } }
+  let count = groups.len()
+  let result = NumberPattern {
+    prefix: halves[0][0..start].clone(),
+    suffix: halves[0][end..halves[0].len()].clone(),
+    zeros,
+    primary: if count > 1 { groups[count - 1].len().to_i64() } else { 0 },
+    secondary: if count > 2 { groups[count - 2].len().to_i64() } else if count > 1 { groups[1].len().to_i64() } else { 0 },
+  }
+  if halves.len() > 1 {
+    let start = affix_end(halves[1], false)
+    let end = affix_end(halves[1], true)
+    result.explicit = true
+    result.negative_prefix = halves[1][0..start].clone()
+    result.negative_suffix = halves[1][end..halves[1].len()].clone()
+  }
+  result
+}
+
+priv fn variant_of(names: str, category: str) -> str {
+  let fallback = ""
+  for field in names.split("|") {
+    let at = field.find("=") ?? { continue }
+    if field[0..at] == category { return field[at + 1..field.len()].clone() }
+    if field[0..at] == "other" { fallback = field[at + 1..field.len()].clone() }
+  }
+  fallback
+}
+
+priv fn compact_pattern(vm: Vm, format: NumberRecord, magnitude: i64) -> Option<str> {
+  if magnitude < 3 { return .None }
+  let currency = format.style == "currency" && format.currency_display != "name"
+  let kinds = if currency { ["c", "s"] } else if format.long { ["l", "s"] } else { ["s", "s"] }
+  for i in 0..2 {
+    let level = std.num.min(magnitude, 19)
+    while level > 2 {
+      if system_record(vm, format.chain, kinds[i], format.system, if level < 10 { "/0$level" } else { "/$level" }) is .Some(value) { return .Some(value) }
+      level -= 1
+    }
+  }
+  .None
+}
+
+priv fn compact_level(vm: Vm, format: NumberRecord, magnitude: i64) -> i64 {
+  let text = compact_pattern(vm, format, magnitude) ?? { return 0 }
+  let top = magnitude
+  while top > 3 && compact_pattern(vm, format, top - 1) is .Some(lower) {
+    if lower != text { break }
+    top -= 1
+  }
+  let pattern = parse_pattern(variant_of(text, "other"))
+  if pattern.prefix.replace("¤", "").trim().is_empty() && pattern.suffix.replace("¤", "").trim().is_empty() { return 0 }
+  top - pattern.zeros + 1
+}
+
+priv fn scale_of(vm: Vm, format: NumberRecord, magnitude: i64) -> i64 {
+  match format.notation {
+    "scientific" => magnitude
+    "engineering" => if magnitude >= 0 { magnitude / 3 * 3 } else { (magnitude - 2) / 3 * 3 }
+    "compact" => compact_level(vm, format, magnitude)
+    _ => 0
+  }
+}
+
+priv fn scale_quantity(vm: Vm, format: NumberRecord, quantity: Quantity) -> Quantity {
+  let quantity = quantity.clone()
+  if format.style == "percent" { quantity.decimal.point += 2 }
+  let magnitude = magnitude_of(quantity.decimal)
+  let scale = scale_of(vm, format, magnitude)
+  let result = round_quantity(quantity, format.digits, scale)
+  if quantity.decimal.digits.is_empty() || magnitude_of(result.decimal) + scale <= magnitude { return result }
+  let wider = scale_of(vm, format, magnitude + 1)
+  if wider == scale { result } else { round_quantity(quantity, format.digits, wider) }
+}
+
+priv fn push_part(mut parts: Vec<Piece>, kind: str, text: str) {
+  if !text.is_empty() { parts.push(Piece { kind: kind.clone(), text: text.clone() }) }
+}
+
+priv fn local_digit(format: NumberRecord, digit: u8) -> u32 { format.zeros[digit.to_u64()] }
+
+priv fn push_whole(mut parts: Vec<Piece>, format: NumberRecord, decimal: Decimal) {
+  let count = std.num.max(if decimal.digits.is_empty() { 1 } else { decimal.point }, format.digits.whole.to_i64())
+  let least = match format.grouping {
+    "always" => 1
+    "min2" => std.num.max(format.least_group, 2)
+    _ => format.least_group
+  }
+  let primary = if format.pattern.primary == 0 && format.grouping == "always" { 3 } else { format.pattern.primary }
+  let secondary = if format.pattern.secondary == 0 { primary } else { format.pattern.secondary }
+  let grouped = format.grouping != "false" && primary > 0 && count >= primary + least
+  let text = ""
+  for i in 0..count {
+    let place = count - 1 - i
+    text.push_scalar(local_digit(format, digit_at(decimal, place)))
+    if grouped && place >= primary && (place - primary) % secondary == 0 && place > 0 {
+      push_part(mut parts, "integer", text)
+      push_part(mut parts, "group", format.symbols[if format.style == "currency" { 11u64 } else { SYMBOL_GROUP }])
+      text = ""
+    }
+  }
+  push_part(mut parts, "integer", text)
+}
+
+priv fn number_parts(format: NumberRecord, quantity: Quantity) -> Vec<Piece> {
+  let parts: Vec<Piece> = []
+  match quantity.kind {
+    .Unknown => push_part(mut parts, "nan", format.symbols[SYMBOL_NAN])
+    .Infinite => push_part(mut parts, "infinity", format.symbols[SYMBOL_INFINITY])
+    .Finite => {
+      push_whole(mut parts, format, quantity.decimal)
+      let length = fraction_length(quantity)
+      if length > 0 {
+        push_part(mut parts, "decimal", format.symbols[if format.style == "currency" { 10u64 } else { SYMBOL_DECIMAL }])
+        let text = ""
+        for place in 1..length + 1 { text.push_scalar(local_digit(format, digit_at(quantity.decimal, -place))) }
+        push_part(mut parts, "fraction", text)
+      }
+      if format.notation == "scientific" || format.notation == "engineering" {
+        push_part(mut parts, "exponentSeparator", format.symbols[SYMBOL_EXPONENT])
+        if quantity.exponent < 0 { push_trimmed(mut parts, "exponentMinusSign", format.symbols[SYMBOL_MINUS]) }
+        let text = ""
+        let exponent = "${if quantity.exponent < 0 { -quantity.exponent } else { quantity.exponent }}"
+        for i in 0..exponent.len() { text.push_scalar(local_digit(format, exponent.byte(i) - '0')) }
+        push_part(mut parts, "exponentInteger", text)
+      }
+    }
+  }
+  parts
+}
+
+priv fn is_margin(scalar: u32) -> bool { is_blank(scalar) || scalar == 0x200e || scalar == 0x200f || scalar == 0x61c }
+
+priv fn push_trimmed(mut parts: Vec<Piece>, kind: str, text: str) {
+  let start: u64 = text.len()
+  let end: u64 = 0
+  let at: u64 = 0
+  for scalar in scalars_of(text) {
+    let width = std.text.decode_char(text, at).len
+    if !is_margin(scalar) {
+      start = std.num.min(start, at)
+      end = at + width
+    }
+    at += width
+  }
+  if start >= end {
+    push_part(mut parts, "literal", text)
+    return
+  }
+  push_part(mut parts, "literal", text[0..start].clone())
+  push_part(mut parts, kind, text[start..end].clone())
+  push_part(mut parts, "literal", text[end..text.len()].clone())
+}
+
+priv fn affix_parts(format: NumberRecord, affix: str, signs: [Piece], compact: bool) -> Vec<Piece> {
+  let parts: Vec<Piece> = []
+  let text = ""
+  let quoted = false
+  let kind = if compact { "compact" } else { "literal" }
+  for scalar in scalars_of(affix) {
+    if scalar == '\'' {
+      quoted = !quoted
+      continue
+    }
+    if quoted || scalar != '-' && scalar != '+' && scalar != '%' && scalar != 0xa4 {
+      text.push_scalar(scalar)
+      continue
+    }
+    if compact { push_trimmed(mut parts, kind, text) } else { push_part(mut parts, kind, text) }
+    text = ""
+    match scalar {
+      '-' => { for sign in signs { parts.push(sign.clone()) } }
+      '+' => push_trimmed(mut parts, "plusSign", format.symbols[SYMBOL_PLUS])
+      '%' => push_trimmed(mut parts, "percentSign", format.symbols[SYMBOL_PERCENT])
+      _ => push_part(mut parts, "currency", format.symbol)
+    }
+  }
+  if compact { push_trimmed(mut parts, kind, text) } else { push_part(mut parts, kind, text) }
+  parts
+}
+
+priv fn is_symbol_scalar(scalar: u32) -> bool {
+  if scalar < 0x80 { return scalar == '$' }
+  in_bounds(unpack_bounds(GENERAL_RANGES[34]), scalar) || in_bounds(unpack_bounds(GENERAL_RANGES[30]), scalar)
+}
+
+priv fn first_scalar(text: str) -> u32 { if text.is_empty() { 0 } else { scalars_of(text)[0] } }
+
+priv fn wrap_parts(kind: str, pattern: str, mut before: Vec<Piece>, mut after: Vec<Piece>) {
+  let at = pattern.find("{0}") ?? { return }
+  push_trimmed(mut before, kind, pattern[0..at].clone())
+  push_trimmed(mut after, kind, pattern[at + 3..pattern.len()].clone())
+}
+
+priv fn bare_text(text: str) -> str {
+  let parts: Vec<Piece> = []
+  push_trimmed(mut parts, "unit", text)
+  for part in parts { if part.kind == "unit" { return part.text.clone() } }
+  ""
+}
+
+priv fn unit_pattern(vm: Vm, format: NumberRecord, category: str) -> str {
+  let width = format.unit_display.clone()
+  if inherited(vm, format.chain, "u/$width/${format.unit}") is .Some(found) { return variant_of(found, category) }
+  let parts = format.unit.split("-per-")
+  if parts.len() < 2 { return "{0}" }
+  let above = variant_of(inherited(vm, format.chain, "u/$width/${parts[0]}") ?? "", category)
+  let below = inherited(vm, format.chain, "u/$width/${parts[1]}") ?? ""
+  let each = below.split("|")[0].clone()
+  if !each.is_empty() { return each.replace("{0}", above) }
+  let below = bare_text(variant_of(below, "one").replace("{0}", ""))
+  (inherited(vm, format.chain, "u/$width/per") ?? "{0}/{1}").replace("{1}", below).replace("{0}", above)
+}
+
+priv fn sign_kind(format: NumberRecord, quantity: Quantity) -> u8 {
+  match format.sign {
+    "never" => 0
+    "always" => if quantity.negative { 2 } else { 1 }
+    "exceptZero" => if is_zero(quantity) || quantity.kind == .Unknown { 0 } else if quantity.negative { 2 } else { 1 }
+    "negative" => if quantity.negative && !is_zero(quantity) { 2 } else { 0 }
+    _ => if quantity.negative { 2 } else { 0 }
+  }
+}
+
+priv fn flat_quantity(quantity: Quantity) -> Quantity { Quantity { kind: quantity.kind, decimal: quantity.decimal.clone(), shown: quantity.shown } }
+
+priv fn compact_variant(names: str, category: str, single: bool) -> NumberPattern {
+  if single && names.starts_with("1=") { return parse_pattern(variant_of(names, "1")) }
+  parse_pattern(variant_of(names, category))
+}
+
+priv fn layer_number(vm: Vm, format: NumberRecord, quantity: Quantity, about: bool) -> Layers {
+  let quantity = scale_quantity(vm, format, quantity)
+  let raised = format.notation == "scientific" || format.notation == "engineering"
+  let whole = !raised && quantity.kind == .Finite && fraction_length(quantity) <= 0 && magnitude_of(quantity.decimal) == 0
+  let single = whole && digit_at(quantity.decimal, 0) == 1
+  let category = plural_category(format.rules, if raised { flat_quantity(quantity) } else { quantity })
+  let small = plural_category(format.rules, flat_quantity(quantity))
+  let level = magnitude_of(quantity.decimal) + quantity.exponent
+  let compact = format.notation == "compact" && quantity.exponent > 0
+  let pattern = if compact { compact_variant(compact_pattern(vm, format, level) ?? "", small, single) } else { format.pattern.clone() }
+  let sign = sign_kind(format, quantity)
+  let signs: Vec<Piece> = []
+  if about { push_part(mut signs, "approximatelySign", format.symbols[SYMBOL_ABOUT]) }
+  if sign == 2 { push_trimmed(mut signs, "minusSign", format.symbols[SYMBOL_MINUS]) }
+  if sign == 1 { push_trimmed(mut signs, "plusSign", format.symbols[SYMBOL_PLUS]) }
+  let marked = pattern.negative_prefix.contains("-") || pattern.negative_suffix.contains("-")
+  let negative = pattern.explicit && (sign == 2 || marked && (sign == 1 || about))
+  let result = Layers { number: if compact && pattern.zeros == 0 { [] } else { number_parts(format, quantity) }, category, raised }
+  if !negative { for part in signs { result.before.push(part.clone()) } }
+  let before = affix_parts(format, if negative { pattern.negative_prefix } else { pattern.prefix }, signs, compact)
+  let after = affix_parts(format, if negative { pattern.negative_suffix } else { pattern.suffix }, signs, compact)
+  if quantity.kind == .Finite && !before.is_empty() && before[before.len() - 1].kind == "currency" {
+    let last: u32 = 0
+    for scalar in scalars_of(format.symbol) { last = scalar }
+    if !is_symbol_scalar(last) { push_part(mut before, "literal", "\u{a0}") }
+  }
+  for part in before { result.before.push(part.clone()) }
+  if quantity.kind == .Finite && !after.is_empty() && after[0].kind == "currency" {
+    if !is_symbol_scalar(first_scalar(format.symbol)) { push_part(mut result.after, "literal", "\u{a0}") }
+  }
+  for part in after { result.after.push(part.clone()) }
+  wrap_outer(vm, format, result.category.clone(), mut result)
+  result
+}
+
+priv fn wrap_outer(vm: Vm, format: NumberRecord, category: str, mut layers: Layers) {
+  layers.outer_before = []
+  layers.outer_after = []
+  if format.style == "unit" {
+    let pattern = unit_pattern(vm, format, category)
+    layers.bare = !pattern.contains("{0}")
+    if layers.bare { push_part(mut layers.outer_before, "unit", pattern) }
+    wrap_parts("unit", pattern, mut layers.outer_before, mut layers.outer_after)
+  } else if format.style == "currency" && format.currency_display == "name" {
+    let pattern = variant_of(inherited(vm, format.chain, "a") ?? "other={0} {1}", category)
+    let name = variant_of(format.names, category)
+    wrap_parts("currency", pattern.replace("{1}", if name.is_empty() { format.currency } else { name }), mut layers.outer_before, mut layers.outer_after)
+  }
+}
+
+priv fn append_parts(mut target: Vec<Piece>, parts: [Piece], source: u8) {
+  for part in parts {
+    let last = target.len()
+    if part.kind == "literal" && last > 0 && target[last - 1].kind == "literal" {
+      target[last - 1].text.push(part.text)
+      if target[last - 1].source != source { target[last - 1].source = 2 }
+    } else { target.push(Piece { kind: part.kind.clone(), text: part.text.clone(), source }) }
+  }
+}
+
+priv fn flatten_layers(layers: Layers) -> Vec<Piece> {
+  let result: Vec<Piece> = []
+  append_parts(mut result, layers.outer_before, 2)
+  if layers.bare { return result }
+  append_parts(mut result, layers.before, 2)
+  append_parts(mut result, layers.number, 2)
+  append_parts(mut result, layers.after, 2)
+  append_parts(mut result, layers.outer_after, 2)
+  result
+}
+
+priv fn parts_text(parts: [Piece]) -> str {
+  let result = ""
+  for part in parts { result.push(part.text) }
+  result
+}
+
+priv fn format_quantity(vm: Vm, format: NumberRecord, quantity: Quantity) -> Vec<Piece> { flatten_layers(layer_number(vm, format, quantity, false)) }
+
+priv fn count_scalars(parts: [Piece]) -> u64 {
+  let count: u64 = 0
+  for part in parts { count += scalars_of(part.text).len() }
+  count
+}
+
+priv fn same_parts(left: [Piece], right: [Piece]) -> bool {
+  if left.len() != right.len() { return false }
+  for i in 0..left.len() { if left[i].kind != right[i].kind || left[i].text != right[i].text { return false } }
+  true
+}
+
+priv fn format_quantities(vm: Vm, format: NumberRecord, start: Quantity, end: Quantity) -> Vec<Piece> {
+  let left = layer_number(vm, format, start, false)
+  let right = layer_number(vm, format, end, false)
+  let same = same_parts(flatten_layers(left), flatten_layers(right))
+  if same { return flatten_layers(layer_number(vm, format, start, true)) }
+  let middle = same_parts(left.before, right.before) && same_parts(left.after, right.after)
+  let size = count_scalars(left.before) + count_scalars(left.after)
+  let collapsed = middle && size > 1
+  let spaced = left.raised || !collapsed && size > 0
+  let pattern = (system_record(vm, format.chain, "d", format.system, "") ?? "").split("|")
+  let pattern = if pattern.len() > 4 { pattern[4].clone() } else { "{0}–{1}" }
+  let first = pattern.find("{0}") ?? 0
+  let second = pattern.find("{1}") ?? pattern.len()
+  let infix = pattern[first + 3..second].clone()
+  if spaced && !infix.starts_with(" ") && !is_blank(first_scalar(infix)) { infix = " $infix " }
+  let result: Vec<Piece> = []
+  let category = range_category(inherited(vm, format.chain, "pr") ?? "", left.category, right.category)
+  wrap_outer(vm, format, category, mut left)
+  append_parts(mut result, left.outer_before, 2)
+  append_parts(mut result, left.before, if collapsed { 2 } else { 0 })
+  append_parts(mut result, left.number, 0)
+  if !collapsed { append_parts(mut result, left.after, 0) }
+  append_parts(mut result, [Piece { kind: "literal", text: infix }], 2)
+  if !collapsed { append_parts(mut result, right.before, 1) }
+  append_parts(mut result, right.number, 1)
+  append_parts(mut result, right.after, if collapsed { 2 } else { 1 })
+  append_parts(mut result, left.outer_after, 2)
+  result
+}
+
+priv fn parts_array(mut vm: Vm, parts: [Piece], sourced: bool) -> Value {
+  let values: Vec<Value> = []
+  for part in parts {
+    let object = plain_object(mut vm)
+    put_text(mut vm, object, "type", part.kind)
+    put_text(mut vm, object, "value", part.text)
+    if sourced { put_text(mut vm, object, "source", RANGE_SOURCES[part.source.to_u64()]) }
+    values.push(object)
+  }
+  new_array(mut vm, values)
+}
+
+priv fn currency_digits(vm: Vm, code: str) -> i32 {
+  let digits = record(vm, "@m/$code") ?? { return 2 }
+  (digits.parse_u64() ?? 2).to_i32()
+}
+
+priv fn prepare_number(vm: Vm, mut format: NumberRecord) {
+  format.zeros = system_digits(vm, format.system)
+  format.symbols = (system_record(vm, format.chain, "y", format.system, "") ?? ".|,|+|-|%|~|E|∞|NaN|:|.|,").split("|")
+  format.rules = inherited(vm, format.chain, "pl") ?? ""
+  format.least_group = (inherited(vm, format.chain, "mg") ?? "1").parse_i64() ?? 1
+  let patterns = (system_record(vm, format.chain, "d", format.system, "") ?? "#,##0.###|#,##0%|¤ #,##0.00|¤ #,##0.00|{0}–{1}").split("|")
+  let named = format.currency_display == "name"
+  let index: u64 = match format.style {
+    "percent" => 1
+    "currency" => if named { 0 } else if format.accounting { 3 } else { 2 }
+    _ => 0
+  }
+  format.pattern = parse_pattern(patterns[index])
+  if format.style != "currency" { return }
+  let entry = inherited(vm, format.chain, "$$/${format.currency}") ?? ""
+  let fields = entry.split("|")
+  format.names = entry.clone()
+  format.symbol = if format.currency_display == "code" || fields.len() < 3 { format.currency.clone() } else if format.currency_display == "narrowSymbol" { fields[1].clone() } else { fields[0].clone() }
+}
+
+priv fn read_number_format(mut vm: Vm, locales: Value, options: Value) -> NumberRecord fails { Throw } {
+  let requested = canonical_locales(mut vm, locales)?
+  let options = coerce_options(mut vm, options)?
+  read_matcher(mut vm, options)?
+  let system = read_type_option(mut vm, options, "numberingSystem")?
+  let resolved = resolve_locale(vm, requested, ["nu"], [system])
+  let system = resolved.values[0].clone() ?? inherited(vm, resolved.chain, "nu") ?? "latn"
+  let format = NumberRecord { locale: resolved.locale.clone(), chain: resolved.chain.clone(), system, zeros: [] }
+  format.style = read_word(mut vm, options, "style", ["decimal", "percent", "currency", "unit"], "decimal")?
+  let currency = read_text_option(mut vm, options, "currency")?
+  if currency is .Some(code) {
+    if !is_currency_code(code) { fail range_error(mut vm, "Invalid currency code: $code") }
+  } else if format.style == "currency" { fail type_error(mut vm, "Currency code is required with currency style.") }
+  format.currency_display = read_word(mut vm, options, "currencyDisplay", ["code", "symbol", "narrowSymbol", "name"], "symbol")?
+  format.accounting = read_choice(mut vm, options, "currencySign", ["standard", "accounting"], 0)? == 1
+  let unit = read_text_option(mut vm, options, "unit")?
+  if unit is .Some(name) {
+    if !is_unit(name) { fail range_error(mut vm, "Invalid unit: $name") }
+  } else if format.style == "unit" { fail type_error(mut vm, "Unit is required with unit style.") }
+  format.unit_display = read_word(mut vm, options, "unitDisplay", ["short", "narrow", "long"], "short")?
+  if format.style == "currency" { format.currency = ascii_upper(currency ?? "") }
+  if format.style == "unit" { format.unit = unit ?? "" }
+  format.notation = read_word(mut vm, options, "notation", ["standard", "scientific", "engineering", "compact"], "standard")?
+  let compact = format.notation == "compact"
+  let places = if format.style == "currency" && format.notation == "standard" { currency_digits(vm, format.currency) } else { 0 }
+  let most = if format.style == "currency" && format.notation == "standard" { places } else if format.style == "percent" { 0 } else { 3 }
+  format.digits = read_digit_options(mut vm, options, places, most, compact)?
+  format.long = read_choice(mut vm, options, "compactDisplay", ["short", "long"], 0)? == 1
+  format.grouping = read_grouping(mut vm, options, if compact { "min2" } else { "auto" })?
+  format.sign = read_word(mut vm, options, "signDisplay", ["auto", "never", "always", "exceptZero", "negative"], "auto")?
+  prepare_number(vm, mut format)
+  format
+}
+
+priv fn read_grouping(mut vm: Vm, options: Value, fallback: str) -> str fails { Throw } {
+  let value = read_property(mut vm, options, "useGrouping")?
+  if value == UNDEFINED { return fallback.clone() }
+  if value == Value.boolean(true) { return "always" }
+  if !to_boolean(vm, value) { return "false" }
+  let text = std.text.from_utf8_lossy(to_utf8(mut vm, value)?)
+  match text {
+    "true" | "false" => fallback.clone()
+    "min2" | "auto" | "always" => text
+    _ => fail range_error(mut vm, "Invalid value for useGrouping: $text")
+  }
+}
+
+priv fn number_format_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let fallback = vm.realm.intls[call.magic.to_u64()]
+  let prototype = if call.target == UNDEFINED { fallback } else { prototype_from(mut vm, call.target, fallback)? }
+  let format = read_number_format(mut vm, argument(vm, call, 0), argument(vm, call, 1))?
+  let result = wrap_intl(mut vm, prototype, .Number(format))
+  chain_legacy(mut vm, call, result)?
+}
+
+priv fn chain_legacy(mut vm: Vm, call: Call, result: Value) -> Value fails { Throw } {
+  if call.target != UNDEFINED || !call.receiver.is_object() { return result }
+  let constructor = vm.realm.intl_constructors[call.magic.to_u64()]
+  if !ordinary_instance_of(mut vm, call.receiver, constructor)? { return result }
+  let key = Key.symbol(vm.realm.legacy_symbol.id())
+  let descriptor = Descriptor { value: .Some(result), flags: 0, mask: DEFAULT_FLAGS }
+  define_or_throw(mut vm, call.receiver, key, descriptor)?
+  call.receiver
+}
+
+priv fn unwrap_legacy(mut vm: Vm, receiver: Value, kind: u64) -> Value fails { Throw } {
+  if !receiver.is_object() || kind_of(vm, receiver) == .Intl { return receiver }
+  let constructor = vm.realm.intl_constructors[kind]
+  if !ordinary_instance_of(mut vm, receiver, constructor)? { return receiver }
+  let key = Key.symbol(vm.realm.legacy_symbol.id())
+  get(mut vm, receiver, key)?
+}
+
+priv fn number_record(vm: Vm, value: Value) -> Option<NumberRecord> {
+  let index = find_intl(vm, value) ?? { return .None }
+  match vm.intls[index] {
+    .Number(format) => .Some(format.clone())
+    _ => .None
+  }
+}
+
+priv fn number_format_get(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let this = unwrap_legacy(mut vm, call.receiver, INTL_NUMBER_FORMAT)?
+  if number_record(vm, this) is .None { fail incompatible(mut vm, "get Intl.NumberFormat.prototype.format", call.receiver) }
+  bound_format(mut vm, this, vm.realm.number_formatter)
+}
+
+priv fn bound_format(mut vm: Vm, this: Value, formatter: Value) -> Value {
+  let id = this.id().to_u64()
+  if vm.heap.objects[id].inner != UNDEFINED { return vm.heap.objects[id].inner }
+  let function = bound_native(mut vm, formatter, [this])
+  vm.heap.objects[id].inner = function
+  function
+}
+
+priv fn number_format_call(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let this = if call.magic == 0 { unwrap_legacy(mut vm, call.receiver, INTL_NUMBER_FORMAT)? } else { call.receiver }
+  let format = number_record(vm, this) ?? fail incompatible(mut vm, "Intl.NumberFormat.prototype.${if call.magic > 3 { "format" } else { NUMBER_FORMAT_METHODS[call.magic.to_u64()].0 }}", call.receiver)
+  match call.magic {
+    0 => number_format_options(mut vm, format)
+    1 => {
+      let quantity = to_quantity(mut vm, argument(vm, call, 0))?
+      parts_array(mut vm, format_quantity(vm, format, quantity), false)
+    }
+    2 | 3 => {
+      let first = argument(vm, call, 0)
+      let second = argument(vm, call, 1)
+      if first == UNDEFINED || second == UNDEFINED { fail type_error(mut vm, "start and end must not be undefined") }
+      let start = to_quantity(mut vm, first)?
+      let end = to_quantity(mut vm, second)?
+      if start.kind == .Unknown || end.kind == .Unknown { fail range_error(mut vm, "start and end must not be NaN") }
+      let parts = format_quantities(vm, format, start, end)
+      if call.magic == 3 { parts_array(mut vm, parts, true) } else { vm.heap.string(parts_text(parts)) }
+    }
+    _ => {
+      let quantity = to_quantity(mut vm, argument(vm, call, 0))?
+      vm.heap.string(parts_text(format_quantity(vm, format, quantity)))
+    }
+  }
+}
+
+priv fn number_format_options(mut vm: Vm, format: NumberRecord) -> Value {
+  let result = plain_object(mut vm)
+  put_text(mut vm, result, "locale", format.locale)
+  put_text(mut vm, result, "numberingSystem", format.system)
+  put_text(mut vm, result, "style", format.style)
+  if format.style == "currency" {
+    put_text(mut vm, result, "currency", format.currency)
+    put_text(mut vm, result, "currencyDisplay", format.currency_display)
+    put_text(mut vm, result, "currencySign", if format.accounting { "accounting" } else { "standard" })
+  }
+  if format.style == "unit" {
+    put_text(mut vm, result, "unit", format.unit)
+    put_text(mut vm, result, "unitDisplay", format.unit_display)
+  }
+  put_digit_options(mut vm, result, format.digits)
+  if format.grouping == "false" { put_value(mut vm, result, "useGrouping", Value.boolean(false)) } else { put_text(mut vm, result, "useGrouping", format.grouping) }
+  put_text(mut vm, result, "notation", format.notation)
+  if format.notation == "compact" { put_text(mut vm, result, "compactDisplay", if format.long { "long" } else { "short" }) }
+  put_text(mut vm, result, "signDisplay", format.sign)
+  put_rounding_options(mut vm, result, format.digits)
+  result
+}
+
+priv fn localize_number(mut vm: Vm, value: Value, call: Call) -> Value fails { Throw } {
+  let format = read_number_format(mut vm, argument(vm, call, 0), argument(vm, call, 1))?
+  let quantity = if value.is_bigint() { quantity_of_big(vm, value) } else { quantity_of_number(value.to_double()) }
+  vm.heap.string(parts_text(format_quantity(vm, format, quantity)))
+}
+
+priv fn build_number_format(mut vm: Vm) {
+  let prototype = vm.realm.intls[INTL_NUMBER_FORMAT]
+  methods(mut vm, prototype, NUMBER_FORMAT_METHODS, .NumberFormatCall)
+  getter(mut vm, prototype, "format", .NumberFormatGet, 0)
+  vm.realm.number_formatter = native(mut vm, "", 1, .NumberFormatCall, 4, false)
+}

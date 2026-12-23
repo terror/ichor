@@ -157,6 +157,8 @@ priv enum Native {
   IntlSupported
   LocaleGet
   LocaleCall
+  NumberFormatGet
+  NumberFormatCall
   DateGet
   DateSet
   DateText
@@ -217,6 +219,9 @@ priv struct Realm {
   errors: Vec<Value> = []
   temporals: Vec<Value> = []
   intls: Vec<Value> = []
+  intl_constructors: Vec<Value> = []
+  legacy_symbol: Value = UNDEFINED
+  number_formatter: Value = UNDEFINED
   types: Vec<Value> = []
   has_instance: Value = UNDEFINED
   array_values: Value = UNDEFINED
@@ -733,6 +738,9 @@ priv fn view_realm(realm: Realm) -> Vec<Value> {
   for value in realm.errors { values.push(value) }
   for value in realm.temporals { values.push(value) }
   for value in realm.intls { values.push(value) }
+  for value in realm.intl_constructors { values.push(value) }
+  values.push(realm.legacy_symbol)
+  values.push(realm.number_formatter)
   for value in realm.typed_arrays { values.push(value) }
   for value in realm.typed_constructors { values.push(value) }
   for value in realm.types { values.push(value) }

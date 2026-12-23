@@ -37,7 +37,7 @@ priv fn text_of(lines: Vec<Line>) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 111] = [
+  let cases: [(str, str); 114] = [
     ("console.log('foo', 1 + 2, [1, 'bar'], { baz: null })", "foo 3 [ 1, 'bar' ] { baz: null }"),
     ("let n = 0; for (let i = 0; i < 5; i++) { if (i === 3) continue; n += i } console.log(n)", "7"),
     ("const f = []; for (let i = 0; i < 3; i++) f.push(() => i); console.log(f.map((g) => g()))", "[ 0, 1, 2 ]"),
@@ -148,6 +148,9 @@ test "programs" {
     ("console.log(Intl.getCanonicalLocales(['EN-us', 'iw', 'sh', 'cmn-hans-cn', 'ru-SU', 'en-u-ca-islamicc-kn-true-co-phonebk', 'de-t-en-us-m0-names', 'ja-latn-hepburn-heploc']))", "[\n  'en-US', 'he', 'sr-Latn', 'zh-Hans-CN', 'ru-RU',\n  'en-u-ca-islamic-civil-co-phonebk-kn',\n  'de-t-en-us-m0-prprname',\n  'ja-Latn-alalc97'\n]"),
     ("const foo = new Intl.Locale('en-u-fw-tue-kn', { language: 'ar', calendar: 'islamicc' }); console.log(`$${foo}`, foo.firstDayOfWeek, foo.numeric, `$${foo.maximize()} $${new Intl.Locale('zh-Hant-TW').minimize()}`, foo.getWeekInfo(), foo.getTextInfo(), foo.getCalendars(), new Intl.Locale('de').getCollations(), new Intl.Locale('en-NZ').getTimeZones())", "ar-u-ca-islamic-civil-fw-tue-kn tue true ar-Arab-EG-u-ca-islamic-civil-fw-tue-kn zh-TW { firstDay: 2, weekend: [ 5, 6 ] } { direction: 'rtl' } [ 'islamic-civil' ] [ 'emoji', 'eor', 'phonebk' ] [ 'Pacific/Auckland', 'Pacific/Chatham' ]"),
     ("for (const foo of ['x', 'en-a', 'en_US', '']) try { Intl.getCanonicalLocales(foo) } catch (e) { console.log(e.message) }; console.log(Intl.supportedValuesOf('unit').length, Intl.supportedValuesOf('timeZone')[0])", "Incorrect locale information provided: x\nIncorrect locale information provided: en-a\nIncorrect locale information provided: en_US\nIncorrect locale information provided: \n45 Africa/Abidjan"),
+    ("const f = (l, o, n) => new Intl.NumberFormat(l, o).format(n); console.log(f('de', {}, -1234567.891), f('en-IN', {}, 1234567n), f('ar-EG', {}, '12.50'), f('en', { style: 'percent' }, 0.256), f('en', { style: 'currency', currency: 'eur', currencySign: 'accounting' }, -5), f('de', { style: 'currency', currency: 'USD', currencyDisplay: 'name' }, 1), f('fr', { notation: 'compact', compactDisplay: 'long' }, 1000))", "-1.234.567,891 12,34,567 ١٢٫٥ 26% (€5.00) 1,00 US-Dollar mille"),
+    ("const f = (o, n) => new Intl.NumberFormat('en', o).format(n); console.log(f({ notation: 'scientific' }, 12345), f({ notation: 'engineering' }, 0.00012), f({ notation: 'compact' }, 999999), f({ style: 'unit', unit: 'week-per-acre' }, 2), f({ style: 'unit', unit: 'liter', unitDisplay: 'long' }, 1), f({ maximumSignificantDigits: 2, minimumFractionDigits: 3, roundingPriority: 'lessPrecision' }, 1.23456), f({ minimumFractionDigits: 2, maximumFractionDigits: 2, roundingIncrement: 5, roundingMode: 'halfEven' }, 1.025), f({ trailingZeroDisplay: 'stripIfInteger', minimumFractionDigits: 2 }, 3), f({ signDisplay: 'exceptZero' }, NaN), f({}, '0x10'))", "1.235E4 120E-6 1M 2 wks/ac 1 liter 1.2 1.00 3 NaN 16"),
+    ("const foo = new Intl.NumberFormat('en', { style: 'currency', currency: 'USD' }); console.log(foo.formatRange(1, 2), foo.formatRange(1, 1), new Intl.NumberFormat('es', { style: 'unit', unit: 'meter' }).formatRange(1000, 20000), foo.formatRangeToParts(1, 2).map((x) => x.source[0]).join(), foo.format === foo.format, Object.values(foo.resolvedOptions()).join())", "$$1.00 – $$2.00 ~$$1.00 1000-20.000 m s,s,s,s,s,e,e,e,e true en,latn,currency,USD,symbol,standard,1,2,2,auto,standard,auto,1,halfExpand,auto,auto"),
     ("let x; let x", "SyntaxError: `x` has already been declared"),
   ]
   for case in cases { assert printed(case.0) == case.1 }

@@ -73,11 +73,13 @@ fetch-locales:
   mkdir -p vendor/cldr
   npm install --prefix vendor/cldr --no-audit --no-fund --ignore-scripts \
     cldr-bcp47@{{ cldr-version }}.0 \
-    cldr-core@{{ cldr-version }}.0
+    cldr-core@{{ cldr-version }}.0 \
+    cldr-numbers-full@{{ cldr-version }}.0 \
+    cldr-units-full@{{ cldr-version }}.0
   curl --fail --silent --show-error --location \
     --output vendor/cldr/common.zip \
     https://unicode.org/Public/cldr/{{ cldr-version }}/cldr-common-{{ cldr-version }}.zip
-  unzip -q -o vendor/cldr/common.zip 'common/collation/*' -d vendor/cldr
+  unzip -q -o vendor/cldr/common.zip 'common/collation/*' common/main/root.xml -d vendor/cldr
 
 [group: 'dev']
 fetch-test262:

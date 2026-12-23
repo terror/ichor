@@ -19,7 +19,6 @@ priv const MISSING: [str; 11] = [
 ]
 
 pub fn Metadata.is_later(metadata: Metadata) -> bool {
-  if metadata.is_proposal() { return true }
   for feature in metadata.features {
     for name in MISSING {
       if feature == name { return true }

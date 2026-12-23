@@ -23,7 +23,6 @@ priv fn check_variant(source: str, options: ichor.syntax.Options, rejected: bool
 
 pub fn check_syntax(source: str) -> Verdict {
   let metadata = parse_metadata(source)
-  if metadata.is_proposal() { return .Skip }
   let rejected = metadata.phase == .Parse
   if metadata.has("module") {
     return check_variant(source, ichor.syntax.Options { kind: .Module }, rejected, "module")
@@ -41,5 +40,4 @@ test "syntax verdicts" {
   assert check_syntax("foo bar") is .Fail(_)
   assert check_syntax("/*---\nnegative:\n  phase: parse\n---*/ foo bar") is .Pass
   assert check_syntax("/*---\nnegative:\n  phase: parse\n---*/ foo") is .Fail(_)
-  assert check_syntax("/*---\nfeatures: [Intl.NumberFormat-v3]\n---*/ @foo") is .Skip
 }

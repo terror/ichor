@@ -169,7 +169,6 @@ function systems() {
 
 const likelySubtags = supplemental('likelySubtags').likelySubtags
 const { parentLocale } = supplemental('parentLocales').parentLocales
-const { effectiveCoverageLevels } = json('cldr-core/coverageLevels.json')
 const { defaultContent } = json('cldr-core/defaultContent.json')
 const { full } = json('cldr-core/availableLocales.json').availableLocales
 
@@ -181,19 +180,7 @@ function parent(name) {
   return name.includes('-') ? name.slice(0, name.lastIndexOf('-')) : 'root'
 }
 
-const locales = new Set()
-
-for (const name of full) {
-  const covered = [name, ...defaultContent.filter((other) => other.startsWith(`${name}-`))]
-
-  if (covered.some((other) => effectiveCoverageLevels[other])) {
-    for (let locale = name; locale !== 'root'; locale = parent(locale)) {
-      if (full.includes(locale)) {
-        locales.add(locale)
-      }
-    }
-  }
-}
+const locales = new Set(full.filter((name) => name !== 'und'))
 
 function available() {
   for (const locale of locales) {
@@ -252,8 +239,286 @@ function collations() {
   }
 }
 
+const PLURALS = ['0', '1', 'zero', 'one', 'two', 'few', 'many', 'other']
+
+const UNITS = [
+  'acre',
+  'bit',
+  'byte',
+  'celsius',
+  'centimeter',
+  'day',
+  'degree',
+  'fahrenheit',
+  'fluid-ounce',
+  'foot',
+  'gallon',
+  'gigabit',
+  'gigabyte',
+  'gram',
+  'hectare',
+  'hour',
+  'inch',
+  'kilobit',
+  'kilobyte',
+  'kilogram',
+  'kilometer',
+  'liter',
+  'megabit',
+  'megabyte',
+  'meter',
+  'microsecond',
+  'mile',
+  'mile-scandinavian',
+  'milliliter',
+  'millimeter',
+  'millisecond',
+  'minute',
+  'month',
+  'nanosecond',
+  'ounce',
+  'percent',
+  'petabyte',
+  'pound',
+  'second',
+  'stone',
+  'terabit',
+  'terabyte',
+  'week',
+  'yard',
+  'year',
+]
+
+const main = (name, locale, file) => json(`cldr-${name}-full/main/${locale}/${file}.json`).main[locale]
+
+function fields(...values) {
+  for (const value of values) {
+    if (/[|=]/.test(value) && !/^\w+=[^|=]*$/.test(value)) {
+      throw new Error(`unsupported field ${value}`)
+    }
+  }
+
+  return values.join('|')
+}
+
+function plurals(table, prefix, suffix = '') {
+  const other = table[`${prefix}other${suffix}`]
+
+  return PLURALS.filter((name) => {
+    const value = table[`${prefix}${name}${suffix}`]
+    return value !== undefined && (name === 'other' || value !== other)
+  }).map((name) => `${name}=${table[`${prefix}${name}${suffix}`]}`)
+}
+
+function numbers(locale, set) {
+  const { numbers } = main('numbers', locale, 'numbers')
+
+  set('nu', numbers.defaultNumberingSystem)
+  set('mg', numbers.minimumGroupingDigits)
+
+  const { numberingSystems } = supplemental('numberingSystems')
+
+  for (const system of Object.keys(numberingSystems)) {
+    const symbols = numbers[`symbols-numberSystem-${system}`]
+
+    if (!symbols || !numberingSystems[system]._digits) {
+      continue
+    }
+
+    set(
+      `y/${system}`,
+      fields(
+        symbols.decimal,
+        symbols.group,
+        symbols.plusSign,
+        symbols.minusSign,
+        symbols.percentSign,
+        symbols.approximatelySign,
+        symbols.exponential,
+        symbols.infinity,
+        symbols.nan,
+        symbols.timeSeparator,
+        symbols.currencyDecimal ?? symbols.decimal,
+        symbols.currencyGroup ?? symbols.group,
+      ),
+    )
+
+    const decimal = numbers[`decimalFormats-numberSystem-${system}`]
+    const currency = numbers[`currencyFormats-numberSystem-${system}`]
+
+    set(
+      `d/${system}`,
+      fields(
+        decimal.standard,
+        numbers[`percentFormats-numberSystem-${system}`].standard,
+        currency.standard,
+        currency.accounting,
+        numbers[`miscPatterns-numberSystem-${system}`].range,
+      ),
+    )
+
+    if (system === 'latn') {
+      set('a', fields(...plurals(currency, 'unitPattern-count-')))
+    }
+
+    const compact = {
+      s: decimal.short?.decimalFormat,
+      l: decimal.long?.decimalFormat,
+      c: currency.short?.standard,
+    }
+
+    for (const [kind, table] of Object.entries(compact)) {
+      for (let magnitude = 3; magnitude < 20; magnitude++) {
+        const patterns = plurals(table ?? {}, `1${'0'.repeat(magnitude)}-count-`)
+
+        if (patterns.length > 0) {
+          set(`${kind}/${system}/${String(magnitude).padStart(2, '0')}`, fields(...patterns))
+        }
+      }
+    }
+  }
+
+  const { currencies } = main('numbers', locale, 'currencies').numbers
+
+  for (const [code, currency] of Object.entries(currencies)) {
+    set(
+      `$/${code}`,
+      fields(
+        currency.symbol ?? code,
+        currency['symbol-alt-narrow'] ?? currency.symbol ?? code,
+        currency.displayName ?? code,
+        ...plurals(currency, 'displayName-count-'),
+      ),
+    )
+  }
+
+  const { units } = main('units', locale, 'units')
+
+  for (const width of ['long', 'short', 'narrow']) {
+    const table = units[width]
+
+    set(`u/${width}/per`, table.per.compoundUnitPattern)
+
+    for (const [name, unit] of Object.entries(table)) {
+      const simple = name.replace(/^[a-z]+-/, '')
+
+      if (UNITS.includes(simple) || simple.split('-per-').every((part) => UNITS.includes(part))) {
+        set(
+          `u/${width}/${simple}`,
+          fields(unit.perUnitPattern ?? '', unit.displayName ?? '', ...plurals(unit, 'unitPattern-count-')),
+        )
+      }
+    }
+  }
+}
+
+function rules(table) {
+  return PLURALS.filter((name) => name !== 'other' && table?.[`pluralRule-count-${name}`])
+    .map((name) => `${name}:${table[`pluralRule-count-${name}`].split('@')[0].trim()}`)
+    .join('|')
+}
+
+function symbols() {
+  const root = readFileSync(join(common, 'main/root.xml'), 'utf8')
+
+  for (const [, system, body] of root.matchAll(/<symbols numberSystem="(\w+)">([^]*?)<\/symbols>/g)) {
+    const read = (name) => body.match(new RegExp(`<${name}>(.*?)</${name}>`))?.[1]
+
+    if (system !== 'latn' && read('decimal')) {
+      put(
+        `und/y/${system}`,
+        fields(
+          read('decimal'),
+          read('group'),
+          read('plusSign'),
+          read('minusSign'),
+          read('percentSign'),
+          read('approximatelySign'),
+          read('exponential'),
+          read('infinity'),
+          read('nan'),
+          read('timeSeparator'),
+          read('decimal'),
+          read('group'),
+        ),
+      )
+    }
+  }
+}
+
+const cardinals = supplemental('plurals')['plurals-type-cardinal']
+const ordinals = supplemental('ordinals')['plurals-type-ordinal']
+const ranges = supplemental('pluralRanges').plurals
+
+function grammar(locale, set) {
+  if (cardinals[locale]) {
+    set('pl', rules(cardinals[locale]))
+  }
+
+  if (ordinals[locale]) {
+    set('po', rules(ordinals[locale]))
+  }
+
+  if (ranges[locale]) {
+    set(
+      'pr',
+      Object.entries(ranges[locale])
+        .map(([name, value]) => name.replace(/^pluralRange-start-(\w+)-end-(\w+)$/, `$1:$2:${value}`))
+        .join('|'),
+    )
+  }
+}
+
+function currencies() {
+  const { fractions } = supplemental('currencyData').currencyData
+
+  for (const code of Object.keys(main('numbers', 'en', 'currencies').numbers.currencies)) {
+    put(`@m/${code}`, (fractions[code] ?? fractions.DEFAULT)._digits)
+  }
+}
+
+function perLocale() {
+  const values = new Map([['und', new Map()]])
+
+  for (const locale of ['und', ...locales]) {
+    const own = new Map()
+    values.set(locale, own)
+
+    for (const section of [numbers, grammar]) {
+      section(locale, (key, value) => own.set(key, value))
+    }
+  }
+
+  const inherited = (locale, key) => {
+    let current = locale
+
+    while (current !== 'root') {
+      const value = values.get(current)?.get(key)
+
+      if (value !== undefined) {
+        return value
+      }
+
+      current = parent(current)
+    }
+
+    return values.get('und').get(key)
+  }
+
+  for (const [locale, own] of values) {
+    for (const [key, value] of own) {
+      if (locale === 'und' || inherited(parent(locale), key) !== value) {
+        put(`${locale}/${key}`, value)
+      }
+    }
+  }
+}
+
 aliases()
 likely()
+currencies()
+perLocale()
+symbols()
 regions()
 systems()
 available()
