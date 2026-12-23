@@ -52,8 +52,8 @@ priv fn load_harness(root: str) -> Map<str, str> needs { std.sys.Fs } fails { st
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
   let arguments = std.os.args()
-  if arguments.len() < 4 || arguments[0] != "parse" && arguments[0] != "run" && arguments[0] != "stress" {
-    std.sys.Stdio.eprintln("usage: ichor-test262 parse ROOT FAILURES PATH...\n       ichor-test262 run ROOT FAILURES PATH...\n       ichor-test262 stress ROOT FAILURES PATH...")
+  if arguments.len() < 4 || arguments[0] != "parse" && arguments[0] != "run" && arguments[0] != "stress" && arguments[0] != "compiled" {
+    std.sys.Stdio.eprintln("usage: ichor-test262 parse ROOT FAILURES PATH...\n       ichor-test262 run ROOT FAILURES PATH...\n       ichor-test262 stress ROOT FAILURES PATH...\n       ichor-test262 compiled ROOT FAILURES PATH...")
     return 2
   }
   let run = arguments[0] != "parse"
@@ -64,22 +64,22 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
   let known = Map<str, bool>.new()
   for name in read(arguments[2]).split("\n") { known.insert(name.clone(), true) }
   let suite = if run {
-    Suite { harness: load_harness(std.path.join(arguments[1], "harness"))?, fixtures: load_fixtures(std.path.join(arguments[1], "test"))?, stress: arguments[0] == "stress" }
+    Suite { harness: load_harness(std.path.join(arguments[1], "harness"))?, fixtures: load_fixtures(std.path.join(arguments[1], "test"))?, stress: arguments[0] == "stress", eager: arguments[0] == "compiled" }
   } else {
     Suite { harness: Map.new(), fixtures: Map.new() }
   }
-  let verdicts = provide { std.tasks.PoolTasks } {
+  let verdicts = provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native, std.tasks.PoolTasks } {
     std.tasks.par_map_dynamic(paths, 16) { path =>
       let source = read(path)
       if !run { check_syntax(source) } else if uses_agents(source) { Verdict.Skip } else { check_execution(path, source, suite) }
     }
-  }
+  } }
   let agents: Vec<u64> = []
   for i in 0..paths.len() {
     if run && uses_agents(read(paths[i])) { agents.push(i) }
   }
   let lanes: [u64; 4] = [0, 1, 2, 3]
-  let results = provide { std.tasks.PoolTasks } {
+  let results = provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native, std.tasks.PoolTasks } {
     std.tasks.par_map(lanes, |lane| {
       let results: Vec<Verdict> = []
       for i in 0..agents.len() {
@@ -87,7 +87,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
       }
       results
     })
-  }
+  } }
   for i in 0..agents.len() { verdicts[agents[i]] = results[i % lanes.len()][i / lanes.len()].clone() }
   report(paths, verdicts, arguments[1], known)?
 }

@@ -40,6 +40,11 @@ conformance: fetch-test262
   ./vendor/ichor-test262 parse vendor/test262 /dev/null language built-ins annexB intl402 staging harness
   ./vendor/ichor-test262 run vendor/test262 test262/failures.txt language built-ins annexB intl402 staging harness
 
+[group: 'test']
+conformance-compiled: fetch-test262
+  blood build ichor.test262.main -o vendor/ichor-test262
+  ./vendor/ichor-test262 compiled vendor/test262 test262/failures.txt language built-ins annexB intl402 staging harness
+
 [group: 'dev']
 conformance-update: fetch-test262
   blood build ichor.test262.main -o vendor/ichor-test262

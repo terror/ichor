@@ -1,0 +1,128 @@
+namespace ichor.jit
+
+@derive(Copy)
+pub struct Label { index: u32 }
+
+@repr(u8)
+@derive(Copy, Eq)
+pub enum Condition { Equal, NotEqual, HigherSame, Lower, Minus, Plus, Overflow, NoOverflow, Higher, LowerSame, GreaterEqual, Less, Greater, LessEqual }
+
+@derive(Copy)
+priv struct Fixup {
+  at: u32
+  label: u32
+  wide: bool
+}
+
+pub struct Assembler {
+  pub words: Vec<u32> = []
+  priv labels: Vec<u32> = []
+  priv fixups: Vec<Fixup> = []
+}
+
+priv const UNBOUND: u32 = 0xffff_ffff
+
+pub const ZERO: u32 = 31
+
+pub fn Condition.inverse(condition: Condition) -> Condition {
+  match condition {
+    .Equal => .NotEqual
+    .NotEqual => .Equal
+    .HigherSame => .Lower
+    .Lower => .HigherSame
+    .Minus => .Plus
+    .Plus => .Minus
+    .Overflow => .NoOverflow
+    .NoOverflow => .Overflow
+    .Higher => .LowerSame
+    .LowerSame => .Higher
+    .GreaterEqual => .Less
+    .Less => .GreaterEqual
+    .Greater => .LessEqual
+    .LessEqual => .Greater
+  }
+}
+
+priv fn Condition.code(condition: Condition) -> u32 {
+  match condition {
+    .Equal => 0
+    .NotEqual => 1
+    .HigherSame => 2
+    .Lower => 3
+    .Minus => 4
+    .Plus => 5
+    .Overflow => 6
+    .NoOverflow => 7
+    .Higher => 8
+    .LowerSame => 9
+    .GreaterEqual => 10
+    .Less => 11
+    .Greater => 12
+    .LessEqual => 13
+  }
+}
+
+pub fn Assembler.new() -> Assembler { Assembler {} }
+
+pub fn Assembler.emit(mut a: Assembler, word: u32) { a.words.push(word) }
+
+pub fn Assembler.three(mut a: Assembler, base: u32, d: u32, n: u32, m: u32) { a.emit(base | m << 16 | n << 5 | d) }
+
+pub fn Assembler.two(mut a: Assembler, base: u32, d: u32, n: u32) { a.emit(base | n << 5 | d) }
+
+pub fn Assembler.immediate(mut a: Assembler, base: u32, d: u32, n: u32, value: u32) { a.emit(base | value << 10 | n << 5 | d) }
+
+pub fn Assembler.label(mut a: Assembler) -> Label {
+  a.labels.push(UNBOUND)
+  Label { index: (a.labels.len() - 1).to_u32() }
+}
+
+pub fn Assembler.bind(mut a: Assembler, label: Label) { a.labels[label.index.to_u64()] = a.words.len().to_u32() }
+
+pub fn Assembler.load(mut a: Assembler, d: u32, value: u64) {
+  let started = false
+  for part in 0u32..4 {
+    let bits = (value >> (part * 16).to_u64() & 0xffff).to_u32()
+    if bits == 0 { continue }
+    a.emit((if started { 0xf280_0000 } else { 0xd280_0000 }) | part << 21 | bits << 5 | d)
+    started = true
+  }
+  if !started { a.emit(0xd280_0000 | d) }
+}
+
+pub fn Assembler.jump(mut a: Assembler, label: Label) {
+  a.fixups.push(Fixup { at: a.words.len().to_u32(), label: label.index, wide: true })
+  a.emit(0x1400_0000)
+}
+
+pub fn Assembler.branch(mut a: Assembler, condition: Condition, label: Label) { a.conditional(0x5400_0000 | condition.code(), label) }
+
+pub fn Assembler.branch_zero(mut a: Assembler, n: u32, label: Label) { a.conditional(0xb400_0000 | n, label) }
+
+pub fn Assembler.branch_nonzero(mut a: Assembler, n: u32, label: Label) { a.conditional(0xb500_0000 | n, label) }
+
+priv fn Assembler.conditional(mut a: Assembler, word: u32, label: Label) {
+  a.fixups.push(Fixup { at: a.words.len().to_u32(), label: label.index, wide: false })
+  a.emit(word)
+}
+
+pub fn Assembler.finish(mut a: Assembler) -> bool {
+  for fixup in a.fixups {
+    let distance = a.labels[fixup.label.to_u64()].to_i64() - fixup.at.to_i64()
+    if fixup.wide {
+      a.words[fixup.at.to_u64()] |= (distance & 0x3ff_ffff).to_u32()
+    } else {
+      if distance < -262144 || distance > 262143 { return false }
+      a.words[fixup.at.to_u64()] |= (distance & 0x7_ffff).to_u32() << 5
+    }
+  }
+  true
+}
+
+pub fn Assembler.bytes(a: Assembler) -> Vec<u8> {
+  let bytes = Vec.with_capacity<u8>(a.words.len() * 4)
+  for word in a.words {
+    for i in 0u32..4 { bytes.push((word >> (i * 8) & 0xff).to_u8()) }
+  }
+  bytes
+}

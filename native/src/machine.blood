@@ -1,0 +1,42 @@
+namespace ichor.native
+
+pub shareable extern service Memory {
+  fn mmap(hint: u64, bytes: u64, protection: i32, flags: i32, descriptor: i32, offset: u64) -> u64 = "mmap";
+  fn munmap(address: u64, bytes: u64) -> i32 = "munmap";
+  fn copy(target: u64, source: [u8]) -> u64 = "memcpy";
+  fn protect(enabled: i32) = "pthread_jit_write_protect_np";
+  fn invalidate(address: u64, bytes: u64) = "sys_icache_invalidate";
+}
+
+pub shareable extern service Code {
+  @indirect
+  fn enter(address: u64, mut context: [u64], mut stack: [ichor.Value], objects: [ichor.Object], mut slots: [ichor.Value], caches: [ichor.Cache], cells: [ichor.Value]);
+}
+
+priv const PROTECTION: i32 = 7
+priv const FLAGS: i32 = 0x1802
+priv const FAILED: u64 = 0xffff_ffff_ffff_ffff
+
+pub fn supported() -> bool { std.os.target() is .MacOs && std.os.host_cpu() is .Aarch64 }
+
+pub layer Native: ichor.Machine needs { Code, Memory } {
+  fn reserve(bytes: u64) -> u64 {
+    if std.os.target() is .MacOs {
+      let address = Memory.mmap(0, bytes, PROTECTION, FLAGS, -1, 0)
+      return if address == FAILED { 0 } else { address }
+    }
+    0
+  }
+  fn release(address: u64, bytes: u64) { let _ = Memory.munmap(address, bytes) }
+  fn install(address: u64, code: [u8]) {
+    if std.os.target() is .MacOs {
+      Memory.protect(0)
+      let _ = Memory.copy(address, code)
+      Memory.protect(1)
+      Memory.invalidate(address, code.len())
+    }
+  }
+  fn run(address: u64, mut context: [u64], mut stack: [ichor.Value], objects: [ichor.Object], mut slots: [ichor.Value], caches: [ichor.Cache], cells: [ichor.Value]) {
+    Code.enter(address, mut context, mut stack, objects, mut slots, caches, cells)
+  }
+}

@@ -1,0 +1,38 @@
+namespace ichor.native
+
+priv const PROGRAM: str = """
+function foo(n, values, object) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    total = (total + i * 3) % 1000 | 0;
+    values[i & 3] = values[i & 3] / 2 - i;
+    object.bar = object.bar === i ? !object.bar : i >>> 1;
+    if (i != 5 && total >= 500 || values[0] < -1.5) total ^= ~i << 2;
+  }
+  return [total, values.join(), object.bar, NaN === NaN, 1 / (0 * -n), 2147483647 + n].join(' ');
+}
+console.log(foo(9, [1, 2.5, -0, 4], { bar: 1 }));
+"""
+
+priv fn run(compiled: bool) -> str needs { ichor.Machine } {
+  let vm = ichor.Vm.new()
+  vm.compiles = compiled
+  vm.eager = compiled
+  let failure = vm.start("foo", std.bytes.of_str(PROGRAM), false)
+  while failure is .None && vm.advance_compiled(1000) is .Running {}
+  let output = ""
+  for line in vm.take_output() {
+    for part in line.parts { output.push(part.text) }
+  }
+  vm.release_code()
+  vm.close()
+  output
+}
+
+test "machine code matches the interpreter" {
+  provide { std.Unsafe } { provide { ichor.Machine = Native } {
+    let expected = run(false)
+    assert expected == "48 -9.875,-4.875,-7,-7.5 4 false -Infinity 2147483656"
+    assert run(supported()) == expected
+  } }
+}

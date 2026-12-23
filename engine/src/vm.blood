@@ -233,6 +233,12 @@ pub linear struct Vm {
   priv match_shape: u32 = 0
   priv matcher: Matcher = Matcher {}
   priv caches: Vec<Cache>
+  pub compiles: bool = false
+  pub eager: bool = false
+  priv code_start: u64 = 0
+  priv code_used: u64 = 0
+  priv addresses: Vec<u64> = []
+  priv context: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0]
   priv stubs: Vec<Stub>
   priv staged: Call
   priv counts: Map<str, u64>
@@ -267,8 +273,9 @@ pub linear struct Vm {
   pub uncaught: Option<str>
 }
 
+@repr(C)
 @derive(Copy)
-priv struct Cache {
+pub struct Cache {
   shape: u32 = NOT_FOUND
   slot: u32 = 0
   holder: u32 = 0
@@ -288,7 +295,7 @@ priv const LEXICAL: u32 = 0xffff_ffff
 
 @repr(u8)
 @derive(Copy, Eq)
-priv enum Signal { Done, Paused }
+priv enum Signal { Done, Paused, Stepped }
 
 priv const MAX_FRAMES: u64 = 10000
 priv const MAX_DEPTH: u32 = 120
@@ -581,7 +588,7 @@ priv fn run(mut vm: Vm, floor: u64, pending: bool) -> Signal fails { Throw } {
   while true {
     if pending && unwind(mut vm, floor)? { return .Done }
     pending = false
-    let signal: Option<Signal> = try { .Some(execute(mut vm)?) } catch { Throw {} => .None }
+    let signal: Option<Signal> = try { .Some(execute(mut vm, ENDLESS)?) } catch { Throw {} => .None }
     if signal is .Some(signal) { return signal }
     pending = true
   }

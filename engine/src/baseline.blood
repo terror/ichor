@@ -1,0 +1,680 @@
+namespace ichor
+
+priv const CONTEXT: u32 = 0
+priv const STACK: u32 = 2
+priv const OBJECTS: u32 = 4
+priv const HOLES: u32 = 5
+priv const SLOTS: u32 = 6
+priv const CELL_TAG: u32 = 7
+priv const FRAME: u32 = 9
+priv const CACHES: u32 = 10
+priv const CELLS: u32 = 11
+priv const INTEGER_TAG: u32 = 12
+priv const INTEGER_BITS: u32 = 13
+priv const OBJECT_TAG: u32 = 14
+priv const OBJECT_WIDTH: u32 = 15
+priv const SPECIAL_BITS: u32 = 2
+
+priv const CONTEXT_PC: u32 = 0
+priv const CONTEXT_BASE: u32 = 1
+priv const CONTEXT_FUEL: u32 = 2
+priv const CONTEXT_EPOCH: u32 = 3
+priv const CONTEXT_COLOR: u32 = 4
+priv const CONTEXT_UNDETECTABLE: u32 = 5
+priv const CONTEXT_TARGET: u32 = 6
+priv const CONTEXT_SIZE: u64 = 8
+
+priv const OBJECT_AGE: u32 = 4
+priv const OBJECT_KIND: u32 = 0
+priv const OBJECT_SHAPE: u32 = 2
+priv const OBJECT_START: u32 = 3
+priv const OBJECT_ELEMENTS: u32 = 5
+priv const OBJECT_LENGTH: u32 = 6
+priv const OBJECT_PROTOTYPE: u32 = 4
+
+priv const CACHE_WIDTH: u32 = 32
+priv const CACHE_SHAPE: u32 = 0
+priv const CACHE_SLOT: u32 = 4
+priv const CACHE_HOLDER: u32 = 8
+priv const CACHE_KIND: u32 = 12
+priv const CACHE_EPOCH: u32 = 16
+priv const CACHE_PROTOTYPE: u32 = 24
+
+priv const LOAD: u32 = 0xf940_0000
+priv const STORE: u32 = 0xf900_0000
+priv const LOAD_WORD: u32 = 0xb940_0000
+priv const LOAD_BYTE: u32 = 0x3940_0000
+priv const LOAD_INDEXED: u32 = 0xf860_7800
+priv const STORE_INDEXED: u32 = 0xf820_7800
+priv const ADD: u32 = 0x8b00_0000
+priv const SUBTRACT: u32 = 0xcb00_0000
+priv const ADD_WORD: u32 = 0x0b00_0000
+priv const ADD_SETTING: u32 = 0x2b00_0000
+priv const SUBTRACT_SETTING: u32 = 0x6b00_0000
+priv const COMPARE: u32 = 0xeb00_001f
+priv const COMPARE_WORD: u32 = 0x6b00_001f
+priv const COMPARE_SMALL: u32 = 0xf100_001f
+priv const COMBINE: u32 = 0xaa00_0000
+priv const TAG_OF: u32 = 0xd370_fc00
+priv const MOVE_WORD: u32 = 0x2a00_03e0
+priv const TO_DOUBLE: u32 = 0x1e62_0000
+priv const TO_WORD: u32 = 0x1e78_0000
+priv const DOUBLE_FROM_BITS: u32 = 0x9e67_0000
+priv const BITS_FROM_DOUBLE: u32 = 0x9e66_0000
+priv const COMPARE_DOUBLE: u32 = 0x1e60_2000
+priv const RETURN: u32 = 0xd65f_03c0
+
+@derive(Copy)
+priv struct Departure {
+  label: ichor.jit.Label
+  pc: u32
+}
+
+priv struct Builder {
+  a: ichor.jit.Assembler = ichor.jit.Assembler.new()
+  labels: Vec<ichor.jit.Label> = []
+  exits: Vec<Departure> = []
+  first: u64
+  pc: u64 = 0
+}
+
+priv fn Builder.exit(mut m: Builder) -> ichor.jit.Label {
+  let label = m.a.label()
+  m.exits.push(Departure { label, pc: m.pc.to_u32() })
+  label
+}
+
+priv fn Builder.leave(mut m: Builder, pc: u32) {
+  m.a.load(16, pc.to_u64())
+  m.a.immediate(STORE, 16, CONTEXT, CONTEXT_PC)
+  m.a.emit(RETURN)
+}
+
+priv fn Builder.at(m: Builder, pc: u64) -> ichor.jit.Label { m.labels[pc - m.first] }
+
+priv fn Builder.read(mut m: Builder, register: u32, place: u16) { m.a.immediate(LOAD, register, FRAME, place.to_u32()) }
+
+priv fn Builder.write(mut m: Builder, register: u32, place: u16) { m.a.immediate(STORE, register, FRAME, place.to_u32()) }
+
+priv fn Builder.require_integer(mut m: Builder, register: u32, otherwise: ichor.jit.Label) {
+  m.a.two(TAG_OF, 16, register)
+  m.a.three(COMPARE_WORD, 0, 16, INTEGER_TAG)
+  m.a.branch(.NotEqual, otherwise)
+}
+
+priv fn Builder.write_integer(mut m: Builder, register: u32, place: u16) {
+  m.a.three(COMBINE, 8, register, INTEGER_BITS)
+  m.write(8, place)
+}
+
+priv fn Builder.to_double(mut m: Builder, double: u32, register: u32, exit: ichor.jit.Label) {
+  let integer = m.a.label()
+  let done = m.a.label()
+  m.a.two(TAG_OF, 16, register)
+  m.a.three(COMPARE_WORD, 0, 16, INTEGER_TAG)
+  m.a.branch(.Higher, exit)
+  m.a.branch(.Equal, integer)
+  m.a.two(DOUBLE_FROM_BITS, double, register)
+  m.a.jump(done)
+  m.a.bind(integer)
+  m.a.two(TO_DOUBLE, double, register)
+  m.a.bind(done)
+}
+
+priv fn Builder.write_double(mut m: Builder, place: u16, exit: ichor.jit.Label) {
+  let fractional = m.a.label()
+  let integer = m.a.label()
+  let done = m.a.label()
+  m.a.two(TO_WORD, 8, 0)
+  m.a.two(TO_DOUBLE, 2, 8)
+  m.a.three(COMPARE_DOUBLE, 0, 2, 0)
+  m.a.branch(.NotEqual, fractional)
+  m.a.branch_nonzero(8, integer)
+  m.a.two(BITS_FROM_DOUBLE, 16, 0)
+  m.a.branch_nonzero(16, fractional)
+  m.a.bind(integer)
+  m.write_integer(8, place)
+  m.a.jump(done)
+  m.a.bind(fractional)
+  m.a.three(COMPARE_DOUBLE, 0, 0, 0)
+  m.a.branch(.Overflow, exit)
+  m.a.two(BITS_FROM_DOUBLE, 8, 0)
+  m.write(8, place)
+  m.a.bind(done)
+}
+
+priv fn Builder.arithmetic(mut m: Builder, op: Opcode, place: u16) {
+  let exit = m.exit()
+  let double = m.a.label()
+  let done = m.a.label()
+  if op != .Divide {
+    m.require_integer(1, double)
+    m.require_integer(3, double)
+    match op {
+      .Add => {
+        m.a.three(ADD_SETTING, 8, 1, 3)
+        m.a.branch(.Overflow, double)
+      }
+      .Subtract => {
+        m.a.three(SUBTRACT_SETTING, 8, 1, 3)
+        m.a.branch(.Overflow, double)
+      }
+      _ => {
+        m.a.three(0x9b20_7c00, 8, 1, 3)
+        m.a.three(0xeb20_c01f, 0, 8, 8)
+        m.a.branch(.NotEqual, double)
+        m.a.branch_zero(8, double)
+        m.a.three(MOVE_WORD, 8, 0, 8)
+      }
+    }
+    m.write_integer(8, place)
+    m.a.jump(done)
+  }
+  m.a.bind(double)
+  m.to_double(0, 1, exit)
+  m.to_double(1, 3, exit)
+  m.a.three(match op {
+    .Add => 0x1e60_2800
+    .Subtract => 0x1e60_3800
+    .Multiply => 0x1e60_0800
+    _ => 0x1e60_1800
+  }, 0, 0, 1)
+  m.write_double(place, exit)
+  m.a.bind(done)
+}
+
+priv fn Builder.compare(mut m: Builder, integer: ichor.jit.Condition, fraction: ichor.jit.Condition, target: ichor.jit.Label, sense: bool, done: ichor.jit.Label) {
+  let exit = m.exit()
+  let double = m.a.label()
+  m.require_integer(1, double)
+  m.require_integer(3, double)
+  m.a.three(COMPARE_WORD, 0, 1, 3)
+  m.a.branch(if sense { integer } else { integer.inverse() }, target)
+  m.a.jump(done)
+  m.a.bind(double)
+  m.to_double(0, 1, exit)
+  m.to_double(1, 3, exit)
+  m.a.three(COMPARE_DOUBLE, 0, 0, 1)
+  m.a.branch(if sense { fraction } else { fraction.inverse() }, target)
+  m.a.jump(done)
+}
+
+priv fn Builder.same(mut m: Builder, loose: bool, target: ichor.jit.Label, sense: bool, done: ichor.jit.Label) {
+  let exit = m.exit()
+  let equal = if sense { target } else { done }
+  let different = if sense { done } else { target }
+  let mixed = m.a.label()
+  let bits = m.a.label()
+  m.a.two(TAG_OF, 16, 1)
+  m.a.two(TAG_OF, 17, 3)
+  m.a.three(COMPARE_WORD, 0, 16, 17)
+  m.a.branch(.NotEqual, mixed)
+  m.a.three(COMPARE_WORD, 0, 16, INTEGER_TAG)
+  m.a.branch(.Equal, bits)
+  m.a.branch(.Lower, exit)
+  m.a.three(COMPARE_WORD, 0, 16, OBJECT_TAG)
+  m.a.branch(.Equal, bits)
+  m.a.three(COMPARE, 0, 1, 3)
+  m.a.branch(.Equal, equal)
+  m.a.immediate(0x1100_0000, 8, INTEGER_TAG, 1)
+  m.a.three(COMPARE_WORD, 0, 16, 8)
+  m.a.branch(.NotEqual, exit)
+  if loose {
+    m.a.three(SUBTRACT, 8, 1, SPECIAL_BITS)
+    m.a.immediate(COMPARE_SMALL, 0, 8, 1)
+    m.a.branch(.Higher, exit)
+    m.a.three(SUBTRACT, 8, 3, SPECIAL_BITS)
+    m.a.immediate(COMPARE_SMALL, 0, 8, 1)
+    m.a.branch(.Higher, exit)
+    m.a.jump(equal)
+  } else { m.a.jump(different) }
+  m.a.bind(bits)
+  m.a.three(COMPARE, 0, 1, 3)
+  m.a.branch(.Equal, equal)
+  m.a.jump(different)
+  m.a.bind(mixed)
+  if loose {
+    m.a.three(SUBTRACT, 8, 3, SPECIAL_BITS)
+    m.a.immediate(COMPARE_SMALL, 0, 8, 1)
+    m.a.branch(.Higher, exit)
+    m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_UNDETECTABLE)
+    m.a.three(COMPARE, 0, 1, 8)
+    m.a.branch(.Equal, exit)
+    m.a.jump(different)
+  } else {
+    m.a.three(COMPARE_WORD, 0, 16, INTEGER_TAG)
+    m.a.branch(.Higher, different)
+    m.a.three(COMPARE_WORD, 0, 17, INTEGER_TAG)
+    m.a.branch(.Higher, different)
+    m.a.jump(exit)
+  }
+}
+
+priv fn Builder.truth(mut m: Builder, truthy: ichor.jit.Label, falsy: ichor.jit.Label) {
+  let exit = m.exit()
+  let object = m.a.label()
+  m.a.three(SUBTRACT, 16, 1, SPECIAL_BITS)
+  m.a.immediate(COMPARE_SMALL, 0, 16, 3)
+  m.a.branch(.Equal, truthy)
+  m.a.branch(.Lower, falsy)
+  m.a.two(TAG_OF, 16, 1)
+  m.a.three(COMPARE_WORD, 0, 16, OBJECT_TAG)
+  m.a.branch(.Equal, object)
+  m.a.three(COMPARE_WORD, 0, 16, INTEGER_TAG)
+  m.a.branch(.NotEqual, exit)
+  m.a.three(COMPARE, 0, 1, INTEGER_BITS)
+  m.a.branch(.Equal, falsy)
+  m.a.jump(truthy)
+  m.a.bind(object)
+  m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_UNDETECTABLE)
+  m.a.three(COMPARE, 0, 1, 8)
+  m.a.branch(.Equal, exit)
+  m.a.jump(truthy)
+}
+
+priv fn Builder.write_boolean(mut m: Builder, place: u16, value: bool) {
+  m.a.immediate(0x9100_0000, 8, SPECIAL_BITS, if value { 3 } else { 2 })
+  m.write(8, place)
+}
+
+priv fn Builder.object(mut m: Builder, target: u32, value: u32, exit: ichor.jit.Label) {
+  m.a.two(TAG_OF, 16, value)
+  m.a.three(COMPARE_WORD, 0, 16, OBJECT_TAG)
+  m.a.branch(.NotEqual, exit)
+  m.locate(target, value)
+}
+
+priv fn Builder.locate(mut m: Builder, target: u32, id: u32) {
+  m.a.three(MOVE_WORD, 16, 0, id)
+  m.a.emit(0x9b00_0000 | OBJECT_WIDTH << 16 | OBJECTS << 10 | 16 << 5 | target)
+}
+
+priv fn Builder.cache(mut m: Builder) -> u32 {
+  let offset = m.pc.to_u32() * CACHE_WIDTH
+  m.a.immediate(0x9140_0000, 17, CACHES, offset >> 12)
+  offset & 0xfff
+}
+
+priv fn Builder.slot(mut m: Builder, target: u32, object: u32, field: u32) {
+  m.a.immediate(LOAD_WORD, 8, 17, (field + CACHE_SLOT) / 4)
+  m.a.immediate(LOAD_WORD, 16, object, OBJECT_START)
+  m.a.three(ADD_WORD, target, 8, 16)
+}
+
+priv fn Builder.check_barrier(mut m: Builder, object: u32, exit: ichor.jit.Label) {
+  m.a.immediate(LOAD_BYTE, 16, object, OBJECT_AGE)
+  m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_COLOR)
+  m.a.three(COMPARE_WORD, 0, 16, 8)
+  m.a.branch(.Equal, exit)
+}
+
+priv fn Builder.get_property(mut m: Builder, i: Instruction) {
+  let exit = m.exit()
+  let inherited = m.a.label()
+  let done = m.a.label()
+  m.read(1, i.b)
+  m.object(3, 1, exit)
+  let field = m.cache()
+  m.a.immediate(LOAD_WORD, 16, 3, OBJECT_SHAPE)
+  m.a.immediate(LOAD_WORD, 8, 17, (field + CACHE_SHAPE) / 4)
+  m.a.three(COMPARE_WORD, 0, 16, 8)
+  m.a.branch(.NotEqual, exit)
+  m.a.immediate(LOAD_WORD, 1, 17, (field + CACHE_HOLDER) / 4)
+  m.a.branch_nonzero(1, inherited)
+  m.slot(8, 3, field)
+  m.a.three(LOAD_INDEXED, 8, SLOTS, 8)
+  m.write(8, i.a)
+  m.a.jump(done)
+  m.a.bind(inherited)
+  m.a.immediate(LOAD, 16, 17, (field + CACHE_EPOCH) / 8)
+  m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_EPOCH)
+  m.a.three(COMPARE, 0, 16, 8)
+  m.a.branch(.NotEqual, exit)
+  m.a.immediate(LOAD, 16, 17, (field + CACHE_PROTOTYPE) / 8)
+  m.a.immediate(LOAD, 8, 3, OBJECT_PROTOTYPE)
+  m.a.three(COMPARE, 0, 16, 8)
+  m.a.branch(.NotEqual, exit)
+  m.a.immediate(LOAD_BYTE, 16, 17, field + CACHE_KIND)
+  m.a.immediate(LOAD_BYTE, 8, 3, OBJECT_KIND)
+  m.a.three(COMPARE_WORD, 0, 16, 8)
+  m.a.branch(.NotEqual, exit)
+  m.locate(3, 1)
+  m.slot(8, 3, field)
+  m.a.three(LOAD_INDEXED, 8, SLOTS, 8)
+  m.write(8, i.a)
+  m.a.bind(done)
+}
+
+priv fn Builder.set_property(mut m: Builder, i: Instruction) {
+  let exit = m.exit()
+  m.read(1, i.a)
+  m.object(3, 1, exit)
+  let field = m.cache()
+  m.a.immediate(LOAD_WORD, 16, 3, OBJECT_SHAPE)
+  m.a.immediate(LOAD_WORD, 8, 17, (field + CACHE_SHAPE) / 4)
+  m.a.three(COMPARE_WORD, 0, 16, 8)
+  m.a.branch(.NotEqual, exit)
+  m.a.immediate(LOAD_WORD, 1, 17, (field + CACHE_HOLDER) / 4)
+  m.a.branch_nonzero(1, exit)
+  m.check_barrier(3, exit)
+  m.slot(8, 3, field)
+  m.read(1, i.c)
+  m.a.three(STORE_INDEXED, 1, SLOTS, 8)
+}
+
+priv fn Builder.element(mut m: Builder, object: u16, key: u16, exit: ichor.jit.Label) {
+  m.read(1, object)
+  m.object(3, 1, exit)
+  m.read(1, key)
+  m.require_integer(1, exit)
+  m.a.immediate(LOAD_WORD, 16, 3, OBJECT_LENGTH)
+  m.a.three(COMPARE_WORD, 0, 1, 16)
+  m.a.branch(.HigherSame, exit)
+  m.a.immediate(LOAD_WORD, 16, 3, OBJECT_ELEMENTS)
+  m.a.three(ADD_WORD, 17, 16, 1)
+  m.a.three(LOAD_INDEXED, 8, SLOTS, 17)
+  m.a.three(COMPARE, 0, 8, HOLES)
+  m.a.branch(.Equal, exit)
+  m.a.two(TAG_OF, 16, 8)
+  m.a.three(COMPARE_WORD, 0, 16, CELL_TAG)
+  m.a.branch(.Equal, exit)
+}
+
+priv fn Builder.get_global(mut m: Builder, i: Instruction) {
+  let exit = m.exit()
+  let lexical = m.a.label()
+  let done = m.a.label()
+  let field = m.cache()
+  m.a.immediate(LOAD, 16, 17, (field + CACHE_EPOCH) / 8)
+  m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_EPOCH)
+  m.a.three(COMPARE, 0, 16, 8)
+  m.a.branch(.NotEqual, exit)
+  m.a.immediate(LOAD_WORD, 1, 17, (field + CACHE_HOLDER) / 4)
+  m.a.emit(0x3100_041f | 1 << 5)
+  m.a.branch(.Equal, lexical)
+  m.locate(3, 1)
+  m.slot(8, 3, field)
+  m.a.three(LOAD_INDEXED, 8, SLOTS, 8)
+  m.a.jump(done)
+  m.a.bind(lexical)
+  m.a.immediate(LOAD_WORD, 8, 17, (field + CACHE_SLOT) / 4)
+  m.a.three(LOAD_INDEXED, 8, CELLS, 8)
+  m.a.bind(done)
+  m.a.three(COMPARE, 0, 8, HOLES)
+  m.a.branch(.Equal, exit)
+  m.write(8, i.a)
+}
+
+priv fn Builder.bits(mut m: Builder, op: Opcode, place: u16) {
+  let exit = m.exit()
+  m.require_integer(1, exit)
+  m.require_integer(3, exit)
+  m.a.three(match op {
+    .BitAnd => 0x0a00_0000
+    .BitOr => 0x2a00_0000
+    .BitXor => 0x4a00_0000
+    .ShiftLeft => 0x1ac0_2000
+    .ShiftRight => 0x1ac0_2800
+    _ => 0x1ac0_2400
+  }, 8, 1, 3)
+  if op == .ShiftRightUnsigned {
+    m.a.three(COMPARE_WORD, 0, 8, ichor.jit.ZERO)
+    m.a.branch(.Less, exit)
+  }
+  m.write_integer(8, place)
+}
+
+priv fn conditions(op: Opcode) -> (ichor.jit.Condition, ichor.jit.Condition) {
+  match op {
+    .Less | .TestLess | .TestLessInteger => (.Less, .Minus)
+    .LessEqual | .TestLessEqual | .TestLessEqualInteger => (.LessEqual, .LowerSame)
+    .Greater | .TestGreater | .TestGreaterInteger => (.Greater, .Greater)
+    _ => (.GreaterEqual, .GreaterEqual)
+  }
+}
+
+priv fn plain_op(op: Opcode) -> Opcode {
+  match op {
+    .AddInteger | .Increment => .Add
+    .SubtractInteger | .Decrement => .Subtract
+    .BitAndInteger => .BitAnd
+    .BitOrInteger => .BitOr
+    .ShiftLeftInteger => .ShiftLeft
+    .ShiftRightInteger => .ShiftRight
+    .ShiftRightUnsignedInteger => .ShiftRightUnsigned
+    _ => op
+  }
+}
+
+priv fn translate(mut m: Builder, program: Program, i: Instruction) {
+  let next = m.pc + 1
+  match i.op {
+    .Constant => {
+      m.a.load(8, program.constants[i.target()].bits)
+      m.write(8, i.a)
+    }
+    .Move => {
+      m.read(8, i.b)
+      m.write(8, i.a)
+    }
+    .Undefined | .Null | .False | .True | .Hole => {
+      let offset: u32 = match i.op {
+        .Undefined => 0
+        .Null => 1
+        .False => 2
+        .True => 3
+        _ => 4
+      }
+      m.a.immediate(0x9100_0000, 8, SPECIAL_BITS, offset)
+      m.write(8, i.a)
+    }
+    .LoadCell => {
+      m.read(1, i.b)
+      m.a.three(MOVE_WORD, 1, 0, 1)
+      m.a.three(LOAD_INDEXED, 8, CELLS, 1)
+      m.write(8, i.a)
+    }
+    .CheckHole => {
+      let exit = m.exit()
+      m.read(1, i.a)
+      m.a.three(COMPARE, 0, 1, HOLES)
+      m.a.branch(.Equal, exit)
+    }
+    .GetGlobal => m.get_global(i)
+    .Add | .Subtract | .Multiply | .Divide => {
+      m.read(1, i.b)
+      m.read(3, i.c)
+      m.arithmetic(i.op, i.a)
+    }
+    .AddInteger | .SubtractInteger => {
+      m.read(1, i.b)
+      m.a.load(3, Value.integer(i.integer()).bits)
+      m.arithmetic(plain_op(i.op), i.a)
+    }
+    .Increment | .Decrement => {
+      m.read(1, i.b)
+      m.a.load(3, Value.integer(1).bits)
+      let exit = m.exit()
+      m.require_integer(1, exit)
+      m.arithmetic(plain_op(i.op), i.a)
+    }
+    .Remainder => {
+      let exit = m.exit()
+      m.read(1, i.b)
+      m.read(3, i.c)
+      m.require_integer(1, exit)
+      m.require_integer(3, exit)
+      m.a.three(COMPARE_WORD, 0, 1, ichor.jit.ZERO)
+      m.a.branch(.Less, exit)
+      m.a.three(COMPARE_WORD, 0, 3, ichor.jit.ZERO)
+      m.a.branch(.LessEqual, exit)
+      m.a.three(0x1ac0_0800, 16, 1, 3)
+      m.a.emit(0x1b00_8000 | 3 << 16 | 1 << 10 | 16 << 5 | 8)
+      m.write_integer(8, i.a)
+    }
+    .BitAnd | .BitOr | .BitXor | .ShiftLeft | .ShiftRight | .ShiftRightUnsigned => {
+      m.read(1, i.b)
+      m.read(3, i.c)
+      m.bits(i.op, i.a)
+    }
+    .BitAndInteger | .BitOrInteger | .ShiftLeftInteger | .ShiftRightInteger | .ShiftRightUnsignedInteger => {
+      m.read(1, i.b)
+      m.a.load(3, Value.integer(i.integer()).bits)
+      m.bits(plain_op(i.op), i.a)
+    }
+    .BitNot => {
+      let exit = m.exit()
+      m.read(1, i.b)
+      m.require_integer(1, exit)
+      m.a.three(0x2a20_03e0, 8, 0, 1)
+      m.write_integer(8, i.a)
+    }
+    .ToNumeric | .ToNumber => {
+      let exit = m.exit()
+      m.read(1, i.b)
+      m.a.two(TAG_OF, 16, 1)
+      m.a.three(COMPARE_WORD, 0, 16, INTEGER_TAG)
+      m.a.branch(.Higher, exit)
+      m.write(1, i.a)
+    }
+    .Less | .LessEqual | .Greater | .GreaterEqual | .StrictEqual | .StrictNotEqual | .Equal | .NotEqual => {
+      let truthy = m.a.label()
+      let falsy = m.a.label()
+      m.read(1, i.b)
+      m.read(3, i.c)
+      let negated = i.op == .StrictNotEqual || i.op == .NotEqual
+      if i.op == .StrictEqual || i.op == .StrictNotEqual || i.op == .Equal || i.op == .NotEqual {
+        m.same(i.op == .Equal || i.op == .NotEqual, truthy, true, falsy)
+      } else {
+        let (integer, fraction) = conditions(i.op)
+        m.compare(integer, fraction, truthy, true, falsy)
+      }
+      m.a.bind(truthy)
+      m.write_boolean(i.a, !negated)
+      m.a.jump(m.at(next))
+      m.a.bind(falsy)
+      m.write_boolean(i.a, negated)
+    }
+    .Not => {
+      let truthy = m.a.label()
+      let falsy = m.a.label()
+      m.read(1, i.b)
+      m.truth(truthy, falsy)
+      m.a.bind(truthy)
+      m.write_boolean(i.a, false)
+      m.a.jump(m.at(next))
+      m.a.bind(falsy)
+      m.write_boolean(i.a, true)
+    }
+    .TestLess | .TestLessEqual | .TestGreater | .TestGreaterEqual | .TestLessInteger | .TestLessEqualInteger | .TestGreaterInteger | .TestGreaterEqualInteger => {
+      m.read(1, i.a)
+      let target = m.at(program.instructions[next].target())
+      let done = m.at(next + 1)
+      if i.op == .TestLess || i.op == .TestLessEqual || i.op == .TestGreater || i.op == .TestGreaterEqual { m.read(3, i.b) } else { m.a.load(3, Value.integer(i.integer()).bits) }
+      let (integer, fraction) = conditions(i.op)
+      m.compare(integer, fraction, target, i.x == 1, done)
+    }
+    .TestEqual | .TestStrictEqual | .TestEqualInteger | .TestStrictEqualInteger => {
+      m.read(1, i.a)
+      let target = m.at(program.instructions[next].target())
+      let done = m.at(next + 1)
+      if i.op == .TestEqual || i.op == .TestStrictEqual { m.read(3, i.b) } else { m.a.load(3, Value.integer(i.integer()).bits) }
+      m.same(i.op == .TestEqual || i.op == .TestEqualInteger, target, i.x == 1, done)
+    }
+    .Jump => {
+      if i.target() <= m.pc {
+        let exit = m.exit()
+        m.a.immediate(LOAD, 16, CONTEXT, CONTEXT_FUEL)
+        m.a.immediate(0xf100_0000, 16, 16, 1)
+        m.a.branch(.LowerSame, exit)
+        m.a.immediate(STORE, 16, CONTEXT, CONTEXT_FUEL)
+      }
+      m.a.jump(m.at(i.target()))
+    }
+    .JumpTrue => {
+      m.read(1, i.a)
+      m.truth(m.at(i.target()), m.at(next))
+    }
+    .JumpFalse => {
+      m.read(1, i.a)
+      m.truth(m.at(next), m.at(i.target()))
+    }
+    .JumpNullish => {
+      m.read(1, i.a)
+      m.a.three(SUBTRACT, 16, 1, SPECIAL_BITS)
+      m.a.immediate(COMPARE_SMALL, 0, 16, 1)
+      m.a.branch(.LowerSame, m.at(i.target()))
+    }
+    .JumpDefined => {
+      m.read(1, i.a)
+      m.a.three(COMPARE, 0, 1, SPECIAL_BITS)
+      m.a.branch(.NotEqual, m.at(i.target()))
+    }
+    .JumpHole => {
+      m.read(1, i.a)
+      m.a.three(COMPARE, 0, 1, HOLES)
+      m.a.branch(.Equal, m.at(i.target()))
+    }
+    .GetProperty => m.get_property(i)
+    .SetProperty => m.set_property(i)
+    .GetIndex => {
+      let exit = m.exit()
+      m.element(i.b, i.c, exit)
+      m.write(8, i.a)
+    }
+    .SetIndex => {
+      let exit = m.exit()
+      m.element(i.a, i.b, exit)
+      m.check_barrier(3, exit)
+      m.read(1, i.c)
+      m.a.three(STORE_INDEXED, 1, SLOTS, 17)
+    }
+    _ => m.leave(m.pc.to_u32())
+  }
+}
+
+priv struct Translation {
+  code: Vec<u8>
+  entries: Vec<u32>
+}
+
+priv fn trampoline() -> Vec<u8> {
+  let a = ichor.jit.Assembler.new()
+  a.immediate(LOAD, CACHES, 31, 0)
+  a.immediate(LOAD, CELLS, 31, 2)
+  a.immediate(LOAD, FRAME, CONTEXT, CONTEXT_BASE)
+  a.emit(0x8b00_0c00 | FRAME << 16 | STACK << 5 | FRAME)
+  a.load(HOLES, HOLE.bits)
+  a.load(CELL_TAG, TAG_CELL)
+  a.load(INTEGER_TAG, TAG_INTEGER)
+  a.load(INTEGER_BITS, TAG_INTEGER << 48)
+  a.load(OBJECT_TAG, TAG_OBJECT)
+  a.load(OBJECT_WIDTH, OBJECT_SIZE)
+  a.load(SPECIAL_BITS, UNDEFINED.bits)
+  a.immediate(LOAD, 16, CONTEXT, CONTEXT_TARGET)
+  a.two(0xd61f_0000, 0, 16)
+  a.bytes()
+}
+
+priv fn build_machine_code(program: Program, code: u64) -> Option<Translation> {
+  let first = program.codes[code].entry.to_u64()
+  let end = first + program.codes[code].size.to_u64()
+  if program.codes[code].size == 0 || program.codes[code].registers > 4000 || program.codes[code].size > 20000 || end > 500000 { return .None }
+  let m = Builder { first }
+  for _ in first..end + 1 { m.labels.push(m.a.label()) }
+  let entries: Vec<u32> = []
+  for pc in first..end {
+    m.pc = pc
+    m.a.bind(m.at(pc))
+    entries.push(m.a.words.len().to_u32() * 4)
+    translate(mut m, program, program.instructions[pc])
+  }
+  m.a.bind(m.at(end))
+  m.leave(end.to_u32())
+  for i in 0..m.exits.len() {
+    m.a.bind(m.exits[i].label)
+    m.leave(m.exits[i].pc)
+  }
+  if !m.a.finish() { return .None }
+  .Some(Translation { code: m.a.bytes(), entries })
+}

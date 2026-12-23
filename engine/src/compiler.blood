@@ -241,6 +241,7 @@ priv fn leave_function(mut c: Compiler) -> u32 fails { CompileError } {
     let entry = c.program.instructions.len()
     let first = c.program.constants.len()
     code.entry = entry.to_u32()
+    code.size = instructions.len().to_u32()
     code.constants = first.to_u32()
     code.keys = c.program.keys.len().to_u32()
     code.source = (c.program.sources.len() - 1).to_u32()

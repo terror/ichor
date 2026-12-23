@@ -1,0 +1,20 @@
+namespace ichor.jit
+
+test "words and branches are encoded" {
+  let a = Assembler {}
+  let start = a.label()
+  let end = a.label()
+  a.bind(start)
+  a.load(0, 0)
+  a.load(1, 0xfffe_0000_0000_0002)
+  a.three(0x8b00_0000, 0, 1, 2)
+  a.immediate(0xf940_0000, 3, 9, 2)
+  a.branch(Condition.Less.inverse(), end)
+  a.branch_zero(3, start)
+  a.jump(start)
+  a.bind(end)
+  a.two(0xd65f_0000, 0, 30)
+  assert a.finish()
+  assert a.words == [0xd280_0000, 0xd280_0041, 0xf2ff_ffc1, 0x8b02_0020, 0xf940_0923, 0x5400_006a, 0xb4ff_ff43, 0x17ff_fff9, 0xd65f_03c0]
+  assert a.bytes()[4..8] == [0x41, 0x00, 0x80, 0xd2]
+}

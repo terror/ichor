@@ -19,7 +19,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
   if arguments.len() == 2 || module {
     let path = arguments[arguments.len() - 1]
     if arguments[0] == "parse" { return parse_file(path, if module { .Module } else { .Script })? }
-    if arguments[0] == "run" { return run_source(std.sys.Fs.read(path)?, path, module)? }
+    if arguments[0] == "run" { return provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native } { run_source(std.sys.Fs.read(path)?, path, module)? } } }
   }
   std.sys.Stdio.eprintln(USAGE)
   2

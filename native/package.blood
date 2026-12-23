@@ -1,0 +1,8 @@
+Package {
+  name: "ichor.native"
+  version: "0.1.0"
+  src: "src"
+  deps: [Dep { name: "ichor", caps: [] }]
+  caps: []
+  ffi: Ffi { symbols: ["@indirect", "memcpy", "mmap", "munmap", "pthread_jit_write_protect_np", "sys_icache_invalidate"] }
+}

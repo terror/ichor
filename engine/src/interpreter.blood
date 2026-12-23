@@ -5,7 +5,8 @@ priv fn int_result(value: i64) -> Value {
 }
 
 @overflow(wrap)
-priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
+priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
+  let steps = steps
   while true {
     let index = vm.frames.len() - 1
     let base = vm.frames[index].base.to_u64()
@@ -15,6 +16,11 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
     let strict = vm.program.codes[code].strict
     vm.top = base + vm.program.codes[code].registers.to_u64()
     while true {
+      if steps == 0 {
+        vm.frames[index].pc = pc.to_u32()
+        return .Stepped
+      }
+      steps -= 1
       let i = vm.program.instructions[pc]
       vm.pc = pc
       pc += 1

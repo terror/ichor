@@ -1,0 +1,88 @@
+namespace ichor
+
+pub shareable service Machine {
+  fn reserve(bytes: u64) -> u64
+  fn release(address: u64, bytes: u64)
+  fn install(address: u64, code: [u8])
+  fn run(address: u64, mut context: [u64], mut stack: [Value], objects: [Object], mut slots: [Value], caches: [Cache], cells: [Value])
+}
+
+pub layer Interpreted: Machine {
+  fn reserve(bytes: u64) -> u64 { 0 }
+  fn release(address: u64, bytes: u64) {}
+  fn install(address: u64, code: [u8]) {}
+  fn run(address: u64, mut context: [u64], mut stack: [Value], objects: [Object], mut slots: [Value], caches: [Cache], cells: [Value]) {}
+}
+
+priv const CODE_BYTES: u64 = 67_108_864
+priv const HOT: u32 = 4
+priv const COLD_STEPS: u64 = 100
+priv const ENDLESS: u64 = 0xffff_ffff_ffff_ffff
+
+priv fn drive(mut vm: Vm, pending: bool) -> Signal needs { Machine } fails { Throw } {
+  let pending = pending
+  while true {
+    if pending && unwind(mut vm, 0)? { return .Done }
+    pending = false
+    let steps = if vm.compiles { run_machine_code(mut vm) } else { ENDLESS }
+    let signal: Option<Signal> = try { .Some(execute(mut vm, steps)?) } catch { Throw {} => .None }
+    if signal is .Some(signal) {
+      if signal != .Stepped { return signal }
+      continue
+    }
+    pending = true
+  }
+  .Done
+}
+
+priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
+  let index = vm.frames.len() - 1
+  let pc = vm.frames[index].pc.to_u64()
+  if pc >= vm.addresses.len() || vm.addresses[pc] == 0 {
+    let code = vm.frames[index].code.to_u64()
+    vm.program.codes[code].heat += 1
+    if vm.program.codes[code].heat == (if vm.eager { 1 } else { HOT }) { install_machine_code(mut vm, code) }
+    return if vm.eager { 1 } else { COLD_STEPS }
+  }
+  vm.context[CONTEXT_BASE.to_u64()] = vm.frames[index].base.to_u64()
+  vm.context[CONTEXT_FUEL.to_u64()] = vm.fuel
+  vm.context[CONTEXT_EPOCH.to_u64()] = vm.heap.epoch
+  vm.context[CONTEXT_COLOR.to_u64()] = vm.heap.color.to_u64()
+  vm.context[CONTEXT_UNDETECTABLE.to_u64()] = vm.undetectable.bits
+  vm.context[CONTEXT_TARGET.to_u64()] = vm.addresses[pc]
+  Machine.run(vm.code_start, mut vm.context, mut vm.stack, vm.heap.objects, mut vm.heap.slots, vm.caches, vm.heap.cells)
+  vm.frames[index].pc = vm.context[CONTEXT_PC.to_u64()].to_u32()
+  vm.fuel = vm.context[CONTEXT_FUEL.to_u64()]
+  1
+}
+
+priv fn install_machine_code(mut vm: Vm, code: u64) needs { Machine } {
+  if vm.code_start == 0 {
+    vm.code_start = Machine.reserve(CODE_BYTES)
+    if vm.code_start == 0 {
+      vm.compiles = false
+      return
+    }
+    let bytes = trampoline()
+    Machine.install(vm.code_start, bytes)
+    vm.code_used = bytes.len()
+  }
+  if build_machine_code(vm.program, code) is .Some(translation) {
+    if vm.code_used + translation.code.len() > CODE_BYTES { return }
+    let start = vm.code_start + vm.code_used
+    Machine.install(start, translation.code)
+    vm.code_used += translation.code.len()
+    while vm.addresses.len() < vm.program.instructions.len() { vm.addresses.push(0) }
+    let entry = vm.program.codes[code].entry.to_u64()
+    for i in 0..translation.entries.len() { vm.addresses[entry + i] = start + translation.entries[i].to_u64() }
+  }
+}
+
+pub fn Vm.release_code(mut vm: Vm) needs { Machine } {
+  if vm.code_start == 0 { return }
+  Machine.release(vm.code_start, CODE_BYTES)
+  vm.code_start = 0
+  vm.addresses.clear()
+}
+
+pub fn Vm.advance(mut vm: Vm, budget: u64) -> Status { provide { Machine = Interpreted } { vm.advance_compiled(budget) } }

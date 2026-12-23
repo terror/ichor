@@ -170,8 +170,8 @@ priv fn report_rejections(mut vm: Vm) {
   }
 }
 
-priv fn resume(mut vm: Vm, pending: bool) -> bool {
-  let signal: Option<Signal> = try { .Some(run(mut vm, 0, pending)?) } catch { Throw {} => .None }
+priv fn resume(mut vm: Vm, pending: bool) -> bool needs { Machine } {
+  let signal: Option<Signal> = try { .Some(drive(mut vm, pending)?) } catch { Throw {} => .None }
   if signal is .Some(signal) {
     if signal == .Paused { return true }
     if vm.main {
@@ -205,7 +205,7 @@ priv fn start_timer(mut vm: Vm, index: u64) -> bool fails { Throw } {
   begin_call(mut vm, call, Landing { delivery: .Exit })?
 }
 
-pub fn Vm.advance(mut vm: Vm, budget: u64) -> Status {
+pub fn Vm.advance_compiled(mut vm: Vm, budget: u64) -> Status needs { Machine } {
   vm.fuel = budget
   vm.slice = true
   vm.ticked = if vm.ticking { real_time() } else { 0.0 }
