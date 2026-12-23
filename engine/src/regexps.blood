@@ -151,13 +151,7 @@ priv fn exec_regexp(mut vm: Vm, regexp: Value, text: Value) -> Value fails { Thr
   let complex = false
   let found: Option<Vec<i64>> = try {
     let at = if unicode && start > 0 && start < length && read_backward(vm.heap.strings[text.id().to_u64()], start + 1, true).1 == 2 { start - 1 } else { start }
-    let found: Option<Vec<i64>> = .None
-    while at <= length {
-      found = match_regex(vm.patterns[index].regex, vm.heap.strings[text.id().to_u64()], at)?
-      if found is .Some(_) || sticky { break }
-      at += std.num.max(read_forward(vm.heap.strings[text.id().to_u64()], at, unicode).1, 1)
-    }
-    found
+    search_regex(vm.patterns[index].regex, vm.heap.strings[text.id().to_u64()], at)?
   } catch {
     TooComplex {} => {
       complex = true

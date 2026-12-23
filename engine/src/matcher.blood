@@ -48,6 +48,15 @@ pub struct Regex {
   slots: u32
   sets: Vec<CharacterSet>
   folds: Folds
+  first: FirstUnits
+}
+
+@derive(Copy)
+priv struct FirstUnits {
+  known: bool = true
+  wide: bool = false
+  low: u64 = 0
+  high: u64 = 0
 }
 
 priv struct RegexCompiler {
@@ -93,7 +102,56 @@ priv fn compile_regex(move pattern: ichor.syntax.Pattern, flags: ichor.syntax.Re
   regex_node(mut c, root, options)
   regex_step(mut c, RegexStep { op: .Match })
   let RegexCompiler { pattern, steps, slots, sets_used, folds, .. } = move c
-  Regex { flags, pattern, steps, slots, sets: sets_used, folds }
+  let first = FirstUnits {}
+  let seen: Vec<bool> = Vec.filled(steps.len(), false)
+  find_first(steps, sets_used, 0, mut seen, mut first)
+  Regex { flags, pattern, steps, slots, sets: sets_used, folds, first }
+}
+
+priv fn add_first(sets: Vec<CharacterSet>, step: RegexStep, mut first: FirstUnits) {
+  if step.op == .Set {
+    let set: view CharacterSet = sets[step.a.to_u64()]
+    first.low |= set.low
+    first.high |= set.high
+    if !set.bounds.is_empty() && set.bounds[set.bounds.len() - 1] > 128 { first.wide = true }
+  } else if step.a < 64 { first.low |= 1u64 << step.a } else if step.a < 128 { first.high |= 1u64 << (step.a - 64) } else { first.wide = true }
+}
+
+priv fn find_first(steps: Vec<RegexStep>, sets: Vec<CharacterSet>, entry: u64, mut seen: Vec<bool>, mut first: FirstUnits) {
+  let pc = entry
+  while first.known && !seen[pc] {
+    seen[pc] = true
+    let step = steps[pc]
+    match step.op {
+      .Character | .Set => {
+        add_first(sets, step, mut first)
+        return
+      }
+      .Run => {
+        add_first(sets, steps[pc + 1], mut first)
+        if step.b > 0 { return }
+        pc += 2
+      }
+      .Split => {
+        find_first(steps, sets, pc + 1, mut seen, mut first)
+        pc = step.a.to_u64()
+      }
+      .Loop => {
+        find_first(steps, sets, pc + 2, mut seen, mut first)
+        if step.b > 0 && step.c > 0 { return }
+        pc += 1
+      }
+      .Jump | .Look => { pc = step.a.to_u64() }
+      .Start | .Boundary | .NotBoundary | .Save | .Clear | .Store => { pc += 1 }
+      _ => { first.known = false }
+    }
+  }
+}
+
+priv fn FirstUnits.contains(first: FirstUnits, unit: u32) -> bool {
+  if unit < 64 { return first.low >> unit & 1 == 1 }
+  if unit < 128 { return first.high >> (unit - 64) & 1 == 1 }
+  first.wide
 }
 
 priv fn regex_step(mut c: RegexCompiler, step: RegexStep) -> u64 {
@@ -337,13 +395,38 @@ priv fn folds_word(regex: Regex, options: u32) -> bool { options & STEP_IGNORE_C
 
 priv fn word_like(value: u32, extra: bool) -> bool { is_word(value) || extra && (value == 0x17f || value == 0x212a) }
 
-priv fn match_regex(regex: Regex, text: Text, start: u64) -> Option<Vec<i64>> fails { TooComplex } {
-  let m = Matcher { slots: Vec.filled(regex.slots.to_u64(), -1), branches: [], trail: [], position: start, budget: 200_000_000 }
-  if !run_regex(regex, text, mut m, 0)? { return .None }
-  m.slots[0] = start.to_i64()
-  m.slots[1] = m.position.to_i64()
-  m.slots.truncate((regex.pattern.captures.to_u64() + 1) * 2)
-  .Some(m.slots.clone())
+priv fn search_regex(regex: Regex, text: Text, start: u64) -> Option<Vec<i64>> fails { TooComplex } {
+  let unicode = regex.flags.unicode || regex.flags.unicode_sets
+  let sticky = regex.flags.sticky
+  let anchored = regex.steps[0].op == .Start && regex.steps[0].d & STEP_MULTILINE == 0
+  let length = text.length.to_u64()
+  let m = Matcher { slots: Vec.filled(regex.slots.to_u64(), -1), branches: [], trail: [], position: start, budget: 0 }
+  let at = start
+  while at <= length {
+    if regex.first.known {
+      if !sticky {
+        while at < length && !regex.first.contains(text.unit(at)) { at += 1 }
+      }
+      if at == length { return .None }
+    }
+    if anchored && at > 0 { return .None }
+    m.position = at
+    m.budget = 200_000_000
+    if run_regex(regex, text, mut m, 0)? {
+      m.slots[0] = at.to_i64()
+      m.slots[1] = m.position.to_i64()
+      m.slots.truncate((regex.pattern.captures.to_u64() + 1) * 2)
+      let Matcher { slots, .. } = move m
+      return .Some(slots)
+    }
+    if sticky { return .None }
+    if !m.trail.is_empty() {
+      m.trail.clear()
+      for slot in mut m.slots { slot = -1 }
+    }
+    at += std.num.max(read_forward(text, at, unicode).1, 1)
+  }
+  .None
 }
 
 priv fn run_regex(regex: Regex, text: Text, mut m: Matcher, entry: u64) -> bool fails { TooComplex } {

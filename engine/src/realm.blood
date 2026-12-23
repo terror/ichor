@@ -403,6 +403,7 @@ pub fn Vm.new() -> Vm {
     timers: [],
     rejections: [],
     caches: [],
+    stubs: Vec.filled(STUBS, Stub {}),
     staged: Call { callee: UNDEFINED, receiver: UNDEFINED, start: 0, count: 0 },
     counts: Map.new(),
     clocks: Map.new(),

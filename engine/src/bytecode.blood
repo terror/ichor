@@ -264,6 +264,7 @@ pub struct Code {
   pub callees: Vec<Callee> = []
   pub sites: Vec<EvalSite> = []
   pub registers: u32 = 1
+  pub room: u32 = 0
   pub parameters: u32 = 0
   pub length: u32 = 0
 }

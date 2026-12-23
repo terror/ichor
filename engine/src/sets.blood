@@ -255,11 +255,7 @@ priv fn character_set(mut c: RegexCompiler, id: u32, options: u32) -> CharacterS
     .Digit => plain_set(['0', ':'])
     .NotDigit => plain_set([0, '0', ':', LIMIT])
     .Space | .NotSpace => {
-      let spans: Vec<u64> = []
-      for value in 0u32..0x10000 {
-        if is_blank(value) { add_spans(mut spans, [value, value + 1]) }
-      }
-      let bounds = bounds_of(move spans)
+      let bounds: Vec<u32> = [9, 14, 32, 33, 0xa0, 0xa1, 0x1680, 0x1681, 0x2000, 0x200b, 0x2028, 0x202a, 0x202f, 0x2030, 0x205f, 0x2060, 0x3000, 0x3001, 0xfeff, 0xff00]
       plain_set(if node.kind == .Space { bounds } else { complement(bounds) })
     }
     .Word | .NotWord => {

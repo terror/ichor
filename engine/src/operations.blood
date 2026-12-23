@@ -348,7 +348,7 @@ priv fn arithmetic(mut vm: Vm, op: Opcode, left: Value, right: Value) -> Value f
 
 priv fn instance_of(mut vm: Vm, value: Value, target: Value) -> bool fails { Throw } {
   if !target.is_object() { fail type_error(mut vm, "Right-hand side of 'instanceof' is not callable") }
-  let method = get(mut vm, target, Key.symbol(SYMBOL_HAS_INSTANCE))?
+  let method = get_cached(mut vm, target, Key.symbol(SYMBOL_HAS_INSTANCE), 0)?
   if !method.is_nullish() && method != vm.realm.has_instance {
     let result = invoke(mut vm, method, target, [value])?
     return to_boolean(vm, result)
@@ -365,7 +365,8 @@ priv fn ordinary_instance_of(mut vm: Vm, value: Value, target: Value) -> bool fa
     return instance_of(mut vm, value, inner)?
   }
   if !value.is_object() { return false }
-  let prototype = get(mut vm, target, vm.names.prototype)?
+  let key = vm.names.prototype
+  let prototype = get_cached(mut vm, target, key, 0)?
   if !prototype.is_object() { fail type_error(mut vm, "Function has non-object prototype in instanceof check") }
   let current = prototype_of(mut vm, value)?
   while current.is_object() {

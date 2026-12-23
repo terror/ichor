@@ -249,7 +249,7 @@ priv fn array(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { Compil
 priv fn object(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { CompileError } {
   let top = mark(c)
   let result = allocate(mut c)
-  emit_one(mut c, .NewObject, result)
+  emit(mut c, .NewObject, result, std.num.min(count(c, e.a), 64).to_u16(), 0)
   let home = any_within(c.supers, e.span)
   if home {
     let variable = new_captured(mut c)

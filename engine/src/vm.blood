@@ -211,7 +211,9 @@ pub linear struct Vm {
   priv timers: Vec<Timer>
   priv rejections: Vec<Value>
   priv kept: Vec<Value> = []
+  priv arguments_shape: u32 = 0
   priv caches: Vec<Cache>
+  priv stubs: Vec<Stub>
   priv staged: Call
   priv counts: Map<str, u64>
   priv clocks: Map<str, f64>
@@ -253,6 +255,13 @@ priv struct Cache {
   prototype: Value = UNDEFINED
 }
 
+@derive(Copy)
+priv struct Stub {
+  key: Key = Key.name(0)
+  cache: Cache = Cache {}
+}
+
+priv const STUBS: u64 = 1024
 priv const LEXICAL: u32 = 0xffff_ffff
 
 @repr(u8)
@@ -374,10 +383,26 @@ priv fn begin_call(mut vm: Vm, first: Call, landing: Landing) -> bool fails { Th
   false
 }
 
+priv fn copy_list(mut vm: Vm, id: u64, start: u64) -> Option<u64> {
+  let kind = vm.heap.objects[id].kind
+  let count = vm.heap.objects[id].elements.len()
+  let whole = if kind == .Array { !vm.heap.objects[id].indexed } else { kind == .Arguments && vm.heap.objects[id].shape == vm.arguments_shape && vm.heap.objects[id].slots[0] == Value.count(count) }
+  if !whole || count > 10_000 { return .None }
+  ensure(mut vm, start + count + 1)
+  for i in 0..count {
+    let value = vm.heap.objects[id].elements[i]
+    if value == HOLE { return .None }
+    vm.stack[start + i] = if value.is_cell() { vm.heap.cells[value.id().to_u64()] } else { value }
+  }
+  vm.top = start + count
+  .Some(count)
+}
+
 priv fn spread_call(mut vm: Vm, callee: Value, receiver: Value, list: Value, target: Value) -> Call fails { Throw } {
   let start = vm.top
   if list.is_nullish() { return Call { callee, receiver, start, count: 0, target } }
   if !list.is_object() { fail type_error(mut vm, "CreateListFromArrayLike called on non-object") }
+  if copy_list(mut vm, list.id().to_u64(), start) is .Some(count) { return Call { callee, receiver, start, count, target } }
   let count = length_of(mut vm, list)?
   if count > 1_000_000 { fail range_error(mut vm, "Maximum call stack size exceeded") }
   ensure(mut vm, start + count + 1)
@@ -404,7 +429,8 @@ priv fn enter_closure(mut vm: Vm, call: Call, landing: Landing) -> bool fails { 
     if kind == .DerivedClass { HOLE } else {
       let fallback = vm.realm.object
       let prototype = prototype_from(mut vm, call.target, fallback)?
-      new_object(mut vm, prototype)
+      let slots = Vec.with_capacity<Value>(vm.program.codes[code].room.to_u64())
+      Value.object(vm.heap.add_object(Object { kind: .Ordinary, prototype, slots }))
     }
   } else if vm.program.codes[code].strict || kind == .Arrow {
     call.receiver
@@ -593,6 +619,10 @@ priv fn complete(mut vm: Vm, value: Value) -> bool fails { Throw } {
     if caller > 0 { vm.pc = vm.frames[caller - 1].pc.to_u64() - 1 }
     restore_realm(mut vm)
     let value = if frame.target != UNDEFINED && !value.is_object() { vm.stack[frame.base.to_u64()] } else { value }
+    if landing.delivery == .Construct && value.is_object() {
+      let room = std.num.min(vm.heap.objects[value.id().to_u64()].slots.len(), 64).to_u32()
+      if room > vm.program.codes[frame.code.to_u64()].room { vm.program.codes[frame.code.to_u64()].room = room }
+    }
     if frame.coroutine == 0 {
       deliver(mut vm, landing, value)?
     } else {
