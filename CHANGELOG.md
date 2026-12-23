@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Compile busy functions and regular expressions to machine code on x86-64, on
+  Linux and Windows
+
+### Changed
+
+- Changing a prototype discards only the machine code that depends on it
+- Objects with up to 512 named properties share their layout, up from 64
+
 ## [0.1.0](https://github.com/terror/ichor/releases/tag/0.1.0) - 2026-12-23
 
 The first release. Ichor is a JavaScript engine written in Blood, built-in

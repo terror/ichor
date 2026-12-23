@@ -31,7 +31,7 @@ const STAGES: [string, string][] = [
   ],
   [
     'Baseline compiler',
-    'Translates code that keeps running into ARM64 machine code, one instruction at a time.',
+    'Translates code that keeps running into machine code, one instruction at a time.',
   ],
   [
     'Optimizing compiler',
@@ -127,8 +127,8 @@ export function Home() {
         <Anatomy module={module} />
         <Label>From text to machine code</Label>
         <p className='text-ink-2 mb-6 max-w-[620px] text-[15px] leading-[1.65]'>
-          All of it is written in Blood. Machine code runs on ARM64, on macOS
-          and Linux. Everywhere else, this page included, Ichor interprets.
+          All of it is written in Blood. Machine code runs on macOS, Linux and
+          Windows. In a browser, this page included, Ichor interprets.
         </p>
         <Points items={STAGES} />
         <Label>Hidden classes</Label>

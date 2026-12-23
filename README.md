@@ -6,7 +6,7 @@
 
 It passes every test in [test262](https://github.com/tc39/test262), the test
 suite of the JavaScript standard, and compiles busy code to machine code on
-ARM64. Try it in the [playground](https://terror.github.io/ichor/).
+ARM64 and x86-64. Try it in the [playground](https://terror.github.io/ichor/).
 
 ### Installation
 
