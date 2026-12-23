@@ -1,0 +1,123 @@
+namespace ichor
+
+priv struct ListRecord {
+  locale: str
+  kind: str
+  style: str
+  patterns: Vec<str>
+}
+
+priv const LIST_METHODS: [(str, u32); 3] = [("resolvedOptions", 0), ("format", 1), ("formatToParts", 1)]
+
+priv fn list_patterns(vm: Vm, chain: [str], kind: str, style: str) -> Vec<str> {
+  (inherited(vm, chain, "i/$kind/$style") ?? "{0}, {1}|{0}, {1}|{0}, {1}|{0}, {1}").split("|")
+}
+
+priv fn list_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let prototype = intl_prototype(mut vm, call)?
+  let requested = canonical_locales(mut vm, argument(vm, call, 0))?
+  let options = read_options(mut vm, argument(vm, call, 1))?
+  read_matcher(mut vm, options)?
+  let resolved = resolve_locale(vm, requested, [], [])
+  let kind = read_word(mut vm, options, "type", ["conjunction", "disjunction", "unit"], "conjunction")?
+  let style = read_word(mut vm, options, "style", ["long", "short", "narrow"], "long")?
+  let patterns = list_patterns(vm, resolved.chain, kind, style)
+  wrap_intl(mut vm, prototype, .List(ListRecord { locale: resolved.locale.clone(), kind, style, patterns }))
+}
+
+priv fn list_record(vm: Vm, value: Value) -> Option<ListRecord> {
+  let index = find_intl(vm, value) ?? { return .None }
+  match vm.intls[index] {
+    .List(format) => .Some(format.clone())
+    _ => .None
+  }
+}
+
+priv fn open_iterator(mut vm: Vm, value: Value) -> (Value, Value) fails { Throw } {
+  let base = vm.top
+  ensure(mut vm, base + 2)
+  get_iterator(mut vm, value, base)?
+  (vm.stack[base], vm.stack[base + 1])
+}
+
+priv fn string_list(mut vm: Vm, value: Value) -> Vec<str> fails { Throw } {
+  if value == UNDEFINED { return [] }
+  let (iterator, next) = open_iterator(mut vm, value)?
+  let result: Vec<str> = []
+  loop {
+    let item = pull(mut vm, iterator, next)?
+    if item == HOLE { return result }
+    if !item.is_string() {
+      let text = display(mut vm, item)
+      let error = type_error(mut vm, "Iterable yielded $text which is not a string")
+      close_quietly(mut vm, iterator)
+      fail error
+    }
+    result.push(std.text.from_utf8_lossy(vm.heap.text(item)))
+  }
+}
+
+priv fn starts_with_vowel(text: str, vowel: str) -> bool {
+  let text = ascii_lower(std.bytes.of_str(text))
+  if vowel == "i" { return text.starts_with("i") && text != "i" || text == "i" || text.starts_with("hi") && !text.starts_with("hia") && !text.starts_with("hie") }
+  text.starts_with("o") || text.starts_with("ho") || text.starts_with("8") || text == "11" || text.starts_with("11 ")
+}
+
+priv fn starts_hebrew(text: str) -> bool {
+  let scalar = first_scalar(text)
+  scalar >= 0x590 && scalar < 0x600
+}
+
+priv fn joining_pattern(locale: str, pattern: str, next: str) -> str {
+  if locale.starts_with("es") {
+    if pattern == "{0} y {1}" && starts_with_vowel(next, "i") { return "{0} e {1}" }
+    if pattern == "{0} o {1}" && starts_with_vowel(next, "o") { return "{0} u {1}" }
+  }
+  if locale.starts_with("he") && pattern.contains(" ו{1}") && !starts_hebrew(next) { return pattern.replace(" ו{1}", " ו-{1}") }
+  pattern.clone()
+}
+
+priv fn list_parts(locale: str, patterns: [str], count: u64, items: [str]) -> Vec<(u64, str)> {
+  let result: Vec<(u64, str)> = []
+  if count == 0 { return result }
+  if count == 1 { return [(0, "")] }
+  let suffix = ""
+  for i in 0..count {
+    let index: u64 = if count == 2 { 0 } else if i + 1 == count - 1 { 3 } else if i == 0 { 1 } else { 2 }
+    if i + 1 == count {
+      result.push((i, suffix.clone()))
+      continue
+    }
+    let pattern = joining_pattern(locale, patterns[index], items[i + 1])
+    let first = pattern.find("{0}") ?? 0
+    let second = pattern.find("{1}") ?? pattern.len()
+    if i == 0 && first > 0 { result.push((count, pattern[0..first].clone())) }
+    result.push((i, pattern[first + 3..second].clone()))
+    suffix = if second + 3 <= pattern.len() { pattern[second + 3..pattern.len()].clone() } else { "" }
+  }
+  result
+}
+
+priv fn join_list(locale: str, patterns: [str], items: [str]) -> Vec<Piece> {
+  let parts: Vec<Piece> = []
+  for entry in list_parts(locale, patterns, items.len(), items) {
+    if entry.0 < items.len() { parts.push(Piece { kind: "element", text: items[entry.0].clone() }) }
+    push_part(mut parts, "literal", entry.1)
+  }
+  parts
+}
+
+priv fn list_call(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let name = LIST_METHODS[call.magic.to_u64()].0
+  let list = list_record(vm, call.receiver) ?? fail incompatible(mut vm, "Intl.ListFormat.prototype.$name", call.receiver)
+  if call.magic == 0 {
+    let result = plain_object(mut vm)
+    put_text(mut vm, result, "locale", list.locale)
+    put_text(mut vm, result, "type", list.kind)
+    put_text(mut vm, result, "style", list.style)
+    return result
+  }
+  let items = string_list(mut vm, argument(vm, call, 0))?
+  let parts = join_list(list.locale, list.patterns, items)
+  if call.magic == 1 { vm.heap.string(parts_text(parts)) } else { parts_array(mut vm, parts, false) }
+}

@@ -37,7 +37,7 @@ priv fn text_of(lines: Vec<Line>) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 114] = [
+  let cases: [(str, str); 118] = [
     ("console.log('foo', 1 + 2, [1, 'bar'], { baz: null })", "foo 3 [ 1, 'bar' ] { baz: null }"),
     ("let n = 0; for (let i = 0; i < 5; i++) { if (i === 3) continue; n += i } console.log(n)", "7"),
     ("const f = []; for (let i = 0; i < 3; i++) f.push(() => i); console.log(f.map((g) => g()))", "[ 0, 1, 2 ]"),
@@ -151,6 +151,10 @@ test "programs" {
     ("const f = (l, o, n) => new Intl.NumberFormat(l, o).format(n); console.log(f('de', {}, -1234567.891), f('en-IN', {}, 1234567n), f('ar-EG', {}, '12.50'), f('en', { style: 'percent' }, 0.256), f('en', { style: 'currency', currency: 'eur', currencySign: 'accounting' }, -5), f('de', { style: 'currency', currency: 'USD', currencyDisplay: 'name' }, 1), f('fr', { notation: 'compact', compactDisplay: 'long' }, 1000))", "-1.234.567,891 12,34,567 ١٢٫٥ 26% (€5.00) 1,00 US-Dollar mille"),
     ("const f = (o, n) => new Intl.NumberFormat('en', o).format(n); console.log(f({ notation: 'scientific' }, 12345), f({ notation: 'engineering' }, 0.00012), f({ notation: 'compact' }, 999999), f({ style: 'unit', unit: 'week-per-acre' }, 2), f({ style: 'unit', unit: 'liter', unitDisplay: 'long' }, 1), f({ maximumSignificantDigits: 2, minimumFractionDigits: 3, roundingPriority: 'lessPrecision' }, 1.23456), f({ minimumFractionDigits: 2, maximumFractionDigits: 2, roundingIncrement: 5, roundingMode: 'halfEven' }, 1.025), f({ trailingZeroDisplay: 'stripIfInteger', minimumFractionDigits: 2 }, 3), f({ signDisplay: 'exceptZero' }, NaN), f({}, '0x10'))", "1.235E4 120E-6 1M 2 wks/ac 1 liter 1.2 1.00 3 NaN 16"),
     ("const foo = new Intl.NumberFormat('en', { style: 'currency', currency: 'USD' }); console.log(foo.formatRange(1, 2), foo.formatRange(1, 1), new Intl.NumberFormat('es', { style: 'unit', unit: 'meter' }).formatRange(1000, 20000), foo.formatRangeToParts(1, 2).map((x) => x.source[0]).join(), foo.format === foo.format, Object.values(foo.resolvedOptions()).join())", "$$1.00 – $$2.00 ~$$1.00 1000-20.000 m s,s,s,s,s,e,e,e,e true en,latn,currency,USD,symbol,standard,1,2,2,auto,standard,auto,1,halfExpand,auto,auto"),
+    ("const foo = new Intl.PluralRules('en', { type: 'ordinal' }); console.log([1, 2, 3, 4, 11].map((bar) => foo.select(bar)).join(), foo.selectRange(1, 2), foo.resolvedOptions().pluralCategories.join())", "one,two,few,other,other other one,two,few,other"),
+    ("const foo = new Intl.RelativeTimeFormat('en', { numeric: 'auto' }); console.log(foo.format(-1, 'day'), '|', foo.format(2, 'weeks'), '|', foo.format(-0, 'year'), '|', foo.formatToParts(-3, 'hour').map((bar) => bar.type + ':' + (bar.unit ?? '')).join())", "yesterday | in 2 weeks | this year | integer:hour,literal:"),
+    ("const foo = (bar, locale, type) => new Intl.ListFormat(locale, { type }).format(bar); console.log(foo(['a', 'b', 'c'], 'en'), '|', foo(['a', 'b'], 'en', 'disjunction'), '|', foo(['a', 'iglesia'], 'es'), '|', foo([], 'en')); try { foo([1], 'en') } catch (error) { console.log(error.message) }", "a, b, and c | a or b | a e iglesia | \nIterable yielded 1 which is not a string"),
+    ("const foo = { hours: 1, minutes: 2, seconds: 3, milliseconds: 40 }; console.log(new Intl.DurationFormat('en').format(foo), '|', new Intl.DurationFormat('en', { style: 'digital' }).format(foo), '|', new Intl.DurationFormat('en', { style: 'long' }).format({ days: -1, hours: -2 }))", "1 hr, 2 min, 3 sec, 40 ms | 1:02:03.04 | -1 day, 2 hours"),
     ("let x; let x", "SyntaxError: `x` has already been declared"),
   ]
   for case in cases { assert printed(case.0) == case.1 }

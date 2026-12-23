@@ -95,6 +95,10 @@ priv enum IntlRecord {
   Empty
   Locale(LocaleTag)
   Number(NumberRecord)
+  Plural(PluralRecord)
+  Relative(RelativeRecord)
+  List(ListRecord)
+  Duration(DurationRecord)
 }
 
 priv struct Resolved {
@@ -416,6 +420,10 @@ priv fn intl_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   match INTL_KINDS[call.magic.to_u64()] {
     .Locale => locale_constructor(mut vm, call)?
     .NumberFormat => number_format_constructor(mut vm, call)?
+    .PluralRules => plural_constructor(mut vm, call)?
+    .RelativeTimeFormat => relative_constructor(mut vm, call)?
+    .ListFormat => list_constructor(mut vm, call)?
+    .DurationFormat => duration_constructor(mut vm, call)?
     _ => fail type_error(mut vm, "Intl.$name is not supported yet")
   }
 }
@@ -423,6 +431,19 @@ priv fn intl_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
 priv fn intl_prototype(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let fallback = vm.realm.intls[call.magic.to_u64()]
   prototype_from(mut vm, call.target, fallback)?
+}
+
+priv fn is_ready(kind: IntlKind) -> bool {
+  match kind {
+    .Locale | .NumberFormat | .PluralRules | .RelativeTimeFormat | .ListFormat | .DurationFormat => true
+    _ => false
+  }
+}
+
+priv fn build_methods(mut vm: Vm, name: str, list: [(str, u32)], id: Native) {
+  let prototype = UNDEFINED
+  for i in 0..INTL_NAMES.len() { if INTL_NAMES[i].0 == name { prototype = vm.realm.intls[i] } }
+  methods(mut vm, prototype, list, id)
 }
 
 priv fn build_intl(mut vm: Vm) {
@@ -441,7 +462,7 @@ priv fn build_intl(mut vm: Vm) {
     let entry = INTL_NAMES[i]
     let prototype = new_object(mut vm, object)
     vm.realm.intls.push(prototype)
-    if INTL_KINDS[i] != .Locale && INTL_KINDS[i] != .NumberFormat {
+    if !is_ready(INTL_KINDS[i]) {
       vm.realm.intl_constructors.push(UNDEFINED)
       continue
     }
@@ -455,4 +476,8 @@ priv fn build_intl(mut vm: Vm) {
   }
   build_locale(mut vm)
   build_number_format(mut vm)
+  build_methods(mut vm, "PluralRules", PLURAL_METHODS, .PluralCall)
+  build_methods(mut vm, "RelativeTimeFormat", RELATIVE_METHODS, .RelativeCall)
+  build_methods(mut vm, "ListFormat", LIST_METHODS, .ListCall)
+  build_methods(mut vm, "DurationFormat", DURATION_METHODS, .DurationCall)
 }

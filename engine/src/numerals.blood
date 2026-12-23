@@ -39,6 +39,7 @@ priv struct Piece {
   kind: str
   text: str
   source: u8 = 0
+  unit: str = ""
 }
 
 priv struct Layers {
@@ -479,6 +480,7 @@ priv fn parts_array(mut vm: Vm, parts: [Piece], sourced: bool) -> Value {
     let object = plain_object(mut vm)
     put_text(mut vm, object, "type", part.kind)
     put_text(mut vm, object, "value", part.text)
+    if !part.unit.is_empty() { put_text(mut vm, object, "unit", part.unit) }
     if sourced { put_text(mut vm, object, "source", RANGE_SOURCES[part.source.to_u64()]) }
     values.push(object)
   }

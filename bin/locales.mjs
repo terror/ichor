@@ -293,7 +293,7 @@ const main = (name, locale, file) => json(`cldr-${name}-full/main/${locale}/${fi
 
 function fields(...values) {
   for (const value of values) {
-    if (/[|=]/.test(value) && !/^\w+=[^|=]*$/.test(value)) {
+    if (/[|=]/.test(value) && !/^-?\w+=[^|=]*$/.test(value)) {
       throw new Error(`unsupported field ${value}`)
     }
   }
@@ -412,6 +412,11 @@ function numbers(locale, set) {
   }
 }
 
+function durations(locale, set) {
+  const { units } = main('units', locale, 'units')
+  set('hms', units['durationUnit-type-hms'].durationUnitPattern)
+}
+
 function rules(table) {
   return PLURALS.filter((name) => name !== 'other' && table?.[`pluralRule-count-${name}`])
     .map((name) => `${name}:${table[`pluralRule-count-${name}`].split('@')[0].trim()}`)
@@ -451,21 +456,65 @@ const ordinals = supplemental('ordinals')['plurals-type-ordinal']
 const ranges = supplemental('pluralRanges').plurals
 
 function grammar(locale, set) {
-  if (cardinals[locale]) {
-    set('pl', rules(cardinals[locale]))
-  }
+  const pick = (table) => table[locale] ?? table[locale.split('-')[0]]
 
-  if (ordinals[locale]) {
-    set('po', rules(ordinals[locale]))
-  }
+  set('pl', rules(pick(cardinals)))
+  set('po', rules(pick(ordinals)))
 
-  if (ranges[locale]) {
-    set(
-      'pr',
-      Object.entries(ranges[locale])
-        .map(([name, value]) => name.replace(/^pluralRange-start-(\w+)-end-(\w+)$/, `$1:$2:${value}`))
-        .join('|'),
-    )
+  set(
+    'pr',
+    Object.entries(pick(ranges) ?? {})
+      .map(([name, value]) => name.replace(/^pluralRange-start-(\w+)-end-(\w+)$/, `$1:$2:${value}`))
+      .join('|'),
+  )
+}
+
+const RELATIVE_UNITS = ['second', 'minute', 'hour', 'day', 'week', 'month', 'quarter', 'year']
+
+const WIDTHS = { long: '', short: '-short', narrow: '-narrow' }
+
+function relative(locale, set) {
+  const { fields: table } = main('dates', locale, 'dateFields').dates
+
+  for (const [width, suffix] of Object.entries(WIDTHS)) {
+    for (const unit of RELATIVE_UNITS) {
+      const field = table[`${unit}${suffix}`]
+      const words = []
+
+      for (const [key, value] of Object.entries(field)) {
+        const match = key.match(/^relative-type-(-?\d)$/)
+
+        if (match) {
+          words.push(`${match[1]}=${value}`)
+        }
+      }
+
+      set(`r/${width}/${unit}/a`, fields(...words.sort()))
+
+      for (const direction of ['past', 'future']) {
+        const patterns = field[`relativeTime-type-${direction}`]
+
+        if (patterns) {
+          set(`r/${width}/${unit}/${direction}`, fields(...plurals(patterns, 'relativeTimePattern-count-')))
+        }
+      }
+    }
+  }
+}
+
+const LISTS = { conjunction: 'standard', disjunction: 'or', unit: 'unit' }
+
+function lists(locale, set) {
+  const { listPatterns } = main('misc', locale, 'listPatterns')
+
+  for (const [type, name] of Object.entries(LISTS)) {
+    for (const [width, suffix] of Object.entries(WIDTHS)) {
+      const list = listPatterns[`listPattern-type-${name}${suffix}`]
+
+      if (list) {
+        set(`i/${type}/${width}`, fields(list[2], list.start, list.middle, list.end))
+      }
+    }
   }
 }
 
@@ -484,7 +533,7 @@ function perLocale() {
     const own = new Map()
     values.set(locale, own)
 
-    for (const section of [numbers, grammar]) {
+    for (const section of [numbers, grammar, durations, relative, lists]) {
       section(locale, (key, value) => own.set(key, value))
     }
   }

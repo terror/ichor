@@ -1,0 +1,178 @@
+namespace ichor
+
+priv struct DurationRecord {
+  style: str
+  styles: Vec<str>
+  displays: Vec<bool>
+  fraction: i32
+  format: NumberRecord
+  patterns: Vec<str>
+  separators: Vec<str>
+}
+
+priv const DURATION_METHODS: [(str, u32); 3] = [("resolvedOptions", 0), ("format", 1), ("formatToParts", 1)]
+
+priv const DURATION_UNITS: [str; 10] = ["year", "month", "week", "day", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"]
+
+priv fn is_numeric_style(style: str) -> bool { style == "numeric" || style == "2-digit" || style == "fractional" }
+
+priv fn read_unit_style(mut vm: Vm, options: Value, index: u64, base: str, previous: str, padded: bool) -> (str, bool) fails { Throw } {
+  let unit = DURATION_UNITS[index]
+  let name = "${unit}s"
+  let style = if index < 4 {
+    read_word(mut vm, options, name, ["long", "short", "narrow"], "")?
+  } else if index < 7 {
+    read_word(mut vm, options, name, ["long", "short", "narrow", "numeric", "2-digit"], "")?
+  } else {
+    read_word(mut vm, options, name, ["long", "short", "narrow", "numeric"], "")?
+  }
+  let shown = true
+  if style.is_empty() {
+    if base == "digital" {
+      style = if index < 4 { "short" } else { "numeric" }
+      shown = index > 3 && index < 7
+    } else if is_numeric_style(previous) {
+      style = "numeric"
+      shown = index == 5 || index == 6
+    } else {
+      style = base.clone()
+      shown = false
+    }
+  }
+  if style == "numeric" && index > 6 {
+    style = "fractional"
+    shown = false
+  }
+  let shown = read_choice(mut vm, options, "${name}Display", ["auto", "always"], if shown { 1 } else { 0 })? == 1
+  let conflict = shown && style == "fractional" || previous == "fractional" && style != "fractional" || is_numeric_style(previous) && !is_numeric_style(style)
+  if conflict { fail range_error(mut vm, "Invalid value for $name: $style") }
+  if index == 4 && style == "numeric" && padded || (index == 5 || index == 6) && is_numeric_style(previous) { style = "2-digit" }
+  (style, shown)
+}
+
+priv fn duration_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let prototype = intl_prototype(mut vm, call)?
+  let requested = canonical_locales(mut vm, argument(vm, call, 0))?
+  let options = read_options(mut vm, argument(vm, call, 1))?
+  read_matcher(mut vm, options)?
+  let system = read_type_option(mut vm, options, "numberingSystem")?
+  let resolved = resolve_locale(vm, requested, ["nu"], [system])
+  let format = number_defaults(vm, resolved, resolved.values[0].clone())
+  let style = read_word(mut vm, options, "style", ["long", "short", "narrow", "digital"], "short")?
+  let clock = inherited(vm, resolved.chain, "hms") ?? "h:mm:ss"
+  let styles: Vec<str> = []
+  let displays: Vec<bool> = []
+  let previous = ""
+  for i in 0..DURATION_UNITS.len() {
+    let (own, shown) = read_unit_style(mut vm, options, i, style, previous, clock.starts_with("hh"))?
+    if i > 3 { previous = own.clone() }
+    styles.push(own.clone())
+    displays.push(shown)
+  }
+  let fraction = read_number_option(mut vm, options, "fractionalDigits", 0.0, 9.0, -1)?
+  prepare_number(vm, mut format)
+  let patterns = list_patterns(vm, resolved.chain, "unit", if style == "digital" { "short" } else { style })
+  let first = clock.find("m") ?? 0
+  let last = clock.find("s") ?? 0
+  let start: u64 = if clock.starts_with("hh") { 2 } else { 1 }
+  let separators: Vec<str> = [clock[start..first].clone(), clock[first + 2..last].clone()]
+  wrap_intl(mut vm, prototype, .Duration(DurationRecord { style, styles, displays, fraction, format, patterns, separators }))
+}
+
+priv fn duration_record(vm: Vm, value: Value) -> Option<DurationRecord> {
+  let index = find_intl(vm, value) ?? { return .None }
+  match vm.intls[index] {
+    .Duration(format) => .Some(format.clone())
+    _ => .None
+  }
+}
+
+priv fn subseconds(fields: [f64; 10], index: u64) -> Quantity {
+  let sum = std.bigint.BigInt.zero()
+  let thousand = std.bigint.BigInt.from_u64(1000)
+  for i in index..10 { sum = sum.mul(thousand).add(whole_big(fields[i])) }
+  let text = std.bytes.of_str(sum.to_str_radix(10))
+  let negative = text[0] == '-'
+  let start: u64 = if negative { 1 } else { 0 }
+  let decimal = decimal_of_text(text[start..text.len()])
+  if !decimal.digits.is_empty() { decimal.point -= (9 - index.to_i64()) * 3 }
+  Quantity { negative, decimal }
+}
+
+priv fn whole_big(number: f64) -> std.bigint.BigInt { if number == 0.0 { std.bigint.BigInt.zero() } else { big_of_double(number) } }
+
+priv fn duration_parts(vm: Vm, duration: DurationRecord, fields: [f64; 10]) -> Vec<Piece> {
+  let groups: Vec<Vec<Piece>> = []
+  let signed = true
+  let separated = false
+  let negative = false
+  for value in fields { if value < 0.0 { negative = true } }
+  let finished = false
+  for i in 0..10 {
+    if finished { break }
+    let style = duration.styles[i].clone()
+    let format = duration.format.clone()
+    let quantity = quantity_of_number(fields[i])
+    format.digits.most_fraction = 0
+    if i > 5 && i < 9 && duration.styles[i + 1] == "fractional" {
+      quantity = subseconds(fields, i)
+      format.digits.most_fraction = if duration.fraction < 0 { 9 } else { duration.fraction }
+      format.digits.least_fraction = std.num.max(duration.fraction, 0)
+      format.digits.mode = 3
+      finished = true
+    }
+    let below = duration.displays[6] || fields[6] != 0.0 || fields[7] != 0.0 || fields[8] != 0.0 || fields[9] != 0.0
+    let required = i == 5 && separated && below
+    if is_zero(quantity) && !duration.displays[i] && !required { continue }
+    quantity.negative = negative
+    if !signed { format.sign = "never" }
+    signed = false
+    if style == "2-digit" { format.digits.whole = 2 }
+    if is_numeric_style(style) { format.grouping = "false" } else {
+      format.style = "unit"
+      format.unit = DURATION_UNITS[i].clone()
+      format.unit_display = style.clone()
+    }
+    let parts = format_quantity(vm, format, quantity)
+    for part in mut parts { part.unit = DURATION_UNITS[i].clone() }
+    if separated {
+      let last = groups.len() - 1
+      groups[last].push(Piece { kind: "literal", text: duration.separators[if i == 5 { 0u64 } else { 1 }].clone() })
+      for part in parts { groups[last].push(part.clone()) }
+    } else {
+      separated = is_numeric_style(style)
+      groups.push(parts)
+    }
+  }
+  let texts: Vec<str> = []
+  for group in groups { texts.push(parts_text(group)) }
+  let result: Vec<Piece> = []
+  for entry in list_parts(duration.format.locale, duration.patterns, texts.len(), texts) {
+    if entry.0 < groups.len() { for part in groups[entry.0] { result.push(part.clone()) } }
+    push_part(mut result, "literal", entry.1)
+  }
+  result
+}
+
+priv fn duration_call(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let name = DURATION_METHODS[call.magic.to_u64()].0
+  let duration = duration_record(vm, call.receiver) ?? fail incompatible(mut vm, "Intl.DurationFormat.prototype.$name", call.receiver)
+  if call.magic == 0 { return duration_options(mut vm, duration) }
+  let fields = to_period(mut vm, argument(vm, call, 0))?
+  let parts = duration_parts(vm, duration, fields)
+  if call.magic == 1 { vm.heap.string(parts_text(parts)) } else { parts_array(mut vm, parts, false) }
+}
+
+priv fn duration_options(mut vm: Vm, duration: DurationRecord) -> Value {
+  let result = plain_object(mut vm)
+  put_text(mut vm, result, "locale", duration.format.locale)
+  put_text(mut vm, result, "numberingSystem", duration.format.system)
+  put_text(mut vm, result, "style", duration.style)
+  for i in 0..10 {
+    let name = "${DURATION_UNITS[i]}s"
+    put_text(mut vm, result, name, if duration.styles[i] == "fractional" { "numeric" } else { duration.styles[i] })
+    put_text(mut vm, result, "${name}Display", if duration.displays[i] { "always" } else { "auto" })
+  }
+  if duration.fraction >= 0 { put_value(mut vm, result, "fractionalDigits", Value.integer(duration.fraction)) }
+  result
+}

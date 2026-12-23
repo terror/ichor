@@ -1,0 +1,82 @@
+namespace ichor
+
+priv struct PluralRecord {
+  ordinal: bool
+  format: NumberRecord
+}
+
+priv const PLURAL_METHODS: [(str, u32); 3] = [("resolvedOptions", 0), ("select", 1), ("selectRange", 2)]
+
+priv const PLURAL_CATEGORIES: [str; 6] = ["zero", "one", "two", "few", "many", "other"]
+
+priv fn number_defaults(vm: Vm, resolved: Resolved, system: Option<str>) -> NumberRecord {
+  let system = system.clone() ?? inherited(vm, resolved.chain, "nu") ?? "latn"
+  let format = NumberRecord { locale: resolved.locale.clone(), chain: resolved.chain.clone(), system, zeros: [] }
+  format.digits.most_fraction = 3
+  format
+}
+
+priv fn plural_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let prototype = intl_prototype(mut vm, call)?
+  let requested = canonical_locales(mut vm, argument(vm, call, 0))?
+  let options = coerce_options(mut vm, argument(vm, call, 1))?
+  read_matcher(mut vm, options)?
+  let format = number_defaults(vm, resolve_locale(vm, requested, [], []), .None)
+  let ordinal = read_choice(mut vm, options, "type", ["cardinal", "ordinal"], 0)? == 1
+  format.notation = read_word(mut vm, options, "notation", ["standard", "compact", "scientific", "engineering"], "standard")?
+  format.long = read_choice(mut vm, options, "compactDisplay", ["short", "long"], 0)? == 1
+  format.digits = read_digit_options(mut vm, options, 0, 3, format.notation == "compact")?
+  prepare_number(vm, mut format)
+  if ordinal { format.rules = inherited(vm, format.chain, "po") ?? "" }
+  wrap_intl(mut vm, prototype, .Plural(PluralRecord { ordinal, format }))
+}
+
+priv fn plural_record(vm: Vm, value: Value) -> Option<PluralRecord> {
+  let index = find_intl(vm, value) ?? { return .None }
+  match vm.intls[index] {
+    .Plural(rules) => .Some(rules.clone())
+    _ => .None
+  }
+}
+
+priv fn select_plural(vm: Vm, format: NumberRecord, quantity: Quantity) -> str { plural_category(format.rules, scale_quantity(vm, format, quantity)) }
+
+priv fn plural_call(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let name = PLURAL_METHODS[call.magic.to_u64()].0
+  let rules = plural_record(vm, call.receiver) ?? fail incompatible(mut vm, "Intl.PluralRules.prototype.$name", call.receiver)
+  let first = argument(vm, call, 0)
+  match call.magic {
+    0 => plural_options(mut vm, rules)
+    1 => {
+      let quantity = to_quantity(mut vm, first)?
+      vm.heap.string(select_plural(vm, rules.format, quantity))
+    }
+    _ => {
+      let second = argument(vm, call, 1)
+      if first == UNDEFINED || second == UNDEFINED { fail type_error(mut vm, "start and end must not be undefined") }
+      let start = to_quantity(mut vm, first)?
+      let end = to_quantity(mut vm, second)?
+      if start.kind == .Unknown || end.kind == .Unknown { fail range_error(mut vm, "start and end must not be NaN") }
+      let left = select_plural(vm, rules.format, start)
+      let right = select_plural(vm, rules.format, end)
+      let same = parts_text(format_quantity(vm, rules.format, start)) == parts_text(format_quantity(vm, rules.format, end))
+      if same { return vm.heap.string(left) }
+      vm.heap.string(range_category(inherited(vm, rules.format.chain, "pr") ?? "", left, right))
+    }
+  }
+}
+
+priv fn plural_options(mut vm: Vm, rules: PluralRecord) -> Value {
+  let result = plain_object(mut vm)
+  put_text(mut vm, result, "locale", rules.format.locale)
+  put_text(mut vm, result, "type", if rules.ordinal { "ordinal" } else { "cardinal" })
+  put_text(mut vm, result, "notation", rules.format.notation)
+  if rules.format.notation == "compact" { put_text(mut vm, result, "compactDisplay", if rules.format.long { "long" } else { "short" }) }
+  put_digit_options(mut vm, result, rules.format.digits)
+  let names: Vec<str> = []
+  for name in PLURAL_CATEGORIES { if name == "other" || "|${rules.format.rules}".contains("|$name:") { names.push(name.clone()) } }
+  let categories = texts_array(mut vm, names)
+  put_value(mut vm, result, "pluralCategories", categories)
+  put_rounding_options(mut vm, result, rules.format.digits)
+  result
+}

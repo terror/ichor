@@ -159,6 +159,10 @@ priv enum Native {
   LocaleCall
   NumberFormatGet
   NumberFormatCall
+  PluralCall
+  RelativeCall
+  ListCall
+  DurationCall
   DateGet
   DateSet
   DateText

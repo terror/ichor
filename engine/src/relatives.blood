@@ -1,0 +1,81 @@
+namespace ichor
+
+priv struct RelativeRecord {
+  style: str
+  automatic: bool
+  format: NumberRecord
+}
+
+priv const RELATIVE_METHODS: [(str, u32); 3] = [("resolvedOptions", 0), ("format", 2), ("formatToParts", 2)]
+
+priv const RELATIVE_UNITS: [str; 8] = ["second", "minute", "hour", "day", "week", "month", "quarter", "year"]
+
+priv fn relative_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let prototype = intl_prototype(mut vm, call)?
+  let requested = canonical_locales(mut vm, argument(vm, call, 0))?
+  let options = coerce_options(mut vm, argument(vm, call, 1))?
+  read_matcher(mut vm, options)?
+  let system = read_type_option(mut vm, options, "numberingSystem")?
+  let resolved = resolve_locale(vm, requested, ["nu"], [system])
+  let format = number_defaults(vm, resolved, resolved.values[0].clone())
+  let style = read_word(mut vm, options, "style", ["long", "short", "narrow"], "long")?
+  let automatic = read_choice(mut vm, options, "numeric", ["always", "auto"], 0)? == 1
+  prepare_number(vm, mut format)
+  wrap_intl(mut vm, prototype, .Relative(RelativeRecord { style, automatic, format }))
+}
+
+priv fn relative_record(vm: Vm, value: Value) -> Option<RelativeRecord> {
+  let index = find_intl(vm, value) ?? { return .None }
+  match vm.intls[index] {
+    .Relative(format) => .Some(format.clone())
+    _ => .None
+  }
+}
+
+priv fn relative_unit(mut vm: Vm, value: Value) -> str fails { Throw } {
+  let text = std.text.from_utf8_lossy(to_utf8(mut vm, value)?)
+  for unit in RELATIVE_UNITS { if text == unit || text == "${unit}s" { return unit.clone() } }
+  fail range_error(mut vm, "Invalid unit argument for format() '$text'")
+}
+
+priv fn relative_call(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let name = RELATIVE_METHODS[call.magic.to_u64()].0
+  let relative = relative_record(vm, call.receiver) ?? fail incompatible(mut vm, "Intl.RelativeTimeFormat.prototype.$name", call.receiver)
+  if call.magic == 0 {
+    let result = plain_object(mut vm)
+    put_text(mut vm, result, "locale", relative.format.locale)
+    put_text(mut vm, result, "style", relative.style)
+    put_text(mut vm, result, "numeric", if relative.automatic { "auto" } else { "always" })
+    put_text(mut vm, result, "numberingSystem", relative.format.system)
+    return result
+  }
+  let value = to_number(mut vm, argument(vm, call, 0))?
+  let unit = relative_unit(mut vm, argument(vm, call, 1))?
+  if !value.is_finite() { fail range_error(mut vm, "Invalid time value") }
+  let parts = relative_parts(vm, relative, value, unit)
+  if call.magic == 1 { return vm.heap.string(parts_text(parts)) }
+  parts_array(mut vm, parts, false)
+}
+
+priv fn relative_parts(vm: Vm, relative: RelativeRecord, value: f64, unit: str) -> Vec<Piece> {
+  let chain = relative.format.chain.clone()
+  let prefix = "r/${relative.style}/$unit"
+  if relative.automatic {
+    let words = inherited(vm, chain, "$prefix/a") ?? ""
+    for word in words.split("|") {
+      let at = word.find("=") ?? { continue }
+      if word[0..at] == number_text(value) { return [Piece { kind: "literal", text: word[at + 1..word.len()].clone() }] }
+    }
+  }
+  let quantity = quantity_of_number(value)
+  let past = quantity.negative
+  quantity.negative = false
+  let patterns = inherited(vm, chain, if past { "$prefix/past" } else { "$prefix/future" }) ?? "other={0}"
+  let pattern = variant_of(patterns, select_plural(vm, relative.format, quantity))
+  let at = pattern.find("{0}") ?? { return [Piece { kind: "literal", text: pattern }] }
+  let parts: Vec<Piece> = []
+  push_part(mut parts, "literal", pattern[0..at].clone())
+  for part in format_quantity(vm, relative.format, quantity) { parts.push(Piece { kind: part.kind.clone(), text: part.text.clone(), unit: unit.clone() }) }
+  push_part(mut parts, "literal", pattern[at + 3..pattern.len()].clone())
+  parts
+}

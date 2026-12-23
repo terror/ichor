@@ -254,7 +254,7 @@ priv fn plural_category(rules: str, quantity: Quantity) -> str {
 priv fn range_category(ranges: str, start: str, end: str) -> str {
   let prefix = "$start:$end:"
   for entry in ranges.split("|") { if entry.starts_with(prefix) { return entry[prefix.len()..entry.len()].clone() } }
-  end.clone()
+  "other"
 }
 
 priv fn default_number(mut vm: Vm, value: Value, name: str, low: f64, high: f64, fallback: i32) -> i32 fails { Throw } {
