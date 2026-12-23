@@ -1,6 +1,6 @@
 namespace ichor.shell
 
-priv fn print_lines(mut vm: ichor.Vm) needs { std.sys.Stdio } fails { std.sys.IoError } {
+pub fn print_lines(mut vm: ichor.Vm) needs { std.sys.Stdio } fails { std.sys.IoError } {
   for line in vm.take_output() {
     if line.level == .Clear { continue }
     let text = ""
@@ -11,11 +11,11 @@ priv fn print_lines(mut vm: ichor.Vm) needs { std.sys.Stdio } fails { std.sys.Io
   }
 }
 
-priv fn milliseconds() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64() / 1000000.0 }
+pub fn milliseconds() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64() / 1000000.0 }
 
-priv fn elapsed() -> f64 needs { std.sys.Clock } { std.sys.Clock.now().to_f64() / 1000000.0 }
+pub fn elapsed() -> f64 needs { std.sys.Clock } { std.sys.Clock.now().to_f64() / 1000000.0 }
 
-priv fn load_modules(mut vm: ichor.Vm) needs { std.sys.Fs } {
+pub fn load_modules(mut vm: ichor.Vm) needs { std.sys.Fs } {
   for request in vm.take_requests() {
     let path = ichor.resolve_path(request.referrer, request.specifier) ?? ""
     if vm.reuse(request.id, path) { continue }
@@ -26,7 +26,7 @@ priv fn load_modules(mut vm: ichor.Vm) needs { std.sys.Fs } {
   }
 }
 
-priv fn zone_name() -> str needs { std.sys.Env, std.sys.Fs } {
+pub fn zone_name() -> str needs { std.sys.Env, std.sys.Fs } {
   let given = std.os.env("TZ") ?? ""
   let path = if given.is_empty() { std.sys.Fs.read_link("/etc/localtime") ?? "" } else { given }
   let parts = path.split("zoneinfo/")

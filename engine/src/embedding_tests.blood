@@ -1,0 +1,33 @@
+namespace ichor
+
+test "host functions" {
+  let vm = Vm.new()
+  vm.define_host("foo", 1, 0)
+  vm.define_host("bar", 1, 1)
+  let source = "foo('baz', [1], new Uint8Array([1, 2]).subarray(1)).then((bytes) => { console.log(bytes); return foo() }).catch((e) => console.log(String(e))); bar(async ({ foo }) => { await null; return { bar: foo } }); bar(() => { throw 'baz' })"
+  assert vm.start("0", source, false) is .None
+  assert vm.advance(1000) is .Finished
+  let calls = vm.take_calls()
+  assert calls.len() == 3
+  assert calls[0].operation == 0
+  assert calls[0].arguments.len() == 3
+  assert calls[0].arguments[0] is .Text(text) && text == b"baz".to_vec()
+  assert calls[0].arguments[2] is .Bytes(bytes) && bytes == [2]
+  vm.complete(calls[0].ticket, .Bytes([3, 4]))
+  for i in 1u64..3 {
+    if calls[i].arguments[0] is .Function(function) { vm.call_function(function, .Record([("foo", HostValue.Number(5.0))]), 2, i.to_u32()) }
+    vm.complete(calls[i].ticket, .Undefined)
+  }
+  assert vm.advance(1000) is .Finished
+  let calls = vm.take_calls()
+  assert calls.len() == 3
+  assert calls[0].operation == 0
+  vm.refuse_call(calls[0].ticket, "qux")
+  assert calls[1].operation == 2 && calls[1].ticket == 2 && calls[1].rejected
+  assert calls[1].arguments[0] is .Text(text) && text == b"\"baz\"".to_vec()
+  assert calls[2].operation == 2 && calls[2].ticket == 1 && !calls[2].rejected
+  assert calls[2].arguments[0] is .Record(fields) && fields.len() == 1 && fields[0].0 == "bar" && fields[0].1 is .Number(number) && number == 5.0
+  assert vm.advance(1000) is .Finished
+  assert text_of(vm.take_output()) == "Uint8Array(2) [ 3, 4 ]\nError: qux"
+  vm.close()
+}

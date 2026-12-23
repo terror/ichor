@@ -201,6 +201,8 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
     .DateText => date_format(mut vm, call)?
     .Console => console_method(mut vm, call)?
     .Timer => timer_function(mut vm, call)?
+    .Host => host_call(mut vm, call)?
+    .HostSettled => host_settled(mut vm, call)?
     .Microtask => {
       let callback = argument(vm, call, 0)
       if !is_callable(vm, callback) { fail not_callable(mut vm, Call { callee: callback, receiver: UNDEFINED, start: 0, count: 0 }) }

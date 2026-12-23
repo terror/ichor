@@ -311,6 +311,9 @@ pub linear struct Vm {
   priv timers: Vec<Timer>
   priv rejections: Vec<Value>
   priv kept: Vec<Value> = []
+  priv held: Vec<Value> = []
+  priv free_held: Vec<u32> = []
+  priv calls: Vec<HostCall> = []
   priv arguments_shape: u32 = 0
   priv regexp_shape: u32 = 0
   priv match_shape: u32 = 0

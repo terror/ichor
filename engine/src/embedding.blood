@@ -1,0 +1,166 @@
+namespace ichor
+
+pub enum HostValue {
+  Undefined
+  Null
+  Boolean(bool)
+  Number(f64)
+  Text(Vec<u8>)
+  Bytes(Vec<u8>)
+  Function(u32)
+  Record(Vec<(str, HostValue)>)
+}
+
+pub struct HostCall {
+  pub operation: u32
+  pub ticket: u32
+  pub rejected: bool = false
+  pub arguments: Vec<HostValue>
+}
+
+priv const HOST_DEPTH: u64 = 2
+
+priv fn hold(mut vm: Vm, value: Value) -> u32 {
+  if vm.free_held.try_pop() is .Some(id) {
+    vm.held[id.to_u64()] = value
+    return id
+  }
+  vm.held.push(value)
+  (vm.held.len() - 1).to_u32()
+}
+
+pub fn Vm.release(mut vm: Vm, handle: u32) {
+  vm.held[handle.to_u64()] = UNDEFINED
+  vm.free_held.push(handle)
+}
+
+pub fn Vm.define_host(mut vm: Vm, name: str, length: u32, operation: u8) {
+  if vm.held.is_empty() {
+    let settler = native(mut vm, "", 1, .HostSettled, 0, false)
+    let _ = hold(mut vm, settler)
+  }
+  let global = vm.realm.global
+  let function = native(mut vm, name, length, .Host, operation, false)
+  hidden(mut vm, global, name, function)
+}
+
+pub fn Vm.take_calls(mut vm: Vm) -> Vec<HostCall> { std.mem.take(mut vm.calls) }
+
+pub fn Vm.complete(mut vm: Vm, ticket: u32, move value: HostValue) {
+  let promise = vm.held[ticket.to_u64()]
+  vm.release(ticket)
+  let value = from_host(mut vm, move value)
+  trigger(mut vm, promise, .Fulfilled, value)
+}
+
+pub fn Vm.refuse_call(mut vm: Vm, ticket: u32, message: str) {
+  let promise = vm.held[ticket.to_u64()]
+  vm.release(ticket)
+  let _ = throw_error(mut vm, .Error, message)
+  let error = vm.thrown
+  reject_promise(mut vm, promise, error)
+}
+
+pub fn Vm.call_function(mut vm: Vm, function: u32, move argument: HostValue, operation: u32, ticket: u32) {
+  let callback = vm.held[function.to_u64()]
+  let argument = from_host(mut vm, move argument)
+  let promise = new_promise(mut vm)
+  vm.jobs.push_back(Job { reaction: Reaction { capability: Capability { promise }, fulfilled: callback }, value: argument })
+  let settler = vm.held[0]
+  let ticket = Value.count(ticket.to_u64())
+  let operation = Value.count(operation.to_u64())
+  let fulfilled = bound_native(mut vm, settler, [ticket, operation, FALSE])
+  let rejected = bound_native(mut vm, settler, [ticket, operation, TRUE])
+  add_reaction(mut vm, promise, Reaction { capability: Capability {}, fulfilled, rejected })
+}
+
+priv fn host_call(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let arguments: Vec<HostValue> = []
+  for i in 0..call.count {
+    let value = argument(vm, call, i)
+    arguments.push(to_host(mut vm, value, HOST_DEPTH)?)
+  }
+  let promise = new_promise(mut vm)
+  let ticket = hold(mut vm, promise)
+  vm.calls.push(HostCall { operation: call.magic.to_u32(), ticket, arguments })
+  promise
+}
+
+priv fn host_settled(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let ticket = call.receiver.to_double().to_u32()
+  let operation = argument(vm, call, 0).to_double().to_u32()
+  let rejected = argument(vm, call, 1) == TRUE
+  let value = argument(vm, call, 2)
+  let converted: Option<HostValue> = if rejected { .None } else {
+    try { .Some(to_host(mut vm, value, HOST_DEPTH)?) } catch { Throw {} => .None }
+  }
+  if vm.halted { fail Throw {} }
+  let error = if rejected { value } else { vm.thrown }
+  if converted is .Some(converted) {
+    vm.calls.push(HostCall { operation, ticket, arguments: [converted] })
+  } else {
+    let text = std.slice.to_vec(std.bytes.of_str(display(mut vm, error)))
+    vm.calls.push(HostCall { operation, ticket, rejected: true, arguments: [.Text(text)] })
+  }
+  UNDEFINED
+}
+
+priv fn to_host(mut vm: Vm, value: Value, depth: u64) -> HostValue fails { Throw } {
+  if value == NULL { return .Null }
+  if value.is_boolean() { return .Boolean(value == TRUE) }
+  if value.is_number() { return .Number(value.to_double()) }
+  if value.is_string() { return .Text(vm.heap.text(value)) }
+  if is_callable(vm, value) { return .Function(hold(mut vm, value)) }
+  if !value.is_object() { return .Undefined }
+  if kind_of(vm, value) == .TypedArray { return .Bytes(typed_bytes(vm, value)) }
+  if depth == 0 { return .Undefined }
+  let fields: Vec<(str, HostValue)> = []
+  for key in own_keys(mut vm, value.id())? {
+    if key.is_symbol() { continue }
+    if own_slot(mut vm, value.id(), key)? is .Some(slot) {
+      if slot.flags & ENUMERABLE == 0 { continue }
+      let item = get(mut vm, value, key)?
+      let name = vm.heap.key_text(key)
+      let name = vm.heap.readable(name)
+      let item = to_host(mut vm, item, depth - 1)?
+      fields.push((name, item))
+    }
+  }
+  .Record(fields)
+}
+
+priv fn typed_bytes(vm: Vm, value: Value) -> Vec<u8> {
+  let view = view_of(vm, value)
+  let size = view_bytes(vm, view) ?? 0
+  let buffer: view Buffer = vm.buffers[view.buffer.to_u64()]
+  if buffer.memory != 0 { return [] }
+  std.slice.to_vec(buffer.bytes[view.offset..view.offset + size])
+}
+
+priv fn from_host(mut vm: Vm, move value: HostValue) -> Value {
+  match move value {
+    .Undefined => UNDEFINED
+    .Null => NULL
+    .Boolean(value) => Value.boolean(value)
+    .Number(value) => Value.number(value)
+    .Text(text) => vm.heap.string(text)
+    .Bytes(bytes) => {
+      let length = bytes.len()
+      let parent = vm.realm.array_buffer
+      let buffer = new_buffer(mut vm, parent, move bytes)
+      let prototype = vm.realm.typed_arrays[element_index(.Uint8)]
+      new_view(mut vm, .TypedArray, prototype, buffer, .Uint8, 0, .Some(length))
+    }
+    .Function(handle) => vm.held[handle.to_u64()]
+    .Record(fields) => {
+      let object = plain_object(mut vm)
+      for field in move fields {
+        let (name, item) = move field
+        let item = from_host(mut vm, move item)
+        let key = vm.heap.name(name)
+        vm.heap.define(object.id(), key, item, DEFAULT_FLAGS)
+      }
+      object
+    }
+  }
+}

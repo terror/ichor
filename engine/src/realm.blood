@@ -68,6 +68,8 @@ priv enum Native {
   AtomicsWait
   Agent
   AgentPause
+  Host
+  HostSettled
   ShadowConstructor
   ShadowMethod
   ShadowImported

@@ -149,6 +149,7 @@ priv fn mark_roots(mut vm: Vm, mut m: Marker) {
   for id in 0u32..FIRST_SINGLE + 256 { trace(mut vm, mut m, Value.string(id)) }
   for i in 0..vm.top { trace(mut vm, mut m, vm.stack[i]) }
   for i in 0..vm.roots.len() { trace(mut vm, mut m, vm.roots[i]) }
+  for i in 0..vm.held.len() { trace(mut vm, mut m, vm.held[i]) }
   for i in 0..vm.frames.len() {
     trace(mut vm, mut m, vm.frames.list[i].callee)
     trace(mut vm, mut m, vm.frames.list[i].target)
