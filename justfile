@@ -4,6 +4,7 @@ export EDITOR := 'nvim'
 
 cldr-version := '48.2'
 icu4x-commit := '07265a337a116b88d09b9bd544141e398bbf962f'
+octane-commit := '570ad1ccfe86e3eecba0636c8f932ac08edec517'
 test262-commit := '3bdf15a6e251c469fea90cc613486b84272785a7'
 tzdata-version := '2026f'
 unicode-version := '17.0.0'
@@ -16,6 +17,19 @@ all: lint test
 [group: 'dev']
 build:
   blood build ichor.shell.main -o vendor/ichor
+
+[group: 'test']
+[positional-arguments]
+benchmark *engines: build fetch-octane
+  node bin/benchmark.mjs vendor/octane 3 0 'ichor=vendor/ichor run' "$@"
+
+[group: 'check']
+benchmark-check previous='HEAD~1': build fetch-octane
+  -git worktree remove --force vendor/previous
+  git worktree add --detach vendor/previous {{ previous }}
+  cd vendor/previous && blood build ichor.shell.main -o ../ichor-previous
+  git worktree remove --force vendor/previous
+  node bin/benchmark.mjs vendor/octane 3 0.9 'previous=vendor/ichor-previous run' 'current=vendor/ichor run'
 
 [group: 'check']
 ci: lint test generate-check conformance estree
@@ -97,6 +111,13 @@ fetch-locales:
   unzip -q -o vendor/cldr/common.zip 'common/collation/*' 'common/main/*' common/uca/FractionalUCA.txt -d vendor/cldr
 
 [group: 'dev']
+fetch-octane:
+  mkdir -p vendor/octane
+  git -C vendor/octane init --quiet
+  git -C vendor/octane fetch --quiet --depth 1 https://github.com/chromium/octane.git {{ octane-commit }}
+  git -C vendor/octane checkout --quiet {{ octane-commit }}
+
+[group: 'dev']
 fetch-segments:
   mkdir -p vendor/segments
   for file in auxiliary/GraphemeBreakProperty auxiliary/SentenceBreakProperty auxiliary/WordBreakProperty DerivedCoreProperties emoji/emoji-data Scripts; do \
@@ -140,6 +161,11 @@ generate-check: generate
 [group: 'check']
 lint:
   blood lint
+
+[group: 'test']
+stress *paths='language built-ins annexB intl402 staging harness': fetch-test262
+  blood build ichor.test262.main -o vendor/ichor-test262
+  ./vendor/ichor-test262 stress vendor/test262 test262/failures.txt {{ paths }}
 
 [group: 'test']
 test:
