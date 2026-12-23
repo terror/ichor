@@ -44,7 +44,7 @@ test "scopes and captures" {
     ("function f(a = 1) { var a }", "Script f:Function; Function a:Parameter; Body a:Var"),
     ("{ var a; let b }", "Script a:Var; Block b:Let"),
     ("for (let i of i) { () => i }", "Script; For i:Let*; Block; Function"),
-    ("try {} catch (e) { var e }", "Script e:Var; Block; Catch e:Catch"),
+    ("try {} catch (e) { var e }", "Script e:Var; Block; Catch e:Catch; Block"),
     ("function f() { () => arguments }", "Script f:Function; Function arguments:Arguments*; Function"),
     ("class A { b = A; static { var c } }", "Script A:Class; Class A:ClassName*; Initializer; Initializer c:Var"),
     ("function f(a) { eval('') }", "Script f:Function*; Function a:Parameter* arguments:Arguments*"),

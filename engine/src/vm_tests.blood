@@ -27,7 +27,7 @@ priv fn ran(source: str, files: [str]) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 58] = [
+  let cases: [(str, str); 61] = [
     ("console.log('foo', 1 + 2, [1, 'bar'], { baz: null })", "foo 3 [ 1, 'bar' ] { baz: null }"),
     ("let n = 0; for (let i = 0; i < 5; i++) { if (i === 3) continue; n += i } console.log(n)", "7"),
     ("const f = []; for (let i = 0; i < 3; i++) f.push(() => i); console.log(f.map((g) => g()))", "[ 0, 1, 2 ]"),
@@ -85,6 +85,9 @@ test "programs" {
     ("function f(a) { let b = 1; eval('var c = a + b; b = 5; function d() { return c }'); return [b, c, d(), typeof e, delete c, typeof c] } console.log(f(2)); try { (() => { let x; eval('var x') })() } catch (e) { console.log(e.message) }", "[ 5, 3, 3, 'undefined', true, 'undefined' ]\n`x` has already been declared"),
     ("class A { #x = 1; f() { return eval('() => this.#x + (new.target === undefined)')() } } class B extends A { constructor() { eval('super()'); this.y = eval('super.f()') } } console.log(new B().y); (0, eval)('let z = 1; var w = 2'); console.log(typeof z, w)", "2\nundefined 2"),
     ("console.log(eval('1; if (true) {}'), eval('2; var x = 1'), eval('do { 3; break } while (0)'), eval('try { 4 } finally { 5 }'), eval('6; switch (1) { case 1: }'))", "undefined 2 3 4 undefined"),
+    ("function f(a, b) { arguments[0] = 'foo'; b = 'bar'; return [a, ...arguments] } console.log(f(1, 2), f(1)); function g(a) { Object.defineProperty(arguments, '0', { writable: false }); a = 2; return arguments[0] } console.log(g(1))", "[ 'foo', 'foo', 'bar' ] [ 'foo', 'foo' ]\n1"),
+    ("'use strict'; const f = (n, a) => n ? f(n - 1, a) : a; console.log(f(50000, 'foo')); function* g() { [{}[yield]] = { [Symbol.iterator]: () => ({ next: () => ({}), return: () => (console.log('bar'), {}) }) } } const i = g(); i.next(); i.return()", "foo\nbar"),
+    ("'use strict'; try { foo = (globalThis.foo = 1) } catch (e) { console.log(e.message) } try { ((x = x) => x)() } catch (e) { console.log(e.message) } console.log('prototype' in { m() {} }.m, NaN % 2, { ...new Proxy({ foo: 1 }, {}) })", "foo is not defined\nCannot access 'x' before initialization\nfalse NaN { foo: 1 }"),
     ("let x; let x", "SyntaxError: `x` has already been declared"),
   ]
   for case in cases { assert printed(case.0) == case.1 }

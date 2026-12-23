@@ -127,7 +127,8 @@ priv fn parameters_and_body(mut c: Compiler, e: ichor.syntax.Node, scope: u32, f
     emit(mut c, .InitializeFields, register, 0, 0)
   }
   if body.kind != .Block {
-    let register = operand(mut c, e.c)?
+    let register = allocate(mut c)
+    if can_replace(c) { tail_expression(mut c, e.c, register)? } else { expression(mut c, e.c, register)? }
     emit_one(mut c, .Return, register)
     return
   }
@@ -177,11 +178,26 @@ priv fn open_parameters(mut c: Compiler, e: ichor.syntax.Node, scope: u32, first
         let top = mark(c)
         let value = allocate(mut c)
         emit_one(mut c, .Arguments, value)
+        if !c.states[at].code.strict && ichor.syntax.has_plain_parameters(c.tree, e.b) { map_parameters(mut c, e, value) }
         store_variable(mut c, id, value)
         release(mut c, top)
       }
     }
     id = variable.next
+  }
+}
+
+priv fn map_parameters(mut c: Compiler, e: ichor.syntax.Node, value: u16) {
+  let total = count(c, e.b)
+  for i in 0..total {
+    let id = item(c, e.b, i)
+    let repeated = for n in i + 1..total {
+      if node(c, item(c, e.b, n)).a == node(c, id).a { break true }
+    } else {
+      false
+    }
+    if repeated { continue }
+    if locate(mut c, variable_of(c, id)) is .Cell(register) { emit(mut c, .MapArgument, value, register, i.to_u16()) }
   }
 }
 

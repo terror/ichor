@@ -399,6 +399,10 @@ priv fn define_own(mut vm: Vm, object: u32, key: Key, descriptor: Descriptor) ->
   let old_getter = if was_accessor { vm.heap.objects[current.value.id().to_u64()].slots[0] } else { UNDEFINED }
   let old_setter = if was_accessor { vm.heap.objects[current.value.id().to_u64()].slots[1] } else { UNDEFINED }
   if !is_compatible(mut vm, true, descriptor, .Some(current)) { return false }
+  if vm.heap.objects[id].kind == .Arguments && (accessor || descriptor.mask & WRITABLE != 0 && descriptor.flags & WRITABLE == 0) {
+    if given && !accessor { vm.heap.define(object, key, value, current.flags) }
+    vm.heap.unmap(object, key)
+  }
   let data = given || descriptor.mask & WRITABLE != 0
   let kept = current.flags & (ENUMERABLE | CONFIGURABLE) & ~descriptor.mask | descriptor.flags & (ENUMERABLE | CONFIGURABLE) & descriptor.mask
   if accessor || was_accessor && !data {
@@ -502,9 +506,9 @@ priv fn copy_properties(mut vm: Vm, target: Value, source: Value, excluded: Valu
       }
       if skipped { continue }
     }
-    if raw_slot(mut vm, source.id(), key) is .Some(slot) {
+    if own_slot(mut vm, source.id(), key)? is .Some(slot) {
       if slot.flags & ENUMERABLE == 0 { continue }
-      let value = read_slot(mut vm, slot, source)?
+      let value = if is_proxy(vm, source.id()) { get(mut vm, source, key)? } else { read_slot(mut vm, slot, source)? }
       vm.heap.define(target.id(), key, value, DEFAULT_FLAGS)
     }
   }

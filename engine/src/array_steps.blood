@@ -20,7 +20,7 @@ priv fn element_at(mut vm: Vm, list: Value, index: u64, checked: bool) -> Value 
   if vm.heap.objects[id].kind == .TypedArray { return if checked && index >= typed_length(vm, list) { HOLE } else { typed_get(mut vm, list, index) } }
   if index < vm.heap.objects[id].elements.len() {
     let value = vm.heap.objects[id].elements[index]
-    if value != HOLE { return value }
+    if value != HOLE { return vm.heap.unwrap(value) }
   }
   let key = index_key(mut vm, index)
   if checked && !has(mut vm, list, key)? { return HOLE }

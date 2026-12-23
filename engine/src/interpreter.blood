@@ -306,7 +306,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
             if at < vm.heap.objects[id].elements.len() {
               let value = vm.heap.objects[id].elements[at]
               if value != HOLE {
-                vm.stack[a] = value
+                vm.stack[a] = if value.is_cell() { vm.heap.cells[value.id().to_u64()] } else { value }
                 continue
               }
             }
@@ -345,11 +345,11 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
             let id = object.id().to_u64()
             let at = key.to_integer().to_u64()
             let length = vm.heap.objects[id].elements.len()
-            if at < length && vm.heap.objects[id].elements[at] != HOLE {
+            if at < length && vm.heap.objects[id].elements[at] != HOLE && !vm.heap.objects[id].elements[at].is_cell() {
               vm.heap.objects[id].elements[at] = value
               continue
             }
-            if at == length && vm.heap.objects[id].kind == .Array && !vm.heap.objects[id].indexed && vm.heap.objects[id].extensible && !vm.heap.objects[id].fixed_length {
+            if at == length && vm.heap.objects[id].kind == .Array && !vm.heap.objects[id].indexed && vm.heap.objects[id].extensible && !vm.heap.objects[id].fixed_length && has_plain_prototype(vm, id) {
               vm.heap.allocated += 8
               vm.heap.objects[id].elements.push(value)
               continue
@@ -376,14 +376,44 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
         .DefinePrivate => define_private(mut vm, vm.stack[a], vm.stack[b], vm.stack[c], i.x)?
         .GetSuper => {
           let key = to_key(mut vm, vm.stack[b + 2])?
-          let home = prototype_of(mut vm, vm.stack[b])?
+          let home = vm.stack[b]
           if home == NULL { let _ = get(mut vm, NULL, key)? }
           vm.stack[a] = get_from(mut vm, home, key, vm.stack[b + 1])?
         }
         .SetSuper => {
+          let home = vm.stack[a]
+          if home == NULL { fail type_error(mut vm, "Cannot set properties of null") }
           let key = to_key(mut vm, vm.stack[a + 2])?
-          let home = prototype_of(mut vm, vm.stack[a])?
           if !set_on(mut vm, home, key, vm.stack[a + 3], vm.stack[a + 1])? && strict { fail cannot_assign(mut vm, vm.stack[a + 1], key) }
+        }
+        .SuperBase => { vm.stack[a] = prototype_of(mut vm, vm.stack[a])? }
+        .MapArgument => {
+          let id = vm.stack[a].id().to_u64()
+          if i.c.to_u64() < vm.heap.objects[id].elements.len() { vm.heap.objects[id].elements[i.c.to_u64()] = vm.stack[b] }
+        }
+        .ResolveGlobal => {
+          let key = vm.program.keys[keys + i.b.to_u64()]
+          let global = vm.realm.global
+          vm.stack[a] = Value.boolean(vm.lexicals.contains(key) || has(mut vm, global, key)?)
+        }
+        .CheckResolved => {
+          if vm.stack[a] == FALSE { fail undefined_name(mut vm, vm.program.keys[keys + i.b.to_u64()]) }
+        }
+        .TailCall => {
+          if !can_replace_frame(vm, index, vm.stack[b]) { continue }
+          vm.frames[index].pc = pc.to_u32()
+          vm.fuel = if vm.fuel == 0 { 0 } else { vm.fuel - 1 }
+          if vm.fuel == 0 || vm.heap.allocated >= vm.heap.threshold {
+            if checkpoint(mut vm)? {
+              vm.frames[index].pc = (pc - 1).to_u32()
+              return .Paused
+            }
+          }
+          let landing = vm.frames[index].landing
+          let _ = vm.frames.try_pop()
+          vm.top = base
+          let _ = begin_call(mut vm, Call { callee: vm.stack[b], receiver: vm.stack[b + 1], start: b + 2, count: i.c.to_u64() }, landing)?
+          break
         }
         .NewObject => { vm.stack[a] = plain_object(mut vm) }
         .NewArray => { vm.stack[a] = new_array(mut vm, Vec.with_capacity<Value>(i.b.to_u64())) }
@@ -783,6 +813,21 @@ priv fn derived_result(mut vm: Vm, value: Value, receiver: Value) -> Value fails
   receiver
 }
 
+priv fn has_plain_prototype(vm: Vm, id: u64) -> bool {
+  if vm.heap.objects[id].prototype != vm.realm.array { return false }
+  let parent = vm.realm.array.id().to_u64()
+  let root = vm.realm.object.id().to_u64()
+  !vm.heap.objects[parent].indexed && vm.heap.objects[parent].elements.is_empty() && !vm.heap.objects[root].indexed && vm.heap.objects[root].elements.is_empty()
+}
+
+priv fn can_replace_frame(vm: Vm, index: u64, callee: Value) -> bool {
+  let landing = vm.frames[index].landing.delivery
+  if landing == .Construct || vm.frames[index].wrap || vm.frames[index].coroutine != 0 || kind_of(vm, callee) != .Closure { return false }
+  let code = vm.closures[vm.heap.objects[callee.id().to_u64()].data].code.to_u64()
+  let kind = vm.program.codes[code].kind
+  !vm.program.codes[code].generator && !vm.program.codes[code].asynchronous && kind != .Class && kind != .DerivedClass
+}
+
 priv fn arguments_object(mut vm: Vm, index: u64, strict: bool) -> Value {
   let elements = vm.frames[index].extra.clone()
   let length = Value.count(elements.len())
@@ -816,6 +861,9 @@ priv fn template_object(mut vm: Vm, code: u64, index: u64) -> Value {
 
 priv fn freeze(mut vm: Vm, object: u32, frozen: bool) {
   let id = object.to_u64()
+  if frozen && vm.heap.objects[id].kind == .Arguments {
+    for key in vm.heap.own_keys(object) { vm.heap.unmap(object, key) }
+  }
   vm.heap.objects[id].extensible = false
   if !vm.heap.objects[id].elements.is_empty() {
     vm.heap.spill_elements(object)

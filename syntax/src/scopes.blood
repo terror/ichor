@@ -145,6 +145,7 @@ pub fn analyze_within(tree: Tree, outer: Vec<OuterScope>, eval: bool) -> Scopes 
   let hoisted = hoist_functions(tree, mut s)
   bind_arguments(mut s)
   let references = resolve_uses(tree, mut s)
+  map_arguments(tree, mut s)
   for i in 1..s.variables.len() {
     if s.scopes[s.variables[i].scope.to_u64()].has(SCOPE_EVAL) { s.variables[i].captured = true }
   }
@@ -197,6 +198,26 @@ priv fn declare_outside(mut s: Analyzer, name: u32, node: u32, kind: Declaration
     return
   }
   s.declared.push(Declaration { name, node, kind })
+}
+
+priv fn map_arguments(tree: Tree, mut s: Analyzer) {
+  for i in 1..s.variables.len() {
+    let owner = s.variables[i].scope
+    let scope = scope_at(s, owner)
+    if s.variables[i].kind != .Arguments || is_outside(s, owner) || scope.has(SCOPE_STRICT) || !has_plain_parameters(tree, tree.node(scope.node).b) { continue }
+    let id = scope.first
+    while id != 0 {
+      if s.variables[id.to_u64()].kind == .Parameter { s.variables[id.to_u64()].captured = true }
+      id = s.variables[id.to_u64()].next
+    }
+  }
+}
+
+pub fn has_plain_parameters(tree: Tree, parameters: u32) -> bool {
+  for id in tree.list(parameters) {
+    if tree.node(id).kind != .Identifier { return false }
+  }
+  true
 }
 
 priv fn bind_arguments(mut s: Analyzer) {
@@ -488,7 +509,7 @@ priv fn visit_node(tree: Tree, mut s: Analyzer, id: u32, scope: u32) {
         bind_pattern(tree, mut s, node.a, inner, if simple { .Catch } else { .Let })
         later(mut s, node.a, inner)
       }
-      later_list(tree, mut s, tree.node(node.b).a, inner)
+      later(mut s, node.b, inner)
     }
     .Labeled => later(mut s, node.b, scope)
     .Import => {
@@ -552,7 +573,8 @@ priv fn hoist_functions(tree: Tree, mut s: Analyzer) -> Map<u32, u32> {
     let id = candidate.scope
     while id != owner {
       id = scope_at(s, id).parent
-      if blocks_hoisting(s.variables[variable_in(s, id, name).to_u64()].kind) { blocked = true }
+      let kind = s.variables[variable_in(s, id, name).to_u64()].kind
+      if blocks_hoisting(kind) && !(id == owner && is_outside(s, id) && kind == .Parameter) { blocked = true }
     }
     if scope_at(s, owner).kind == .Body {
       let parameter = variable_in(s, scope_at(s, owner).parent, name)

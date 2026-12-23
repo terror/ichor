@@ -36,6 +36,11 @@ pub enum Opcode {
   OpenScope
   DeclareScoped
   DirectEval
+  ResolveGlobal
+  CheckResolved
+  MapArgument
+  SuperBase
+  TailCall
   Add
   Subtract
   Multiply

@@ -40,6 +40,7 @@ priv fn store_array(mut c: Compiler, pattern: ichor.syntax.Node, source: u16, de
   let done = allocate(mut c)
   emit(mut c, .GetIterator, iterator, source, 0)
   emit_one(mut c, .False, done)
+  open_control(mut c, Control { kind: .Iterator, labels: [], register: iterator, checked: true })
   let start = here(c)
   for i in 0..count(c, pattern.a) {
     let id = item(c, pattern.a, i)
@@ -47,7 +48,7 @@ priv fn store_array(mut c: Compiler, pattern: ichor.syntax.Node, source: u16, de
     let element = if id == 0 { pattern } else { node(c, id) }
     let rest = id != 0 && element.kind == .Rest
     let target = if rest || id != 0 && element.kind == .AssignPattern { element.a } else { id }
-    let simple = target == 0 || declares || is_plain_target(node(c, target).kind)
+    let simple = target == 0 || is_direct(c, target, declares)
     let place = if simple { Place.None } else { open_place(mut c, target)? }
     let value = allocate(mut c)
     if rest {
@@ -67,6 +68,7 @@ priv fn store_array(mut c: Compiler, pattern: ichor.syntax.Node, source: u16, de
     }
     release(mut c, inner)
   }
+  let _ = close_control(mut c)
   let end = here(c)
   let closed = jump(mut c, .JumpTrue, done)
   emit_one(mut c, .IteratorClose, iterator)
@@ -80,6 +82,11 @@ priv fn store_array(mut c: Compiler, pattern: ichor.syntax.Node, source: u16, de
   emit_one(mut c, .Throw, thrown)
   patch(mut c, finished)
   release(mut c, top)
+}
+
+priv fn is_direct(c: Compiler, target: u32, declares: bool) -> bool {
+  if node(c, target).kind == .Identifier { return !is_dynamic(c, target) }
+  declares || is_plain_target(node(c, target).kind)
 }
 
 priv fn is_plain_target(kind: ichor.syntax.NodeKind) -> bool {
@@ -129,7 +136,7 @@ priv fn store_object(mut c: Compiler, pattern: ichor.syntax.Node, source: u16, d
     if rest { emit(mut c, .ArrayPush, excluded, key, 0) }
     let element = node(c, property.b)
     let target = if element.kind == .AssignPattern { element.a } else { property.b }
-    let simple = declares || is_plain_target(node(c, target).kind)
+    let simple = is_direct(c, target, declares)
     let place = if simple { Place.None } else { open_place(mut c, target)? }
     emit(mut c, .GetIndex, value, source, key)
     if element.kind == .AssignPattern { apply_default(mut c, element, value)? }
@@ -160,6 +167,7 @@ priv enum Place {
   None
   Name { id: u32 }
   Scoped { object: u16, id: u32 }
+  Global { known: u16, id: u32 }
   Property { object: u16, key: u16 }
   Index { object: u16, key: u16 }
   Private { object: u16, key: u16 }
@@ -211,7 +219,6 @@ priv fn constant_text(mut c: Compiler, text: str) -> u16 {
 }
 
 priv fn super_base(mut c: Compiler, target: ichor.syntax.Node, base: u16) fails { CompileError } {
-  load_variable(mut c, base, current_home(c))
   load_this(mut c, base + 1)
   if target.kind == .Index {
     expression(mut c, target.b, base + 2)?
@@ -219,6 +226,8 @@ priv fn super_base(mut c: Compiler, target: ichor.syntax.Node, base: u16) fails 
     let name = atom_string(mut c, node(c, target.b).a)
     load_constant(mut c, base + 2, name)
   }
+  load_variable(mut c, base, current_home(c))
+  emit_one(mut c, .SuperBase, base)
 }
 
 priv fn load_place(mut c: Compiler, place: Place, target: u16) {
@@ -226,6 +235,7 @@ priv fn load_place(mut c: Compiler, place: Place, target: u16) {
     .None => {}
     .Name(id) => load_name(mut c, id, target)
     .Scoped { object, id } => load_scoped(mut c, id, object, target)
+    .Global { id, .. } => load_name(mut c, id, target)
     .Property { object, key } => emit(mut c, .GetProperty, target, object, key)
     .Index { object, key } => {
       emit_one(mut c, .RequireObject, object)
@@ -242,6 +252,11 @@ priv fn store_place(mut c: Compiler, place: Place, source: u16) {
     .None => {}
     .Name(id) => assign_name(mut c, id, source)
     .Scoped { object, id } => store_scoped(mut c, id, object, source)
+    .Global { known, id } => {
+      let key = atom_index(mut c, node(c, id).a)
+      emit(mut c, .CheckResolved, known, key, 0)
+      assign_name(mut c, id, source)
+    }
     .Property { object, key } => emit(mut c, .SetProperty, object, key, source)
     .Index { object, key } => emit(mut c, .SetIndex, object, key, source)
     .Private { object, key } => emit(mut c, .SetPrivate, object, key, source)

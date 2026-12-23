@@ -726,7 +726,9 @@ priv fn define_in_namespace(mut vm: Vm, object: u32, key: Key, descriptor: Descr
   if slot is .None { return false }
   let current = (slot ?? return false).value
   if descriptor.value is .Some(value) && !same_value(mut vm, value, current) { return false }
-  is_compatible(mut vm, false, descriptor, slot)
+  let kept = WRITABLE | ENUMERABLE
+  let accessor = descriptor.getter is .Some(_) || descriptor.setter is .Some(_)
+  !accessor && descriptor.flags & CONFIGURABLE == 0 && descriptor.mask & kept & ~descriptor.flags == 0
 }
 
 priv fn mark_modules(mut vm: Vm, mut m: Marker) {

@@ -306,6 +306,7 @@ priv fn power(base: f64, exponent: f64) -> f64 {
 }
 
 priv fn remainder(left: f64, right: f64) -> f64 {
+  if left != left || right != right { return std.f64.NAN }
   if right != 0.0 && !right.is_finite() && left.is_finite() { return left }
   if left == 0.0 && right != 0.0 && right == right { return left }
   let result = left % right

@@ -261,7 +261,7 @@ priv fn object_property(mut c: Compiler, property: ichor.syntax.Node, result: u1
   }
   let key = node(c, property.a)
   let computed = property.has(ichor.syntax.FLAG_COMPUTED)
-  let method = property.op != .Init
+  let method = property.op != .Init || property.has(ichor.syntax.FLAG_METHOD)
   if !computed && !method && (key.kind == .Identifier || key.kind == .String) {
     if key.a == ichor.syntax.ATOM_PROTO && !property.has(ichor.syntax.FLAG_SHORTHAND) {
       let value = operand(mut c, property.b)?
@@ -522,6 +522,13 @@ priv fn logical(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { Comp
   release(mut c, top)
 }
 
+priv fn is_settled(c: Compiler, id: u32) -> bool {
+  match node(c, id).kind {
+    .Number | .String | .Boolean | .Null | .This | .Regex | .Identifier | .FunctionExpression | .Arrow => true
+    _ => false
+  }
+}
+
 priv fn assign(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { CompileError } {
   let left = node(c, e.a)
   let top = mark(c)
@@ -533,8 +540,15 @@ priv fn assign(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { Compi
       release(mut c, top)
       return
     }
-    let place = open_place(mut c, e.a)?
-    let name = if left.kind == .Identifier { left.a } else { 0 }
+    let place = if left.kind == .Identifier && c.states[state(c)].code.strict && locate(mut c, variable_of(c, e.a)) is .Global && !is_dynamic(c, e.a) && !is_settled(c, e.b) {
+      let known = allocate(mut c)
+      let key = atom_index(mut c, left.a)
+      emit(mut c, .ResolveGlobal, known, key, 0)
+      Place.Global { known, id: e.a }
+    } else {
+      open_place(mut c, e.a)?
+    }
+    let name = if left.kind == .Identifier && !left.has(ichor.syntax.FLAG_PARENTHESIZED) { left.a } else { 0 }
     let value = if is_anonymous_function(c, e.b) {
       let value = allocate(mut c)
       named_expression(mut c, e.b, value, name)?
@@ -560,7 +574,7 @@ priv fn assign(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { Compi
     } else {
       jump(mut c, logical_jump(e.op), value)
     }
-    named_expression(mut c, e.b, value, if left.kind == .Identifier { left.a } else { 0 })?
+    named_expression(mut c, e.b, value, if left.kind == .Identifier && !left.has(ichor.syntax.FLAG_PARENTHESIZED) { left.a } else { 0 })?
     store_place(mut c, place, value)
     patch(mut c, end)
   } else {
@@ -682,6 +696,8 @@ priv fn call(mut c: Compiler, id: u32, e: ichor.syntax.Node, target: u16) fails 
     super_call(mut c, e, target)?
     return
   }
+  let at = state(c)
+  let tail = std.mem.replace(mut c.states[at].tail, false)
   let top = mark(c)
   let base = allocate_many(mut c, 2)
   callee(mut c, e.a, base)?
@@ -692,6 +708,7 @@ priv fn call(mut c: Compiler, id: u32, e: ichor.syntax.Node, target: u16) fails 
   let amount = (mark(c) - base.to_u32() - 2).to_u16()
   let evaluates = e.kind == .Call && function.kind == .Identifier && function.a == ichor.syntax.ATOM_EVAL && !e.has(ichor.syntax.FLAG_OPTIONAL)
   if !evaluates {
+    if tail && !spread { emit(mut c, .TailCall, target, base, amount) }
     emit(mut c, if spread { .CallSpread } else { .Call }, target, base, amount)
     release(mut c, top)
     return
@@ -702,6 +719,7 @@ priv fn call(mut c: Compiler, id: u32, e: ichor.syntax.Node, target: u16) fails 
   let end = jump(mut c, .Jump, 0)
   patch(mut c, other)
   note_callee(mut c, function.span)
+  if tail && !spread { emit(mut c, .TailCall, target, base, amount) }
   emit(mut c, if spread { .CallSpread } else { .Call }, target, base, amount)
   patch(mut c, end)
   release(mut c, top)

@@ -175,7 +175,7 @@ pub fn Heap.own_property(heap: Heap, object: u32, key: Key) -> Option<Slot> {
     let index = key.id().to_u64()
     if index < heap.objects[id].elements.len() {
       let value = heap.objects[id].elements[index]
-      if value != HOLE { return .Some(Slot { value, flags: DEFAULT_FLAGS }) }
+      if value != HOLE { return .Some(Slot { value: heap.unwrap(value), flags: DEFAULT_FLAGS }) }
     }
     if !heap.objects[id].indexed { return .None }
   }
@@ -183,7 +183,21 @@ pub fn Heap.own_property(heap: Heap, object: u32, key: Key) -> Option<Slot> {
   let slot = heap.shapes[shape].find(key)
   if slot == NOT_FOUND { return .None }
   let flags = heap.shapes[shape].properties[slot.to_u64()].flags
-  .Some(Slot { value: heap.objects[id].slots[slot.to_u64()], flags })
+  .Some(Slot { value: heap.unwrap(heap.objects[id].slots[slot.to_u64()]), flags })
+}
+
+pub fn Heap.unwrap(heap: Heap, value: Value) -> Value { if value.is_cell() { heap.cells[value.id().to_u64()] } else { value } }
+
+pub fn Heap.unmap(mut heap: Heap, object: u32, key: Key) {
+  if !key.is_index() { return }
+  let id = object.to_u64()
+  let index = key.id().to_u64()
+  if index < heap.objects[id].elements.len() {
+    heap.objects[id].elements[index] = heap.unwrap(heap.objects[id].elements[index])
+    return
+  }
+  let slot = heap.shapes[heap.objects[id].shape.to_u64()].find(key)
+  if slot != NOT_FOUND { heap.objects[id].slots[slot.to_u64()] = heap.unwrap(heap.objects[id].slots[slot.to_u64()]) }
 }
 
 pub fn Heap.define(mut heap: Heap, object: u32, key: Key, value: Value, flags: u8) {
@@ -193,7 +207,8 @@ pub fn Heap.define(mut heap: Heap, object: u32, key: Key, value: Value, flags: u
   let slot = heap.shapes[shape.to_u64()].find(key)
   if slot != NOT_FOUND {
     heap.set_flags(object, slot, flags)
-    heap.objects[id].slots[slot.to_u64()] = value
+    let old = heap.objects[id].slots[slot.to_u64()]
+    if old.is_cell() && !value.is_cell() { heap.cells[old.id().to_u64()] = value } else { heap.objects[id].slots[slot.to_u64()] = value }
     return
   }
   let next = heap.extend_shape(shape, key, flags)
@@ -206,7 +221,8 @@ priv fn define_element(mut heap: Heap, id: u64, index: u64, value: Value, flags:
   let length = heap.objects[id].elements.len()
   if flags == DEFAULT_FLAGS && !heap.objects[id].indexed && index <= length + DENSE_GAP {
     if index < length {
-      heap.objects[id].elements[index] = value
+      let old = heap.objects[id].elements[index]
+      if old.is_cell() && !value.is_cell() { heap.cells[old.id().to_u64()] = value } else { heap.objects[id].elements[index] = value }
     } else {
       while heap.objects[id].elements.len() < index { heap.objects[id].elements.push(HOLE) }
       heap.objects[id].elements.push(value)

@@ -379,14 +379,14 @@ priv fn enter_closure(mut vm: Vm, call: Call, landing: Landing) -> bool fails { 
   let base = vm.top
   let registers = vm.program.codes[code].registers.to_u64()
   ensure(mut vm, base + registers + 1)
+  let extra: Vec<Value> = []
+  if vm.program.codes[code].variadic {
+    for i in 0..call.count { extra.push(vm.stack[call.start + i]) }
+  }
   vm.stack[base] = receiver
   let parameters = vm.program.codes[code].parameters.to_u64()
   for i in 0..parameters {
     vm.stack[base + 1 + i] = if i < call.count { vm.stack[call.start + i] } else { UNDEFINED }
-  }
-  let extra: Vec<Value> = []
-  if vm.program.codes[code].variadic {
-    for i in 0..call.count { extra.push(vm.stack[call.start + i]) }
   }
   let coroutine: u32 = if vm.program.codes[code].asynchronous && !vm.program.codes[code].generator {
     let promise = new_promise(mut vm)

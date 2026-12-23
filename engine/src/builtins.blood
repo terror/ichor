@@ -234,7 +234,13 @@ priv fn function_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   source.push("\n) {\n")
   if count > 0 { source.push(std.text.from_utf8_lossy(to_utf8(mut vm, argument(vm, call, count - 1))?)) }
   source.push("\n})")
-  evaluate(mut vm, source)?
+  let function = evaluate(mut vm, source)?
+  if call.target != UNDEFINED && call.target != call.callee {
+    let id = function.id().to_u64()
+    let fallback = vm.heap.objects[id].prototype
+    vm.heap.objects[id].prototype = prototype_from(mut vm, call.target, fallback)?
+  }
+  function
 }
 
 priv fn reflect_construct(mut vm: Vm, call: Call) -> Value fails { Throw } {

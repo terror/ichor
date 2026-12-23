@@ -40,6 +40,7 @@ priv struct Control {
   continues: Vec<u64> = []
   register: u16 = 0
   asynchronous: bool = false
+  checked: bool = false
   gaps: Vec<u64> = []
   exits: Vec<Exit> = []
 }
@@ -60,6 +61,7 @@ priv struct FunctionState {
   target_variable: u32
   completion: u16
   initializer: bool = false
+  tail: bool = false
 }
 
 priv struct PrivateNames { names: Map<u32, u32> }
@@ -144,6 +146,11 @@ priv fn declaration_ends(tree: ichor.syntax.Tree) -> Map<u32, u32> {
   for node in tree.nodes {
     match node.kind {
       .Declarator => mark_ends(tree, mut ends, node.a, node.span.end)
+      .FunctionDeclaration | .FunctionExpression | .Arrow => {
+        for parameter in tree.list(node.b) {
+          if tree.node(parameter).kind != .Identifier { mark_ends(tree, mut ends, parameter, tree.node(parameter).span.end) }
+        }
+      }
       .ClassDeclaration | .ClassExpression => {
         if node.a != 0 { ends.insert(node.a, node.span.end) }
       }
@@ -451,7 +458,7 @@ priv fn may_be_uninitialized(mut c: Compiler, id: u32, variable: u32) -> bool {
   if !is_lexical(info.kind) && info.kind != .Parameter { return false }
   let scope = c.scopes.scopes[info.scope.to_u64()]
   if info.kind == .Parameter && !(locate(mut c, variable) is .Captured(_)) {
-    return node(c, id).span.start < node(c, info.node).span.start
+    return node(c, id).span.start < declaration_end(c, info.node)
   }
   if info.kind == .Parameter { return scope_of(c, node(c, scope.node).c) != 0 }
   if locate(mut c, variable) is .Captured(_) { return true }

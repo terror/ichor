@@ -111,7 +111,7 @@ priv fn statement(mut c: Compiler, id: u32) fails { CompileError } {
     .Break | .Continue => jump_statement(mut c, s)
     .Return => {
       let register = allocate(mut c)
-      if s.a == 0 { emit_one(mut c, .Undefined, register) } else { expression(mut c, s.a, register)? }
+      if s.a == 0 { emit_one(mut c, .Undefined, register) } else if can_replace(c) { tail_expression(mut c, s.a, register)? } else { expression(mut c, s.a, register)? }
       let at = state(c)
       if s.a != 0 && c.states[at].code.generator && c.states[at].code.asynchronous { emit_one(mut c, .Await, register) }
       leave(mut c, Exit { kind: .Return, control: 0 }, register)
@@ -131,6 +131,54 @@ priv fn statement(mut c: Compiler, id: u32) fails { CompileError } {
     _ => unsupported<()>(s, "This syntax is not supported yet")?
   }
   release_statement(mut c, s, top)
+}
+
+priv fn can_replace(c: Compiler) -> bool {
+  let at = state(c)
+  if !c.states[at].code.strict || c.states[at].code.generator || c.states[at].code.asynchronous { return false }
+  if c.states[at].code.kind == .Class || c.states[at].code.kind == .DerivedClass { return false }
+  for control in c.states[at].controls {
+    if control.kind != .Target { return false }
+  }
+  true
+}
+
+priv fn tail_expression(mut c: Compiler, id: u32, target: u16) fails { CompileError } {
+  let e = node(c, id)
+  match e.kind {
+    .Call | .TaggedTemplate => {
+      let at = state(c)
+      c.states[at].tail = true
+      call(mut c, id, e, target)?
+    }
+    .Conditional => {
+      let otherwise = branch(mut c, e.a, false)?
+      tail_expression(mut c, e.b, target)?
+      let end = jump(mut c, .Jump, 0)
+      patch_here(mut c, otherwise)
+      tail_expression(mut c, e.c, target)?
+      patch(mut c, end)
+    }
+    .Sequence => {
+      let total = count(c, e.a)
+      for i in 0..total - 1 { effect(mut c, item(c, e.a, i))? }
+      tail_expression(mut c, item(c, e.a, total - 1), target)?
+    }
+    .Logical => {
+      expression(mut c, e.a, target)?
+      let end = if e.op == .Coalesce {
+        let missing = jump(mut c, .JumpNullish, target)
+        let end = jump(mut c, .Jump, 0)
+        patch(mut c, missing)
+        end
+      } else {
+        jump(mut c, logical_jump(e.op), target)
+      }
+      tail_expression(mut c, e.b, target)?
+      patch(mut c, end)
+    }
+    _ => expression(mut c, id, target)?
+  }
 }
 
 priv fn release_statement(mut c: Compiler, s: ichor.syntax.Node, top: u32) {
@@ -336,8 +384,10 @@ priv fn leave(mut c: Compiler, exit: Exit, value: u16) {
       .Iterator => {
         if exit.kind == .Continue && i == exit.control + 1 { continue }
         let asynchronous = c.states[at].controls[i].asynchronous
+        let skip: Option<u64> = if c.states[at].controls[i].checked { .Some(jump(mut c, .JumpTrue, register + 2)) } else { .None }
         emit_one(mut c, .True, register + 2)
         close_iterator(mut c, register, asynchronous)
+        if skip is .Some(skip) { patch(mut c, skip) }
       }
       .Finally => {
         let index = c.states[at].controls[i].exits.len()
@@ -598,6 +648,6 @@ priv fn try_catch(mut c: Compiler, s: ichor.syntax.Node) fails { CompileError } 
   reset_completion(mut c)
   open_scope(mut c, scope_of(c, s.b))
   if clause.a != 0 { store_target(mut c, clause.a, thrown, true)? }
-  statements(mut c, node(c, clause.b).a)?
+  statement(mut c, clause.b)?
   patch(mut c, end)
 }
