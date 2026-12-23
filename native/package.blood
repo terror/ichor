@@ -2,7 +2,7 @@ Package {
   name: "ichor.native"
   version: "0.1.0"
   src: "src"
-  deps: [Dep { name: "ichor", caps: [] }]
+  deps: [Dep { name: "ichor", caps: [] }, Dep { name: "ichor.jit", caps: [] }]
   caps: []
   ffi: Ffi { symbols: ["@indirect", "__clear_cache", "getpagesize", "ichor_compute", "memcpy", "memset", "mmap", "mprotect", "munmap", "pthread_jit_write_protect_np", "sys_icache_invalidate"] }
 }

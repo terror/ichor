@@ -82,9 +82,10 @@ priv const MOST_REGEX_STEPS: u64 = 1200
 priv const MOST_SEARCH_SLOTS: u64 = 500
 priv const MOST_WIDE_RANGES: u64 = 40
 
-priv fn build_search(regex: Regex, wide: bool) -> Option<SearchCode> {
+priv fn build_search(platform: ichor.jit.Platform, regex: Regex, wide: bool) -> Option<SearchCode> {
   if regex.flags.unicode || regex.flags.unicode_sets || regex.steps.len() > MOST_REGEX_STEPS || regex.slots.to_u64() > MOST_SEARCH_SLOTS { return .None }
-  let a = ichor.jit.Assembler.new()
+  let a = ichor.jit.Assembler.new(platform, search_registers())
+  a.wrap(5)
   let backtrack = a.label()
   let restore = a.label()
   let quit = a.label()
@@ -110,6 +111,7 @@ priv fn build_search(regex: Regex, wide: bool) -> Option<SearchCode> {
   let needed = s.find_alive(regex)
   if !s.alive[0] {
     s.a.emit(RETURN)
+    if !s.a.finish() { return .None }
     return .Some(SearchCode { code: s.a.bytes(), slots: s.slots })
   }
   let begin = s.a.label()
@@ -171,6 +173,7 @@ priv fn build_search(regex: Regex, wide: bool) -> Option<SearchCode> {
   s.a.immediate(STORE, 9, 0, 4)
   s.a.bind(leave)
   s.a.emit(RETURN)
+  s.a.begin_data()
   for table in s.tables {
     s.a.bind(table.label)
     for i in 0u64..64 {

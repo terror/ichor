@@ -1,0 +1,1207 @@
+namespace ichor.jit
+
+@derive(Copy)
+pub enum Place {
+  Unused
+  Register(u32)
+  Slot(u32)
+  Constant(u64)
+  Fixed { slot: u32, value: u64 }
+}
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum Flags { Unreached, Unknown, Compared, Summed, Matched, Ordered, Swapped }
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum SiteKind { Jump, Branch, Address, Outside }
+
+@derive(Copy)
+priv struct Site {
+  at: u32
+  kind: SiteKind
+  target: u64
+  fixed: bool
+}
+
+priv struct Lowering {
+  e: Encoder = Encoder {}
+  registers: Vec<Place>
+  convention: Convention
+  starts: Vec<u32> = []
+  settled: Vec<Flags> = []
+  arrivals: Vec<Flags> = []
+  needed: Vec<bool> = []
+  links: Vec<u32> = []
+  bound: Vec<bool> = []
+  locals: Vec<u32> = []
+  sites: Vec<Site> = []
+  flags: Flags = .Unknown
+  base: i32 = 8
+  arm: Option<u64> = .None
+  operand: u64 = 0
+  skip: u64 = 0
+  at: u64 = 0
+  refused: bool = false
+}
+
+priv const ENTER: u32 = 1
+priv const LEAVE: u32 = 2
+priv const INVOKE: u32 = 3
+priv const WRAP: u32 = 4
+priv const OPEN_ARM: u32 = 5
+priv const CLOSE_ARM: u32 = 6
+priv const AWAY: u32 = 7
+priv const COMPUTE: u32 = 8
+priv const ARGUMENT: u32 = 9
+priv const LAST_MARK: u32 = 9
+
+priv const ARM_BYTES: u64 = 32
+priv const NEAR: i64 = 120
+priv const OVERFLOWS: u32 = 0
+priv const BELOW: u32 = 2
+priv const NOT_BELOW: u32 = 3
+priv const EQUAL: u32 = 4
+priv const NOT_EQUAL: u32 = 5
+priv const NOT_ABOVE: u32 = 6
+priv const ABOVE: u32 = 7
+priv const UNORDERED: u32 = 10
+priv const PARITY_CLEAR: u32 = 11
+priv const NOT_OVERFLOWS: u32 = 1
+
+priv fn field(word: u32, from: u32, count: u32) -> u32 { word >> from & (1u32 << count) - 1 }
+
+priv fn consumes(word: u32) -> bool { word & 0xff00_0010 == 0x5400_0000 || word & 0x7fe0_0c00 == 0x1a80_0000 || word & 0x7fe0_0c00 == 0x1a80_0400 }
+
+priv fn compares_doubles(word: u32) -> bool { word & 0xffe0_fc17 == 0x1e60_2000 }
+
+priv fn sets(word: u32) -> bool { word & 0x3f00_0000 == 0x3100_0000 || word & 0x3f00_0000 == 0x2b00_0000 || compares_doubles(word) || word & 0xffff_fc00 == 0x1e7e_0000 }
+
+priv fn ends(word: u32) -> bool { word <= LAST_MARK || word & 0xfc00_0000 == 0x1400_0000 || word & 0xff9f_fc1f == 0xd61f_0000 }
+
+priv fn meet(left: Flags, right: Flags) -> Flags { if left == .Unreached { right } else if right == .Unreached || left == right { left } else { .Unknown } }
+
+priv fn fits(value: u64) -> bool { value <= 0x7fff_ffff || value >= 0xffff_ffff_8000_0000 }
+
+priv fn condition_of(code: u32) -> Option<Condition> {
+  let conditions: [Condition; 14] = [.Equal, .NotEqual, .HigherSame, .Lower, .Minus, .Plus, .Overflow, .NoOverflow, .Higher, .LowerSame, .GreaterEqual, .Less, .Greater, .LessEqual]
+  if code < 14 { .Some(conditions[code.to_u64()]) } else { .None }
+}
+
+priv fn prefers_swap(condition: Condition) -> bool { condition == .Minus || condition == .Plus || condition == .Higher || condition == .LowerSame }
+
+priv fn integer_code(condition: Condition) -> u32 {
+  match condition {
+    .Overflow => OVERFLOWS
+    .NoOverflow => NOT_OVERFLOWS
+    .Lower => BELOW
+    .HigherSame => NOT_BELOW
+    .Equal => EQUAL
+    .NotEqual => NOT_EQUAL
+    .LowerSame => NOT_ABOVE
+    .Higher => ABOVE
+    .Minus => 8
+    .Plus => 9
+    .Less => 12
+    .GreaterEqual => 13
+    .LessEqual => 14
+    .Greater => 15
+  }
+}
+
+priv fn single_code(flags: Flags, condition: Condition) -> Option<u32> {
+  match flags {
+    .Compared => .Some(integer_code(condition))
+    .Summed => if condition == .Lower || condition == .HigherSame || condition == .Higher || condition == .LowerSame { .None } else { .Some(integer_code(condition)) }
+    .Matched => if condition == .Equal || condition == .NotEqual { .Some(integer_code(condition)) } else { .None }
+    .Ordered | .Swapped => match condition {
+      .Overflow => .Some(UNORDERED)
+      .NoOverflow => .Some(PARITY_CLEAR)
+      .Greater if flags == .Ordered => .Some(ABOVE)
+      .GreaterEqual if flags == .Ordered => .Some(NOT_BELOW)
+      .Less if flags == .Ordered => .Some(BELOW)
+      .LessEqual if flags == .Ordered => .Some(NOT_ABOVE)
+      .Minus if flags == .Swapped => .Some(ABOVE)
+      .Plus if flags == .Swapped => .Some(NOT_ABOVE)
+      .LowerSame if flags == .Swapped => .Some(NOT_BELOW)
+      .Higher if flags == .Swapped => .Some(BELOW)
+      _ => .None
+    }
+    .Unreached | .Unknown => .None
+  }
+}
+
+priv fn mask_of_bits(word: u32) -> Option<u32> {
+  let rotation = field(word, 16, 6)
+  let sizes = field(word, 10, 6)
+  if field(word, 22, 1) != 0 || rotation >= 32 || sizes >= 31 { return .None }
+  let ones = (1u32 << (sizes + 1)) - 1
+  .Some(ones.rotate_right(rotation))
+}
+
+priv fn double_of_bits(small: u32) -> u64 {
+  let sign = (small >> 7).to_u64() << 63
+  let high: u64 = if small & 0x40 != 0 { 0x3fc0_0000_0000_0000 } else { 0x4000_0000_0000_0000 }
+  sign | high | (small & 0x3f).to_u64() << 48
+}
+
+priv fn Lowering.refuse(mut l: Lowering) { l.refused = true }
+
+priv fn Lowering.place(l: Lowering, register: u32) -> Place { if register < 31 { l.registers[register.to_u64()] } else { .Constant(0) } }
+
+priv fn Lowering.slot(l: Lowering, slot: u32) -> Operand { Operand.at(RSP, l.base + slot.to_i32() * 8) }
+
+priv fn Lowering.memory(l: Lowering, register: u32) -> Option<Operand> {
+  match l.place(register) {
+    .Slot(slot) => .Some(l.slot(slot))
+    .Fixed { slot, .. } => .Some(l.slot(slot))
+    _ => .None
+  }
+}
+
+priv fn Lowering.physical(l: Lowering, register: u32) -> Option<u32> { if l.place(register) is .Register(physical) { .Some(physical) } else { .None } }
+
+priv fn Lowering.known(l: Lowering, register: u32) -> Option<u64> {
+  match l.place(register) {
+    .Constant(value) => .Some(value)
+    .Fixed { value, .. } => .Some(value)
+    _ => .None
+  }
+}
+
+priv fn Lowering.fetch(mut l: Lowering, register: u32, spare: u32) -> u32 {
+  match l.place(register) {
+    .Register(physical) => return physical
+    .Constant(value) => l.e.constant(spare, value)
+    .Slot(slot) => {
+      let source = l.slot(slot)
+      l.e.instruction(MOVE_FROM, true, spare, source)
+    }
+    .Fixed { slot, .. } => {
+      let source = l.slot(slot)
+      l.e.instruction(MOVE_FROM, true, spare, source)
+    }
+    .Unused => l.refuse()
+  }
+  spare
+}
+
+priv fn Lowering.source(mut l: Lowering, register: u32, spare: u32) -> Operand {
+  if l.memory(register) is .Some(operand) { return operand }
+  Operand.of(l.fetch(register, spare))
+}
+
+priv fn Lowering.target(mut l: Lowering, register: u32) -> u32 {
+  match l.place(register) {
+    .Register(physical) => physical
+    .Slot(_) => RAX
+    _ => {
+      l.refuse()
+      RAX
+    }
+  }
+}
+
+priv fn Lowering.keep(mut l: Lowering, register: u32) {
+  if l.place(register) is .Slot(slot) {
+    let target = l.slot(slot)
+    l.e.instruction(MOVE_INTO, true, RAX, target)
+  }
+}
+
+priv fn Lowering.bring(mut l: Lowering, target: u32, register: u32) {
+  let held = l.fetch(register, target)
+  if held != target { l.e.move_between(true, target, held) }
+}
+
+priv fn Lowering.real(mut l: Lowering, register: u32) -> u32 {
+  if register < 8 { return register }
+  if register >= 16 && register < 23 { return register - 8 }
+  l.refuse()
+  0
+}
+
+priv fn Lowering.needs_flags(l: Lowering) -> bool { l.needed[l.at + 1] }
+
+priv fn Lowering.clobber(mut l: Lowering) { l.flags = .Unknown }
+
+priv fn Lowering.site(mut l: Lowering, kind: SiteKind, target: u64) {
+  l.sites.push(Site { at: l.e.bytes.len().to_u32(), kind, target, fixed: !(l.arm is .None) })
+  l.e.word(0)
+}
+
+priv fn Lowering.reach(mut l: Lowering, label: u32, labels: Vec<u32>) {
+  let target = labels[label.to_u64()]
+  if target == UNBOUND {
+    l.refuse()
+    return
+  }
+  let target = target.to_u64()
+  if target > l.at { l.arrivals[target] = meet(l.arrivals[target], l.flags) } else if l.needed[target] && l.settled[target] != l.flags { l.refuse() }
+}
+
+priv fn Lowering.jump_if(mut l: Lowering, code: u32, target: u64) {
+  l.e.byte(0x0f)
+  l.e.byte(0x80 | code)
+  l.site(.Branch, target)
+}
+
+priv fn Lowering.hop(mut l: Lowering, opcode: u32) -> u64 {
+  l.e.byte(opcode)
+  l.e.byte(0)
+  l.e.bytes.len()
+}
+
+priv fn Lowering.land(mut l: Lowering, hop: u64) {
+  let distance = l.e.bytes.len() - hop
+  if distance > 127 { l.refuse() } else { l.e.bytes[hop - 1] = distance.to_u8() }
+}
+
+priv fn local_target(index: u64) -> u64 { 1 << 32 | index }
+
+priv fn Lowering.branch(mut l: Lowering, condition: Condition, label: u32, labels: Vec<u32>) {
+  l.reach(label, labels)
+  let target = label.to_u64()
+  if single_code(l.flags, condition) is .Some(code) {
+    l.jump_if(code, target)
+    return
+  }
+  if l.flags != .Ordered && l.flags != .Swapped || condition != .Equal && condition != .NotEqual {
+    l.refuse()
+    return
+  }
+  if condition == .NotEqual {
+    l.jump_if(UNORDERED, target)
+    l.jump_if(NOT_EQUAL, target)
+    return
+  }
+  let over = local_target(l.locals.len())
+  l.locals.push(0)
+  l.jump_if(UNORDERED, over)
+  l.jump_if(EQUAL, target)
+  l.locals[(over & 0xffff_ffff)] = l.e.bytes.len().to_u32()
+}
+
+priv fn Lowering.move_shifted(mut l: Lowering, wide: bool, target: u32, source: u32, right: bool, amount: u32) {
+  if amount == 0 && !wide {
+    let operand = l.source(source, target)
+    l.e.instruction(MOVE_FROM, false, target, operand)
+    return
+  }
+  l.bring(target, source)
+  if amount == 0 { return }
+  if l.needs_flags() { l.refuse() }
+  l.e.shift(if right { SHIFT_RIGHT } else { SHIFT_LEFT }, wide, target, amount)
+  l.clobber()
+}
+
+priv fn Lowering.operate(mut l: Lowering, group: u32, wide: bool, target: u32, operand: Operand) { l.e.instruction(group << 3 | 3, wide, target, operand) }
+
+priv fn Lowering.combine(mut l: Lowering, group: u32, wide: bool, word: u32, setting: bool) {
+  let d = field(word, 0, 5)
+  let n = field(word, 5, 5)
+  let m = field(word, 16, 5)
+  let amount = field(word, 10, 6)
+  let right = field(word, 22, 2) == 1
+  if field(word, 22, 2) > 1 || !wide && amount > 31 {
+    l.refuse()
+    return
+  }
+  let target = l.target(d)
+  let live = !setting && l.needs_flags()
+  if n == 31 && group != AND_GROUP {
+    if setting && group == ADD_GROUP { l.refuse() }
+    l.move_shifted(wide, target, m, right, amount)
+    if group == SUBTRACT_GROUP {
+      if live { l.refuse() }
+      l.e.instruction(GROUP_UNARY, wide, 3, Operand.of(target))
+      l.clobber()
+    }
+    l.keep(d)
+    return
+  }
+  let given: Option<u64> = if amount == 0 && !(l.memory(m) is .None) { .None } else { l.known(m) }
+  if given is .Some(value) {
+    let value = if right { value >> amount } else { value << amount }
+    let value = if wide { value } else { (value & 0xffff_ffff).to_u32().to_i32().to_i64().to_u64() }
+    if live {
+      l.refuse()
+      return
+    }
+    if fits(value) {
+      l.bring(target, n)
+      l.e.arithmetic(group, wide, Operand.of(target), (value & 0xffff_ffff).to_u32().to_i32())
+    } else if group != SUBTRACT_GROUP && l.physical(n) != .Some(target) {
+      l.e.constant(target, value)
+      let other = l.source(n, RDX)
+      l.operate(group, wide, target, other)
+    } else {
+      l.e.constant(RDX, value)
+      l.bring(target, n)
+      l.operate(group, wide, target, Operand.of(RDX))
+    }
+    l.clobber()
+    l.keep(d)
+    return
+  }
+  let near = group == ADD_GROUP && !right && amount <= 3 && !setting
+  if near && (amount > 0 && wide || live || !(l.physical(n) is .None) && !(l.physical(m) is .None) && l.physical(n) != .Some(target) && l.physical(m) != .Some(target)) {
+    let base = l.fetch(n, RAX)
+    let index = l.fetch(m, RDX)
+    l.e.instruction(LOAD_ADDRESS, wide, target, Operand.indexed(base, index, amount))
+    l.keep(d)
+    return
+  }
+  if live {
+    l.refuse()
+    return
+  }
+  let source = if amount == 0 { l.source(m, RDX) } else {
+    l.move_shifted(wide, RDX, m, right, amount)
+    Operand.of(RDX)
+  }
+  if amount == 0 && l.physical(m) == .Some(target) && l.physical(n) != .Some(target) {
+    if group == SUBTRACT_GROUP {
+      l.bring(RAX, n)
+      l.operate(group, wide, RAX, source)
+      l.e.move_between(true, target, RAX)
+    } else {
+      let other = l.source(n, RAX)
+      l.operate(group, wide, target, other)
+    }
+  } else {
+    l.bring(target, n)
+    l.operate(group, wide, target, source)
+  }
+  l.clobber()
+  l.keep(d)
+}
+
+priv fn Lowering.compare(mut l: Lowering, wide: bool, n: u32, m: u32) {
+  let given: Option<u64> = if l.memory(m) is .None { l.known(m) } else { .None }
+  if given is .Some(value) {
+    l.compare_value(wide, n, value)
+    return
+  }
+  if l.physical(m) is .Some(physical) {
+    let left = l.source(n, RAX)
+    l.e.instruction(COMPARE_GROUP << 3 | 1, wide, physical, left)
+  } else {
+    let left = l.fetch(n, RAX)
+    let right = l.source(m, RDX)
+    l.operate(COMPARE_GROUP, wide, left, right)
+  }
+  l.flags = .Compared
+}
+
+priv fn Lowering.compare_value(mut l: Lowering, wide: bool, n: u32, value: u64) {
+  let value = if wide { value } else { (value & 0xffff_ffff).to_u32().to_i32().to_i64().to_u64() }
+  let left = l.source(n, RAX)
+  if value == 0 && l.physical(n) is .Some(physical) { l.e.instruction(TEST, wide, physical, left) } else if fits(value) { l.e.arithmetic(COMPARE_GROUP, wide, left, (value & 0xffff_ffff).to_u32().to_i32()) } else {
+    l.e.constant(RDX, value)
+    l.e.instruction(COMPARE_GROUP << 3 | 1, wide, RDX, left)
+  }
+  l.flags = .Compared
+}
+
+priv fn Lowering.add_immediate(mut l: Lowering, word: u32) {
+  let wide = word >> 31 == 1
+  let subtracts = field(word, 30, 1) == 1
+  let setting = field(word, 29, 1) == 1
+  let d = field(word, 0, 5)
+  let n = field(word, 5, 5)
+  let value = field(word, 10, 12) << field(word, 22, 1) * 12
+  if field(word, 23, 1) != 0 || n == 31 || setting != (d == 31) {
+    l.refuse()
+    return
+  }
+  if setting {
+    if subtracts { l.compare_value(wide, n, value.to_u64()) } else {
+      l.compare_value(wide, n, 0u64.wrapping_sub(value.to_u64()))
+      l.flags = if value == 0 { .Unknown } else { .Matched }
+    }
+    return
+  }
+  let amount = if subtracts { 0i32 - value.to_i32() } else { value.to_i32() }
+  if wide && !subtracts && l.known(n) is .Some(known) {
+    let target = l.target(d)
+    l.e.constant(target, known.wrapping_add(value.to_u64()))
+    l.keep(d)
+    return
+  }
+  if wide && d == n && !l.needs_flags() && l.memory(d) is .Some(operand) {
+    if l.known(d) is .Some(_) { l.refuse() }
+    l.e.arithmetic(if subtracts { SUBTRACT_GROUP } else { ADD_GROUP }, true, operand, value.to_i32())
+    l.clobber()
+    return
+  }
+  let target = l.target(d)
+  let base = l.fetch(n, target)
+  if value == 0 { if !wide || base != target { l.e.move_between(wide, target, base) } } else if base == target && !l.needs_flags() {
+    l.e.arithmetic(if subtracts { SUBTRACT_GROUP } else { ADD_GROUP }, wide, Operand.of(target), value.to_i32())
+    l.clobber()
+  } else { l.e.instruction(LOAD_ADDRESS, wide, target, Operand.at(base, amount)) }
+  l.keep(d)
+}
+
+priv fn Lowering.add_register(mut l: Lowering, word: u32) {
+  let wide = word >> 31 == 1
+  let subtracts = field(word, 30, 1) == 1
+  let setting = field(word, 29, 1) == 1
+  let n = field(word, 5, 5)
+  let m = field(word, 16, 5)
+  if setting && field(word, 0, 5) == 31 {
+    if !subtracts || field(word, 10, 6) != 0 || field(word, 22, 2) != 0 { l.refuse() }
+    l.compare(wide, n, m)
+    return
+  }
+  l.combine(if subtracts { SUBTRACT_GROUP } else { ADD_GROUP }, wide, word, setting)
+  if setting { l.flags = if subtracts { .Compared } else { .Summed } }
+}
+
+priv fn Lowering.logical(mut l: Lowering, word: u32) {
+  let wide = word >> 31 == 1
+  if word & 0xffe0_ffe0 == 0x2a20_03e0 {
+    let d = field(word, 0, 5)
+    let target = l.target(d)
+    l.bring(target, field(word, 16, 5))
+    l.e.instruction(GROUP_UNARY, false, 2, Operand.of(target))
+    l.keep(d)
+    return
+  }
+  if field(word, 21, 1) != 0 || field(word, 29, 2) == 3 {
+    l.refuse()
+    return
+  }
+  let groups: [u32; 3] = [AND_GROUP, OR_GROUP, XOR_GROUP]
+  l.combine(groups[field(word, 29, 2).to_u64()], wide, word, false)
+}
+
+priv fn Lowering.logical_immediate(mut l: Lowering, word: u32) {
+  let d = field(word, 0, 5)
+  let kind = field(word, 29, 3)
+  let mask = mask_of_bits(word)
+  if mask is .Some(mask) && kind < 2 && !l.needs_flags() {
+    let target = l.target(d)
+    l.bring(target, field(word, 5, 5))
+    l.e.arithmetic(if kind == 0 { AND_GROUP } else { OR_GROUP }, false, Operand.of(target), mask.to_i32())
+    l.clobber()
+    l.keep(d)
+  } else { l.refuse() }
+}
+
+priv fn Lowering.load_constant(mut l: Lowering, words: Vec<u32>, word: u32) {
+  let d = field(word, 0, 5)
+  let part = field(word, 5, 16).to_u64()
+  let shift = field(word, 21, 2).to_u64() * 16
+  let kind = field(word, 29, 3)
+  if kind == 4 || kind == 6 {
+    let value = if kind == 4 { ~(part << shift) } else {
+      let value = part << shift
+      while l.at + l.skip + 1 < words.len() && !l.bound[l.at + l.skip + 1] {
+        let next = words[l.at + l.skip + 1]
+        if next & 0xff80_001f != 0xf280_0000 | d { break }
+        let shift = field(next, 21, 2).to_u64() * 16
+        value = value & ~(0xffffu64 << shift) | field(next, 5, 16).to_u64() << shift
+        l.skip += 1
+      }
+      value
+    }
+    match l.place(d) {
+      .Constant(known) => { if known != value { l.refuse() } }
+      .Fixed { slot, value: known } => {
+        if known != value { l.refuse() }
+        l.e.constant(RAX, value)
+        let target = l.slot(slot)
+        l.e.instruction(MOVE_INTO, true, RAX, target)
+      }
+      _ => {
+        let target = l.target(d)
+        l.e.constant(target, value)
+        l.keep(d)
+      }
+    }
+    return
+  }
+  if kind != 7 || l.needs_flags() || l.known(d) is .Some(_) {
+    l.refuse()
+    return
+  }
+  let target = l.target(d)
+  l.bring(target, d)
+  l.e.constant(RDX, ~(0xffffu64 << shift))
+  l.operate(AND_GROUP, true, target, Operand.of(RDX))
+  if part != 0 {
+    l.e.constant(RDX, part << shift)
+    l.operate(OR_GROUP, true, target, Operand.of(RDX))
+  }
+  l.clobber()
+  l.keep(d)
+}
+
+priv fn Lowering.bit_field(mut l: Lowering, word: u32) {
+  let d = field(word, 0, 5)
+  let n = field(word, 5, 5)
+  let first = field(word, 16, 6)
+  let last = field(word, 10, 6)
+  let form = word >> 22
+  if l.needs_flags() {
+    l.refuse()
+    return
+  }
+  let target = l.target(d)
+  if form == 0x34d {
+    if last == 63 && first == 48 && l.memory(n) is .Some(operand) {
+      let high = Operand { offset: operand.offset + 6, ..operand }
+      l.e.instruction(EXTEND_SHORT, false, target, high)
+    } else if last == 63 { l.move_shifted(true, target, n, true, first) } else if last == 62 && first == 0 {
+      l.bring(target, n)
+      l.e.instruction(0x1ba, true, 6, Operand.of(target))
+      l.e.byte(63)
+    } else { l.refuse() }
+  } else if form == 0x14c && last == 31 && first < 32 { l.move_shifted(false, target, n, true, first) } else if form == 0x14c && last < 31 && first == last + 1 { l.move_shifted(false, target, n, false, 31 - last) } else if form == 0x4c && last == 31 && first < 32 {
+    let operand = l.source(n, target)
+    l.e.instruction(MOVE_FROM, false, target, operand)
+    if first > 0 { l.e.shift(SHIFT_SIGNED, false, target, first) }
+  } else { l.refuse() }
+  l.clobber()
+  l.keep(d)
+}
+
+priv fn Lowering.multiply(mut l: Lowering, word: u32) {
+  let d = field(word, 0, 5)
+  let a = field(word, 10, 5)
+  let n = field(word, 5, 5)
+  let m = field(word, 16, 5)
+  let form = word & 0xffe0_8000
+  let wide = word >> 31 == 1
+  if l.needs_flags() {
+    l.refuse()
+    return
+  }
+  let target = l.target(d)
+  if form == 0x9b20_0000 && a == 31 {
+    let left = l.source(n, RAX)
+    l.e.instruction(EXTEND_WORD_SIGNED, true, RAX, left)
+    let right = l.source(m, RDX)
+    l.e.instruction(EXTEND_WORD_SIGNED, true, RDX, right)
+    l.e.instruction(MULTIPLY, true, RAX, Operand.of(RDX))
+    l.e.move_between(true, target, RAX)
+  } else if form == 0x1b00_8000 {
+    l.bring(RDX, n)
+    let right = l.source(m, RAX)
+    l.e.instruction(MULTIPLY, false, RDX, right)
+    l.bring(RAX, a)
+    l.operate(SUBTRACT_GROUP, false, RAX, Operand.of(RDX))
+    l.e.move_between(false, target, RAX)
+  } else if form == 0x9b00_0000 || form == 0x1b00_0000 {
+    if l.known(m) is .Some(value) && fits(value) {
+      let left = l.source(n, RAX)
+      l.e.instruction(0x69, wide, RAX, left)
+      l.e.word((value & 0xffff_ffff).to_u32())
+    } else {
+      l.bring(RAX, n)
+      let right = l.source(m, RDX)
+      l.e.instruction(MULTIPLY, wide, RAX, right)
+    }
+    if a == 31 { l.e.move_between(wide, target, RAX) } else {
+      let base = l.fetch(a, RDX)
+      l.e.instruction(LOAD_ADDRESS, wide, target, Operand.indexed(base, RAX, 0))
+    }
+  } else { l.refuse() }
+  l.clobber()
+  l.keep(d)
+}
+
+priv fn Lowering.divide(mut l: Lowering, word: u32) {
+  let wide = word >> 31 == 1
+  let d = field(word, 0, 5)
+  let n = field(word, 5, 5)
+  let m = field(word, 16, 5)
+  let target = l.target(d)
+  if l.known(m) is .Some(value) {
+    if value == 0 || target == RAX {
+      l.refuse()
+      return
+    }
+    l.bring(RAX, n)
+    l.e.constant(target, value)
+    l.operate(XOR_GROUP, false, RDX, Operand.of(RDX))
+    l.e.instruction(GROUP_UNARY, wide, 6, Operand.of(target))
+  } else {
+    let divisor = l.source(m, RDX)
+    l.e.constant(RAX, 0)
+    l.e.arithmetic(COMPARE_GROUP, wide, divisor, 0)
+    let zero = l.hop(0x74)
+    l.bring(RAX, n)
+    l.operate(XOR_GROUP, false, RDX, Operand.of(RDX))
+    l.e.instruction(GROUP_UNARY, wide, 6, divisor)
+    l.land(zero)
+  }
+  l.e.move_between(wide, target, RAX)
+  l.clobber()
+  l.keep(d)
+}
+
+priv fn Lowering.two_sources(mut l: Lowering, word: u32) {
+  let form = word & 0xffe0_fc00
+  if form == 0x1ac0_0800 || form == 0x9ac0_0800 {
+    if l.needs_flags() { l.refuse() }
+    l.divide(word)
+    return
+  }
+  let opcode: u32 = if form == 0x1ac0_2000 { 0x1_02f7 } else if form == 0x1ac0_2400 { 0x3_02f7 } else if form == 0x1ac0_2800 { 0x2_02f7 } else { 0 }
+  if opcode == 0 {
+    l.refuse()
+    return
+  }
+  let d = field(word, 0, 5)
+  let target = l.target(d)
+  let count = l.fetch(field(word, 16, 5), RDX)
+  let source = l.source(field(word, 5, 5), RAX)
+  l.e.vector(opcode, false, target, count, source)
+  l.keep(d)
+}
+
+priv fn Lowering.select(mut l: Lowering, word: u32) {
+  let d = field(word, 0, 5)
+  let n = field(word, 5, 5)
+  let m = field(word, 16, 5)
+  let target = l.target(d)
+  let condition = condition_of(field(word, 12, 4))
+  if condition is .Some(condition) && l.flags == .Compared {
+    if word & 0xffe0_0c00 == 0x9a80_0000 {
+      l.bring(RDX, m)
+      let source = l.source(n, RAX)
+      l.e.instruction(0x140 | integer_code(condition), true, RDX, source)
+      l.e.move_between(true, target, RDX)
+      l.keep(d)
+      return
+    }
+    if word & 0xffff_0fe0 == 0x1a9f_07e0 {
+      l.e.narrow(0x190 | integer_code(condition.inverse()), 0, Operand.of(RAX))
+      l.e.narrow(EXTEND_BYTE, target, Operand.of(RAX))
+      l.keep(d)
+      return
+    }
+  }
+  l.refuse()
+}
+
+priv fn Lowering.load(mut l: Lowering, size: u32, signed: bool, target: u32, address: Operand) {
+  let opcode: u32 = if size >= 2 { MOVE_FROM } else if size == 1 { if signed { 0x1bf } else { EXTEND_SHORT } } else if signed { 0x1be } else { EXTEND_BYTE }
+  if signed && size >= 2 { l.refuse() }
+  l.e.instruction(opcode, size == 3, target, address)
+}
+
+priv fn Lowering.store(mut l: Lowering, size: u32, register: u32, address: Operand) {
+  if size >= 2 && l.memory(register) is .None && l.known(register) is .Some(value) && fits(value) {
+    l.e.instruction(0xc7, size == 3, 0, address)
+    l.e.word((value & 0xffff_ffff).to_u32())
+    return
+  }
+  let value = l.fetch(register, RDX)
+  if size == 0 { l.e.narrow(0x88, value, address) } else { l.e.instruction(if size == 1 { 0x66_0000 | MOVE_INTO } else { MOVE_INTO }, size == 3, value, address) }
+}
+
+priv fn Lowering.access(mut l: Lowering, word: u32) {
+  let size = word >> 30
+  let kind = field(word, 22, 2)
+  let t = field(word, 0, 5)
+  let base = l.fetch(field(word, 5, 5), RAX)
+  if field(word, 26, 1) != 0 || kind > 1 || field(word, 5, 5) == 31 {
+    l.refuse()
+    return
+  }
+  let address = Operand.at(base, (field(word, 10, 12) << size).to_i32())
+  if kind == 0 { l.store(size, t, address) } else {
+    let target = l.target(t)
+    l.load(size, false, target, address)
+    l.keep(t)
+  }
+}
+
+priv fn Lowering.access_indexed(mut l: Lowering, word: u32) {
+  let size = word >> 30
+  let kind = field(word, 22, 2)
+  let t = field(word, 0, 5)
+  let real = field(word, 26, 1) == 1
+  if field(word, 13, 3) != 3 || field(word, 5, 5) == 31 || kind == 2 || real && (size < 2 || kind > 1) {
+    l.refuse()
+    return
+  }
+  let base = l.fetch(field(word, 5, 5), RAX)
+  let index = l.fetch(field(word, 16, 5), RDX)
+  let scale = if field(word, 12, 1) == 1 { size } else { 0 }
+  let address = Operand.indexed(base, index, scale)
+  if real {
+    let value = l.real(t)
+    let double = size == 3
+    l.e.vector(if kind == 1 { if double { LOAD_DOUBLE } else { LOAD_SINGLE } } else if double { STORE_DOUBLE } else { STORE_SINGLE }, false, value, 0, address)
+  } else if kind == 0 {
+    if index == RDX && l.physical(t) is .None {
+      l.e.instruction(LOAD_ADDRESS, true, RAX, address)
+      l.store(size, t, Operand.at(RAX, 0))
+    } else { l.store(size, t, address) }
+  } else {
+    let target = l.target(t)
+    l.load(size, kind == 3, target, address)
+    l.keep(t)
+  }
+}
+
+priv fn Lowering.access_near(mut l: Lowering, word: u32) {
+  let size = word >> 30
+  let kind = field(word, 22, 2)
+  let mode = field(word, 10, 2)
+  let t = field(word, 0, 5)
+  let n = field(word, 5, 5)
+  let offset = (field(word, 12, 9) << 23).to_i32() >> 23
+  if field(word, 26, 1) != 0 || kind > 1 || n == 31 || mode == 2 || mode != 0 && (l.physical(n) is .None || n == t || size != 3) {
+    l.refuse()
+    return
+  }
+  let base = l.fetch(n, RAX)
+  if mode == 3 { l.e.instruction(LOAD_ADDRESS, true, base, Operand.at(base, offset)) }
+  let address = Operand.at(base, if mode == 0 { offset } else { 0 })
+  if kind == 0 { l.store(size, t, address) } else {
+    let target = l.target(t)
+    l.load(size, false, target, address)
+    l.keep(t)
+  }
+  if mode == 1 { l.e.instruction(LOAD_ADDRESS, true, base, Operand.at(base, offset)) }
+}
+
+priv fn Lowering.access_pair(mut l: Lowering, word: u32) {
+  let t = field(word, 0, 5)
+  let n = field(word, 5, 5)
+  let other = field(word, 10, 5)
+  let form = word & 0xffff_8000
+  if form == 0xad40_0000 || form == 0xad00_0000 {
+    let base = l.fetch(n, RAX)
+    let first = l.real(t)
+    let second = l.real(other)
+    let opcode: u32 = if form == 0xad40_0000 { 0x110 } else { 0x111 }
+    l.e.vector(opcode, false, first, 0, Operand.at(base, 0))
+    l.e.vector(opcode, false, second, 0, Operand.at(base, 16))
+    return
+  }
+  if form != 0xa881_0000 && form != 0xa9ff_0000 || n == t || n == other || t == other {
+    l.refuse()
+    return
+  }
+  if l.physical(n) is .Some(base) {
+    if form == 0xa881_0000 {
+      l.store(3, t, Operand.at(base, 0))
+      l.store(3, other, Operand.at(base, 8))
+      l.e.instruction(LOAD_ADDRESS, true, base, Operand.at(base, 16))
+    } else {
+      l.e.instruction(LOAD_ADDRESS, true, base, Operand.at(base, -16))
+      let first = l.target(t)
+      l.load(3, false, first, Operand.at(base, 0))
+      l.keep(t)
+      let second = l.target(other)
+      l.load(3, false, second, Operand.at(base, 8))
+      l.keep(other)
+    }
+  } else { l.refuse() }
+}
+
+priv fn Lowering.compare_doubles(mut l: Lowering, words: Vec<u32>, word: u32) {
+  let left = l.real(field(word, 5, 5))
+  let right = if word & 8 != 0 {
+    if field(word, 16, 5) != 0 { l.refuse() }
+    l.e.vector(VECTOR_XOR, false, XMM15, XMM15, Operand.of(XMM15))
+    XMM15
+  } else { l.real(field(word, 16, 5)) }
+  let next = l.at + 1
+  while next < words.len() && !consumes(words[next]) && l.needed[next] { next += 1 }
+  let swaps = next < words.len() && consumes(words[next]) && (if condition_of(words[next] & 0xf) is .Some(condition) { prefers_swap(condition) } else { false })
+  if swaps { l.e.vector(COMPARE_VECTORS, false, right, 0, Operand.of(left)) } else { l.e.vector(COMPARE_VECTORS, false, left, 0, Operand.of(right)) }
+  l.flags = if swaps { .Swapped } else { .Ordered }
+}
+
+priv fn Lowering.wrap_double(mut l: Lowering, target: u32, source: u32) {
+  l.e.vector(TRUNCATED_FROM, true, RAX, 0, Operand.of(source))
+  l.e.arithmetic(COMPARE_GROUP, true, Operand.of(RAX), 1)
+  let done = l.hop(0x70 | NOT_OVERFLOWS)
+  l.e.vector(VECTOR_INTO, true, source, 0, Operand.of(RAX))
+  l.e.move_between(true, RDX, RAX)
+  l.e.shift(SHIFT_RIGHT, true, RDX, 52)
+  l.e.arithmetic(AND_GROUP, false, Operand.of(RDX), 0x7ff)
+  l.e.arithmetic(SUBTRACT_GROUP, false, Operand.of(RDX), 1075)
+  l.e.arithmetic(COMPARE_GROUP, false, Operand.of(RDX), 32)
+  let vanishes = l.hop(0x70 | NOT_BELOW)
+  l.e.vector(0x1_02f7, false, RDX, RDX, Operand.of(RAX))
+  l.e.shift(SHIFT_SIGNED, true, RAX, 63)
+  l.operate(XOR_GROUP, false, RDX, Operand.of(RAX))
+  l.operate(SUBTRACT_GROUP, false, RDX, Operand.of(RAX))
+  l.e.move_between(false, RAX, RDX)
+  let ready = l.hop(0xeb)
+  l.land(vanishes)
+  l.operate(XOR_GROUP, false, RAX, Operand.of(RAX))
+  l.land(ready)
+  l.land(done)
+  l.e.move_between(false, target, RAX)
+}
+
+priv fn Lowering.extreme(mut l: Lowering, d: u32, n: u32, m: u32, larger: bool) {
+  l.e.vector(COMPARE_VECTORS, false, n, 0, Operand.of(m))
+  let unordered = l.hop(0x70 | UNORDERED)
+  let different = l.hop(0x70 | NOT_EQUAL)
+  l.e.vector(if larger { VECTOR_AND } else { VECTOR_OR }, false, d, n, Operand.of(m))
+  let same = l.hop(0xeb)
+  l.land(unordered)
+  l.e.vector(0x3_0158, false, d, n, Operand.of(m))
+  let nothing = l.hop(0xeb)
+  l.land(different)
+  l.e.vector(if larger { 0x3_015f } else { 0x3_015d }, false, d, n, Operand.of(m))
+  l.land(same)
+  l.land(nothing)
+}
+
+priv fn Lowering.mask_sign(mut l: Lowering, d: u32, n: u32, negates: bool) {
+  l.e.vector(VECTOR_ONES, false, XMM15, XMM15, Operand.of(XMM15))
+  l.e.vector(VECTOR_SHIFT, false, if negates { 6 } else { 2 }, XMM15, Operand.of(XMM15))
+  l.e.byte(if negates { 63 } else { 1 })
+  l.e.vector(if negates { VECTOR_XOR } else { VECTOR_AND }, false, d, n, Operand.of(XMM15))
+}
+
+priv fn Lowering.real_operation(mut l: Lowering, words: Vec<u32>, word: u32) {
+  let d = field(word, 0, 5)
+  let n = field(word, 5, 5)
+  let m = field(word, 16, 5)
+  if compares_doubles(word) {
+    l.compare_doubles(words, word)
+    return
+  }
+  if word & 0xffe0_1fe0 == 0x1e60_1000 {
+    let target = l.real(d)
+    l.e.constant(RAX, double_of_bits(field(word, 13, 8)))
+    l.e.vector(VECTOR_FROM, true, target, 0, Operand.of(RAX))
+    return
+  }
+  let opcode: u32 = match word & 0xffe0_fc00 {
+    0x1e60_0800 => 0x3_0159
+    0x1e60_1800 => 0x3_015e
+    0x1e60_2800 => 0x3_0158
+    0x1e60_3800 => 0x3_015c
+    0x1e60_4800 => 1
+    0x1e60_5800 => 2
+    _ => 0
+  }
+  if opcode != 0 {
+    let target = l.real(d)
+    let left = l.real(n)
+    let right = l.real(m)
+    if opcode > 2 {
+      l.e.vector(opcode, false, target, left, Operand.of(right))
+      return
+    }
+    if l.needs_flags() { l.refuse() }
+    l.extreme(target, left, right, opcode == 1)
+    l.clobber()
+    return
+  }
+  match word & 0xffff_fc00 {
+    0x1e60_4000 => {
+      let target = l.real(d)
+      let source = l.real(n)
+      if target != source { l.e.vector(COPY_VECTOR, false, target, 0, Operand.of(source)) }
+    }
+    0x1e60_c000 | 0x1e61_4000 => {
+      let target = l.real(d)
+      let source = l.real(n)
+      l.mask_sign(target, source, word & 0xffff_fc00 == 0x1e61_4000)
+    }
+    0x1e61_c000 | 0x1e62_4000 | 0x1e22_c000 => {
+      let target = l.real(d)
+      let source = l.real(n)
+      let form = word & 0xffff_fc00
+      l.e.vector(if form == 0x1e61_c000 { 0x3_0151 } else if form == 0x1e62_4000 { 0x3_015a } else { 0x2_015a }, false, target, source, Operand.of(source))
+    }
+    0x1e64_c000 | 0x1e65_4000 | 0x1e65_c000 => {
+      let target = l.real(d)
+      let source = l.real(n)
+      let form = word & 0xffff_fc00
+      l.e.vector(ROUND, false, target, source, Operand.of(source))
+      l.e.byte(if form == 0x1e64_c000 { 10 } else if form == 0x1e65_4000 { 9 } else { 11 })
+    }
+    0x1e62_0000 | 0x1e63_0000 => {
+      let unsigned = word & 0xffff_fc00 == 0x1e63_0000
+      let target = l.real(d)
+      let source = if unsigned {
+        let operand = l.source(n, RAX)
+        l.e.instruction(MOVE_FROM, false, RAX, operand)
+        Operand.of(RAX)
+      } else { l.source(n, RAX) }
+      l.e.vector(VECTOR_XOR, false, target, target, Operand.of(target))
+      l.e.vector(DOUBLE_FROM, unsigned, target, target, source)
+    }
+    0x1e78_0000 => {
+      let target = l.target(d)
+      let source = l.real(n)
+      l.e.vector(TRUNCATED_FROM, false, target, 0, Operand.of(source))
+      l.keep(d)
+    }
+    0x1e7e_0000 => {
+      let target = l.target(d)
+      let source = l.real(n)
+      l.wrap_double(target, source)
+      l.clobber()
+      l.keep(d)
+    }
+    0x9e67_0000 => {
+      let target = l.real(d)
+      if l.memory(n) is .Some(operand) { l.e.vector(LOAD_DOUBLE, false, target, 0, operand) } else {
+        let source = l.fetch(n, RAX)
+        l.e.vector(VECTOR_FROM, true, target, 0, Operand.of(source))
+      }
+    }
+    0x9e66_0000 => {
+      let target = l.target(d)
+      let source = l.real(n)
+      l.e.vector(VECTOR_INTO, true, source, 0, Operand.of(target))
+      l.keep(d)
+    }
+    _ => l.refuse()
+  }
+}
+
+priv fn Lowering.subtract_product(mut l: Lowering, word: u32) {
+  let d = l.real(field(word, 0, 5))
+  let n = l.real(field(word, 5, 5))
+  let a = l.real(field(word, 10, 5))
+  let m = l.real(field(word, 16, 5))
+  l.e.vector(COPY_VECTOR, false, XMM15, 0, Operand.of(n))
+  l.e.vector(0x1_02ad, true, XMM15, m, Operand.of(a))
+  l.e.vector(COPY_VECTOR, false, d, 0, Operand.of(XMM15))
+}
+
+priv fn Lowering.take_operand(mut l: Lowering, operands: Vec<u64>) -> u64 {
+  l.operand += 1
+  operands[l.operand - 1]
+}
+
+priv fn Lowering.receive(mut l: Lowering, register: u32, index: u32) {
+  let source = l.convention.source(index)
+  match l.place(register) {
+    .Register(physical) => l.e.instruction(MOVE_FROM, true, physical, source)
+    .Slot(_) => {
+      l.e.instruction(MOVE_FROM, true, RAX, source)
+      l.keep(register)
+    }
+    .Unused => {}
+    _ => l.refuse()
+  }
+}
+
+priv fn Lowering.mark(mut l: Lowering, word: u32, operands: Vec<u64>) {
+  if word == ENTER || word == WRAP {
+    let count = l.take_operand(operands).to_u32()
+    l.base = 0
+    l.e.prologue(l.convention, count)
+    for k in 0..count { l.receive(k, k) }
+    if word == WRAP {
+      l.e.byte(0xe8)
+      l.e.word(0)
+      let start = l.e.bytes.len()
+      l.e.epilogue(l.convention)
+      l.e.bytes[start - 4] = (l.e.bytes.len() - start).to_u8()
+      if l.e.bytes.len() - start > 255 { l.refuse() }
+      l.base = 8
+    }
+    l.clobber()
+  } else if word == LEAVE {
+    l.e.epilogue(l.convention)
+    l.flags = .Unreached
+  } else if word == INVOKE {
+    let register = l.take_operand(operands).to_u32()
+    let target = l.source(register, RAX)
+    l.e.instruction(GROUP_INDIRECT, false, 2, target)
+    l.clobber()
+  } else if word == OPEN_ARM {
+    l.arm = .Some(l.e.bytes.len() + ARM_BYTES)
+    l.clobber()
+  } else if word == CLOSE_ARM {
+    let end = l.arm ?? 0
+    if l.e.bytes.len() > end { l.refuse() }
+    while l.e.bytes.len() < end { l.e.byte(0xcc) }
+    l.arm = .None
+    l.flags = .Unreached
+  } else if word == AWAY {
+    let address = l.take_operand(operands)
+    l.e.byte(0xe9)
+    l.site(.Outside, address)
+    l.flags = .Unreached
+  } else if word == COMPUTE {
+    let magic = l.take_operand(operands)
+    let address = l.take_operand(operands)
+    l.e.compute(l.convention, magic, address)
+    l.clobber()
+  } else if word == ARGUMENT {
+    let register = l.take_operand(operands).to_u32()
+    let index = l.take_operand(operands).to_u32()
+    l.receive(register, index)
+  } else { l.refuse() }
+}
+
+priv fn Lowering.translate(mut l: Lowering, a: Assembler, word: u32) {
+  let link = l.links[l.at]
+  if word <= LAST_MARK {
+    l.mark(word, a.operands)
+  } else if word == 0xd503_201f {
+    for byte in nothing(.Unix) { l.e.byte(byte.to_u32()) }
+  } else if word == 0xd65f_03c0 {
+    l.e.byte(0xc3)
+    l.flags = .Unreached
+  } else if link != UNBOUND {
+    if word == 0x1400_0000 {
+      l.reach(link, a.labels)
+      if a.labels[link.to_u64()].to_u64() != l.at + 1 || !(l.arm is .None) {
+        l.e.byte(0xe9)
+        l.site(.Jump, link.to_u64())
+      }
+      l.flags = .Unreached
+    } else if word & 0xffff_fff0 == 0x5400_0000 {
+      if condition_of(word & 0xf) is .Some(condition) { l.branch(condition, link, a.labels) } else { l.refuse() }
+    } else if word & 0xfeff_ffe0 == 0xb400_0000 {
+      let register = field(word, 0, 5)
+      if !(l.known(register) is .None) { l.refuse() }
+      l.compare_value(true, register, 0)
+      l.flags = .Unknown
+      l.reach(link, a.labels)
+      l.jump_if(if word & 0x0100_0000 == 0 { EQUAL } else { NOT_EQUAL }, link.to_u64())
+    } else if word & 0xffff_ffe0 == 0x1000_0000 {
+      let register = field(word, 0, 5)
+      let target = l.target(register)
+      l.e.byte(0x48 | target >> 3 << 2)
+      l.e.byte(LOAD_ADDRESS)
+      l.e.byte((target & 7) << 3 | 5)
+      l.site(.Address, link.to_u64())
+      l.keep(register)
+    } else { l.refuse() }
+  } else if word & 0xffff_fc1f == 0xd61f_0000 {
+    let target = l.source(field(word, 5, 5), RAX)
+    l.e.instruction(GROUP_INDIRECT, false, 4, target)
+    l.flags = .Unreached
+  } else if word & 0x1f00_0000 == 0x1100_0000 { l.add_immediate(word) } else if word & 0xffe0_fc1f == 0xeb20_c01f {
+    let left = l.fetch(field(word, 5, 5), RAX)
+    let right = l.source(field(word, 16, 5), RDX)
+    l.e.instruction(EXTEND_WORD_SIGNED, true, RDX, right)
+    l.operate(COMPARE_GROUP, true, left, Operand.of(RDX))
+    l.flags = .Compared
+  } else if word & 0x1f20_0000 == 0x0b00_0000 { l.add_register(word) } else if word & 0x1f00_0000 == 0x0a00_0000 { l.logical(word) } else if word & 0x1f80_0000 == 0x1200_0000 { l.logical_immediate(word) } else if word & 0x9f80_0000 == 0x9280_0000 { l.load_constant(a.words, word) } else if word & 0x1f80_0000 == 0x1300_0000 { l.bit_field(word) } else if word & 0x1f00_0000 == 0x1b00_0000 { l.multiply(word) } else if word & 0x7fe0_0000 == 0x1ac0_0000 { l.two_sources(word) } else if word & 0x7fe0_0000 == 0x1a80_0000 { l.select(word) } else if word & 0x3b00_0000 == 0x3900_0000 { l.access(word) } else if word & 0x3b20_0c00 == 0x3820_0800 { l.access_indexed(word) } else if word & 0x3b20_0000 == 0x3800_0000 { l.access_near(word) } else if word & 0x3a00_0000 == 0x2800_0000 { l.access_pair(word) } else if word & 0xffe0_8000 == 0x1f40_8000 { l.subtract_product(word) } else if word & 0x7f00_0000 == 0x1e00_0000 { l.real_operation(a.words, word) } else { l.refuse() }
+}
+
+priv fn Lowering.prepare(mut l: Lowering, a: Assembler) {
+  let count = a.words.len()
+  l.links = Vec.filled(count + 1, UNBOUND)
+  l.arrivals = Vec.filled(count + 1, Flags.Unreached)
+  l.bound = Vec.filled(count + 1, false)
+  l.needed = Vec.filled(count + 1, false)
+  for label in a.labels { if label != UNBOUND { l.bound[label.to_u64()] = true } }
+  for fixup in a.fixups {
+    l.links[fixup.at.to_u64()] = fixup.label
+    let target = a.labels[fixup.label.to_u64()]
+    if a.words[fixup.at.to_u64()] & 0x9f00_0000 == 0x1000_0000 && target != UNBOUND { l.arrivals[target.to_u64()] = .Unknown }
+  }
+  for back in 0..count {
+    let at = count - 1 - back
+    let word = a.words[at]
+    let link = l.links[at]
+    let ahead = if link != UNBOUND && a.labels[link.to_u64()] != UNBOUND && a.labels[link.to_u64()].to_u64() > at { l.needed[a.labels[link.to_u64()].to_u64()] } else { false }
+    l.needed[at] = consumes(word) || ahead || !sets(word) && !ends(word) && l.needed[at + 1]
+  }
+}
+
+priv fn Lowering.run(mut l: Lowering, a: Assembler) {
+  l.prepare(a)
+  let count = a.words.len()
+  for at in 0..count {
+    l.at = at
+    l.starts.push(l.e.bytes.len().to_u32())
+    if at.to_u32() >= a.data {
+      l.settled.push(.Unreached)
+      l.e.word(a.words[at])
+      continue
+    }
+    l.flags = meet(l.flags, l.arrivals[at])
+    l.settled.push(l.flags)
+    if l.skip > 0 { l.skip -= 1 } else { l.translate(a, a.words[at]) }
+    if l.refused { return }
+  }
+  l.starts.push(l.e.bytes.len().to_u32())
+}
+
+priv fn Lowering.destination(l: Lowering, target: u64, labels: Vec<u32>) -> u32 { if target >> 32 == 1 { l.locals[(target & 0xffff_ffff)] } else { l.starts[labels[target].to_u64()] } }
+
+priv fn moved(ends: Vec<u32>, removed: Vec<u32>, offset: u32) -> u32 {
+  let low = 0u64
+  let high = ends.len()
+  while low < high {
+    let middle = (low + high) / 2
+    if ends[middle] <= offset { low = middle + 1 } else { high = middle }
+  }
+  offset - (if low == 0 { 0 } else { removed[low - 1] })
+}
+
+priv fn Lowering.shrink(mut l: Lowering, a: Assembler) -> Option<Lowered> {
+  let bytes: Vec<u8> = Vec.with_capacity(l.e.bytes.len())
+  let ends: Vec<u32> = []
+  let removed: Vec<u32> = []
+  let places: Vec<(u32, bool)> = []
+  let total: u32 = 0
+  let copied: u64 = 0
+  for site in l.sites {
+    let end = site.at + 4
+    let near = if site.fixed || site.kind != .Jump && site.kind != .Branch { false } else {
+      let distance = l.destination(site.target, a.labels).to_i64() - end.to_i64()
+      distance >= -NEAR && distance <= NEAR
+    }
+    let head = site.at.to_u64() - (if !near { 0 } else if site.kind == .Jump { 1 } else { 2 })
+    for k in copied..head { bytes.push(l.e.bytes[k]) }
+    if near {
+      bytes.push(if site.kind == .Jump { 0xeb } else { l.e.bytes[site.at.to_u64() - 1] - 0x10 })
+      total += if site.kind == .Jump { 3 } else { 4 }
+    }
+    places.push((bytes.len().to_u32(), near))
+    for _ in 0..(if near { 1u64 } else { 4 }) { bytes.push(0) }
+    copied = end.to_u64()
+    ends.push(end)
+    removed.push(total)
+  }
+  for k in copied..l.e.bytes.len() { bytes.push(l.e.bytes[k]) }
+  for k in 0..l.sites.len() {
+    let site = l.sites[k]
+    let (at, near) = places[k]
+    let end = at + (if near { 1 } else { 4 })
+    let distance = if site.kind == .Outside { site.target.to_i64() - a.origin.to_i64() - end.to_i64() } else { moved(ends, removed, l.destination(site.target, a.labels)).to_i64() - end.to_i64() }
+    if near && (distance < -128 || distance > 127) || distance < -2147483648 || distance > 2147483647 { return .None }
+    for i in 0u32..(if near { 1u32 } else { 4 }) { bytes[(at + i).to_u64()] = (distance >> (i * 8).to_i64() & 0xff).to_u8() }
+  }
+  let next = 0u64
+  let gone: u32 = 0
+  for start in mut l.starts {
+    while next < ends.len() && ends[next] <= start {
+      gone = removed[next]
+      next += 1
+    }
+    start -= gone
+  }
+  .Some(Lowered { bytes, starts: l.starts.clone() })
+}
+
+pub struct Lowered {
+  pub bytes: Vec<u8>
+  pub starts: Vec<u32>
+}
+
+priv fn lower(a: Assembler) -> Option<Lowered> {
+  let l = Lowering { registers: a.registers.clone(), convention: convention(a.platform) }
+  if l.registers.len() != 31 { return .None }
+  l.run(a)
+  if l.refused { return .None }
+  l.shrink(a)
+}

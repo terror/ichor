@@ -1,6 +1,7 @@
 namespace ichor
 
 pub shareable service Machine {
+  fn platform() -> ichor.jit.Platform
   fn reserve(bytes: u64) -> u64
   fn release(address: u64, bytes: u64)
   fn install(address: u64, code: [u8])
@@ -21,6 +22,7 @@ pub shareable service Machine {
 }
 
 pub layer Interpreted: Machine {
+  fn platform() -> ichor.jit.Platform { .Arm64 }
   fn reserve(bytes: u64) -> u64 { 0 }
   fn release(address: u64, bytes: u64) {}
   fn install(address: u64, code: [u8]) {}
@@ -311,7 +313,7 @@ priv fn compile_search(mut vm: Vm, pattern: u64, wide: bool) needs { Machine } {
     return
   }
   vm.patterns[pattern].searches[form].state = .Refused
-  if build_search(vm.patterns[pattern].regex, wide) is .Some(built) {
+  if build_search(Machine.platform(), vm.patterns[pattern].regex, wide) is .Some(built) {
     if vm.code_used + built.code.len() > CODE_BYTES { return }
     let address = vm.code_start + vm.code_used
     Machine.install(address, built.code)
@@ -340,10 +342,15 @@ priv fn install_machine_code(mut vm: Vm, code: u64) needs { Machine } {
       vm.compiles = false
       return
     }
-    let bytes = trampoline()
+    let .Some(bytes) = trampoline(Machine.platform()) else {
+      Machine.release(vm.code_start, CODE_BYTES)
+      vm.code_start = 0
+      vm.compiles = false
+      return
+    }
     Machine.install(vm.code_start, bytes)
     vm.code_used = bytes.len()
-    if build_routines(Machine.compute_at()) is .Some(routines) {
+    if build_routines(Machine.platform(), Machine.compute_at()) is .Some(routines) {
       let start = vm.code_start + vm.code_used
       Machine.install(start, routines.code)
       vm.code_used += routines.code.len()
@@ -356,7 +363,7 @@ priv fn install_machine_code(mut vm: Vm, code: u64) needs { Machine } {
       vm.context.missing = vm.routines[ROUTINE_MISSING]
     }
   }
-  if build_machine_code(vm.program, code, vm.names.length, vm.names.call, vm.names.apply) is .Some(translation) {
+  if build_machine_code(Machine.platform(), vm.program, code, vm.names.length, vm.names.call, vm.names.apply) is .Some(translation) {
     if vm.code_used + translation.code.len() > CODE_BYTES { return }
     let start = vm.code_start + vm.code_used
     Machine.install(start, translation.code)

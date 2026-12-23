@@ -197,7 +197,6 @@ priv const STORE_BYTE: u32 = 0x3900_0000
 priv const ADD_IMMEDIATE: u32 = 0x9100_0000
 priv const LOAD_BYTE_INDEXED: u32 = 0x3860_6800
 priv const JUMP_REGISTER: u32 = 0xd61f_0000
-priv const NOTHING: u32 = 0xd503_201f
 priv const TO_WRAPPED: u32 = 0x1e7e_0000
 priv const INDEX_VALUE: u32 = 28
 priv const FRESH: u32 = 28
@@ -324,7 +323,7 @@ pub struct Window {
 }
 
 pub struct Builder {
-  a: ichor.jit.Assembler = ichor.jit.Assembler.new()
+  a: ichor.jit.Assembler
   labels: Vec<ichor.jit.Label> = []
   exits: Vec<Departure> = []
   first: u64
@@ -1047,16 +1046,12 @@ pub fn Builder.window(mut m: Builder, exit: ichor.jit.Label) {
 }
 
 pub fn Builder.dispatch(mut m: Builder) {
+  let arms = m.a.label()
   m.a.immediate(LOAD_WORD, 8, 3, 4)
-  m.a.emit(0x1000_0070)
+  m.a.address(16, arms)
   m.a.three(ADD | 5 << 10, 16, 16, 8)
   m.a.two(JUMP_REGISTER, 0, 16)
-}
-
-pub fn Builder.arm(mut m: Builder, words: [u32], next: ichor.jit.Label) {
-  for word in words { m.a.emit(word) }
-  m.a.jump(next)
-  for _ in words.len() + 1..8 { m.a.emit(NOTHING) }
+  m.a.bind(arms)
 }
 
 pub fn Builder.get_index(mut m: Builder, i: Instruction) {
@@ -1095,18 +1090,18 @@ pub fn Builder.get_index(mut m: Builder, i: Instruction) {
   m.a.branch(.Equal, missing)
   m.window(exit)
   m.dispatch()
-  m.arm([0x38e1_6a28], integer)
-  m.arm([0x3861_6a28], integer)
-  m.arm([0x3861_6a28], integer)
-  m.arm([0x78e1_7a28], integer)
-  m.arm([0x7861_7a28], integer)
-  m.arm([0xb861_7a28], integer)
-  m.arm([0xb861_7a28], unsigned)
-  m.arm([], exit)
-  m.arm([0xbc61_7a20, 0x1e22_c000], double)
-  m.arm([0xfc61_7a20], double)
-  m.arm([], exit)
-  m.arm([], exit)
+  m.a.arm([0x38e1_6a28], integer)
+  m.a.arm([0x3861_6a28], integer)
+  m.a.arm([0x3861_6a28], integer)
+  m.a.arm([0x78e1_7a28], integer)
+  m.a.arm([0x7861_7a28], integer)
+  m.a.arm([0xb861_7a28], integer)
+  m.a.arm([0xb861_7a28], unsigned)
+  m.a.arm([], exit)
+  m.a.arm([0xbc61_7a20, 0x1e22_c000], double)
+  m.a.arm([0xfc61_7a20], double)
+  m.a.arm([], exit)
+  m.a.arm([], exit)
   m.a.bind(unsigned)
   m.a.three(COMPARE_WORD, 0, 8, ichor.jit.ZERO)
   m.a.branch(.Less, exit)
@@ -1161,18 +1156,18 @@ pub fn Builder.set_index(mut m: Builder, i: Instruction) {
   m.a.two(TO_WRAPPED, INDEX_VALUE, 0)
   m.a.bind(ready)
   m.dispatch()
-  m.arm([0x3821_6a20 | INDEX_VALUE], done)
-  m.arm([0x3821_6a20 | INDEX_VALUE], done)
-  m.arm([], exit)
-  m.arm([0x7821_7a20 | INDEX_VALUE], done)
-  m.arm([0x7821_7a20 | INDEX_VALUE], done)
-  m.arm([0xb821_7a20 | INDEX_VALUE], done)
-  m.arm([0xb821_7a20 | INDEX_VALUE], done)
-  m.arm([], exit)
-  m.arm([0x1e62_4001, 0xbc21_7a21], done)
-  m.arm([0xfc21_7a20], done)
-  m.arm([], exit)
-  m.arm([], exit)
+  m.a.arm([0x3821_6a20 | INDEX_VALUE], done)
+  m.a.arm([0x3821_6a20 | INDEX_VALUE], done)
+  m.a.arm([], exit)
+  m.a.arm([0x7821_7a20 | INDEX_VALUE], done)
+  m.a.arm([0x7821_7a20 | INDEX_VALUE], done)
+  m.a.arm([0xb821_7a20 | INDEX_VALUE], done)
+  m.a.arm([0xb821_7a20 | INDEX_VALUE], done)
+  m.a.arm([], exit)
+  m.a.arm([0x1e62_4001, 0xbc21_7a21], done)
+  m.a.arm([0xfc21_7a20], done)
+  m.a.arm([], exit)
+  m.a.arm([], exit)
   m.a.bind(done)
 }
 
@@ -1420,8 +1415,10 @@ pub fn Builder.call(mut m: Builder, i: Instruction, forwarding: u64) {
 }
 
 pub fn Builder.visit(mut m: Builder, exit: ichor.jit.Label) {
-  m.a.emit(0x1000_0043)
+  let after = m.a.label()
+  m.a.address(3, after)
   m.a.two(JUMP_REGISTER, 0, 16)
+  m.a.bind(after)
   m.a.three(COMPARE, 0, 8, HOLES)
   m.a.branch(.Equal, exit)
 }
@@ -1703,14 +1700,7 @@ pub fn Builder.compute_routine(mut m: Builder, magic: u32, address: u64, fail_la
     m.a.immediate(LOAD, 8, 17, 2)
     m.to_double(1, 8, fail_label)
   }
-  let pairs: [(u32, u32); 8] = [(0, 2), (3, 4), (5, 6), (7, 9), (10, 11), (12, 13), (14, 15), (30, 31)]
-  m.a.emit(0xd102_03ff)
-  for i in 0..pairs.len() { m.a.emit(0xa900_0000 | (i * 2).to_u32() << 15 | pairs[i].1 << 10 | 31 << 5 | pairs[i].0) }
-  m.a.load(0, magic.to_u64())
-  m.a.load(16, address)
-  m.a.two(0xd63f_0000, 0, 16)
-  for i in 0..pairs.len() { m.a.emit(0xa940_0000 | (i * 2).to_u32() << 15 | pairs[i].1 << 10 | 31 << 5 | pairs[i].0) }
-  m.a.emit(0x9102_03ff)
+  m.a.compute(magic, address)
   m.box_double()
   m.finish_routine()
 }
@@ -2128,19 +2118,19 @@ pub fn Builder.routine(mut m: Builder, routine: u64, compute: u64, fail_label: i
   } else if routine == ROUTINE_MATCH { m.match_routine(fail_label) } else { m.math_routine(routine, fail_label) }
 }
 
-priv fn build_routines(compute: u64) -> Option<Translation> {
-  let m = Builder { first: 0, code: 0, registers: 0, keys: 0, length: Key.name(0), call: Key.name(0), apply: Key.name(0), plain: false }
+priv fn build_routines(platform: ichor.jit.Platform, compute: u64) -> Option<Translation> {
+  let m = Builder { a: ichor.jit.Assembler.new(platform, value_registers()), first: 0, code: 0, registers: 0, keys: 0, length: Key.name(0), call: Key.name(0), apply: Key.name(0), plain: false }
   let fail_label = m.a.label()
   let entries: Vec<u32> = []
   for routine in 0..ROUTINES {
-    entries.push(m.a.words.len().to_u32() * 4)
+    entries.push(m.a.words.len().to_u32())
     m.routine(routine, compute, fail_label)
   }
   m.a.bind(fail_label)
   m.a.three(COMBINE, 8, ichor.jit.ZERO, HOLES)
   m.finish_routine()
   if !m.a.finish() { return .None }
-  .Some(Translation { code: m.a.bytes(), entries })
+  .Some(translation_of(m.a, entries))
 }
 
 priv fn routine_of(native: NativeFunction) -> u64 {
@@ -2754,18 +2744,15 @@ priv struct Translation {
   entries: Vec<u32>
 }
 
-priv fn trampoline() -> Vec<u8> {
-  let a = ichor.jit.Assembler.new()
-  a.emit(0xa9ba_7bfd)
-  a.emit(0xa901_53f3)
-  a.emit(0xa902_5bf5)
-  a.emit(0xa903_63f7)
-  a.emit(0xa904_6bf9)
-  a.emit(0xa905_73fb)
+priv fn translation_of(a: ichor.jit.Assembler, words: Vec<u32>) -> Translation { Translation { code: a.bytes(), entries: Vec.from_fn(words.len(), |i| a.place(words[i].to_u64()).to_u32()) } }
+
+priv fn trampoline(platform: ichor.jit.Platform) -> Option<Vec<u8>> {
+  let a = ichor.jit.Assembler.new(platform, entry_registers())
+  a.enter(7)
   a.three(COMBINE, STACK_START, ichor.jit.ZERO, 1)
   a.three(ADD | 3 << 10, STACK_LIMIT, 1, 2)
   a.immediate(0xd140_0000, STACK_LIMIT, STACK_LIMIT, INLINE_SLOTS.to_u32() * 8 >> 12)
-  a.three(COMBINE, CELLS, ichor.jit.ZERO, 7)
+  a.argument(CELLS, 7)
   a.immediate(STORE, 5, CONTEXT, TABLE_FRAMES)
   a.three(COMBINE, 16, ichor.jit.ZERO, 5)
   a.immediate(0xd100_0000, 8, 6, 1 + INLINE_FRAMES.to_u32())
@@ -2794,31 +2781,23 @@ priv fn trampoline() -> Vec<u8> {
   a.immediate(STORE, STACK_LIMIT, CONTEXT, CONTEXT_STACK_LIMIT)
   a.immediate(STORE, RECORD_LIMIT, CONTEXT, CONTEXT_RECORD_LIMIT)
   a.immediate(LOAD, 16, CONTEXT, CONTEXT_TARGET)
-  a.emit(0x1000_0071)
-  a.immediate(STORE, 17, CONTEXT, CONTEXT_BACK)
-  a.two(0xd63f_0000, 0, 16)
+  a.invoke(16, CONTEXT, CONTEXT_BACK)
   a.immediate(STORE, FUEL, CONTEXT, CONTEXT_FUEL)
   a.immediate(LOAD, 16, CONTEXT, TABLE_FRAMES)
   a.three(SUBTRACT, 8, RECORD, 16)
   a.load(17, RECORD_SIZE.to_u64())
   a.three(0x9ac0_0800, 8, 8, 17)
   a.immediate(STORE, 8, CONTEXT, CONTEXT_RECORD)
-  a.emit(0xa941_53f3)
-  a.emit(0xa942_5bf5)
-  a.emit(0xa943_63f7)
-  a.emit(0xa944_6bf9)
-  a.emit(0xa945_73fb)
-  a.emit(0xa8c6_7bfd)
-  a.emit(RETURN)
-  a.bytes()
+  a.leave()
+  if a.finish() { .Some(a.bytes()) } else { .None }
 }
 
-priv fn build_machine_code(program: Program, code: u64, length: Key, call: Key, apply: Key) -> Option<Translation> {
+priv fn build_machine_code(platform: ichor.jit.Platform, program: Program, code: u64, length: Key, call: Key, apply: Key) -> Option<Translation> {
   let first = program.codes[code].entry.to_u64()
   let end = first + program.codes[code].size.to_u64()
   if program.codes[code].size == 0 || program.codes[code].registers > 4000 || program.codes[code].size > 20000 || end > 500000 { return .None }
   let registers = program.codes[code].registers
-  let m = Builder { first, code: code.to_u32(), registers, keys: program.codes[code].keys.to_u64(), length, call, apply, plain: program.codes[code].simple }
+  let m = Builder { a: ichor.jit.Assembler.new(platform, value_registers()), first, code: code.to_u32(), registers, keys: program.codes[code].keys.to_u64(), length, call, apply, plain: program.codes[code].simple }
   for _ in first..end + 1 { m.labels.push(m.a.label()) }
   let entries: Vec<u32> = []
   let heads: Vec<bool> = Vec.filled((end - first) + 1, false)
@@ -2830,8 +2809,8 @@ priv fn build_machine_code(program: Program, code: u64, length: Key, call: Key, 
   for pc in first..end {
     m.pc = pc
     m.a.bind(m.at(pc))
-    entries.push(m.a.words.len().to_u32() * 4)
-    if heads[pc - first] { m.a.emit(NOTHING) }
+    entries.push(m.a.words.len().to_u32())
+    if heads[pc - first] { m.a.emit(ichor.jit.NOTHING) }
     translate(mut m, program, program.instructions[pc])
   }
   m.a.bind(m.at(end))
@@ -2841,5 +2820,5 @@ priv fn build_machine_code(program: Program, code: u64, length: Key, call: Key, 
     m.leave(m.exits[i].pc)
   }
   if !m.a.finish() { return .None }
-  .Some(Translation { code: m.a.bytes(), entries })
+  .Some(translation_of(m.a, entries))
 }
