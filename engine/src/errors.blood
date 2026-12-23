@@ -22,6 +22,7 @@ priv fn new_error(mut vm: Vm, prototype: Value, message: Value) -> Value {
   let id = vm.heap.add_object(Object { kind: .Error, prototype })
   let stack = stack_trace(mut vm, 0)
   let stack = vm.heap.string(stack)
+  vm.heap.record(id.to_u64())
   vm.heap.objects[id.to_u64()].inner = stack
   if message != UNDEFINED { vm.heap.define(id, vm.names.message, message, HIDDEN_FLAGS) }
   Value.object(id)

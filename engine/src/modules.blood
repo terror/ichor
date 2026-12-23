@@ -648,7 +648,7 @@ priv fn link_names(mut vm: Vm, module: u32) fails { Throw } {
         _ => fail link_error(mut vm, module, import.request, import.name, found is .Ambiguous)
       }
     }
-    if import.whole { vm.heap.cells[vm.modules[index].cells[import.cell.to_u64()].id().to_u64()] = vm.heap.cells[cell.id().to_u64()] } else { vm.modules[index].cells[import.cell.to_u64()] = cell }
+    if import.whole { vm.heap.set_cell(vm.modules[index].cells[import.cell.to_u64()], vm.heap.cells[cell.id().to_u64()]) } else { vm.modules[index].cells[import.cell.to_u64()] = cell }
   }
 }
 

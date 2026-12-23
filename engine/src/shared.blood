@@ -24,7 +24,9 @@ priv struct AsyncWait {
   id: u64
   buffer: Value
   promise: Value
-  deadline: f64
+  timeout: f64
+  deadline: f64 = std.f64.INFINITY
+  started: bool = false
 }
 
 @repr(u8)
@@ -424,8 +426,13 @@ priv fn atomics_wait(mut vm: Vm, base: u64) -> Step fails { Throw } {
     let (id, timeout) = enlist_wait(mut vm, target, vm.stack[base + SECOND], vm.stack[base + THIRD], timeout, true)?
     if id == 0 { return finish(mut vm, vm.heap.string("not-equal")) }
     vm.stack[base + INDEX] = Value.count(id)
-    vm.stack[base + LEFT] = Value.number(current_time(vm) + timeout)
+    vm.stack[base + LEFT] = Value.number(timeout)
     vm.stack[base + STAGE] = Value.integer(1)
+    return rest(mut vm, 0.0)
+  }
+  if vm.stack[base + STAGE] == Value.integer(1) {
+    vm.stack[base + LEFT] = Value.number(current_time(vm) + vm.stack[base + LEFT].to_double())
+    vm.stack[base + STAGE] = Value.integer(2)
   }
   let id = counter(vm, base + INDEX)
   let memory = vm.buffers[view_of(vm, target).buffer.to_u64()].memory.to_u64() - 1
@@ -449,7 +456,7 @@ priv fn atomics_wait_async(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let waits = id != 0 && !expired
   let value = if waits {
     let promise = new_promise(mut vm)
-    vm.waits.push(AsyncWait { id, buffer, promise, deadline: vm.now + timeout })
+    vm.waits.push(AsyncWait { id, buffer, promise, timeout })
     promise
   } else {
     vm.heap.string(if expired { "timed-out" } else { "not-equal" })
@@ -457,6 +464,15 @@ priv fn atomics_wait_async(mut vm: Vm, call: Call) -> Value fails { Throw } {
   add_field(mut vm, result, "async", Value.boolean(waits))
   add_field(mut vm, result, "value", value)
   result
+}
+
+priv fn start_waits(mut vm: Vm) {
+  for wait in mut vm.waits {
+    if !wait.started {
+      wait.started = true
+      wait.deadline = vm.now + wait.timeout
+    }
+  }
 }
 
 priv fn settle_waits(mut vm: Vm) -> bool {
@@ -479,7 +495,7 @@ priv fn settle_waits(mut vm: Vm) -> bool {
 
 priv fn wait_delay(vm: Vm) -> f64 {
   let delay = std.f64.INFINITY
-  for wait in vm.waits { delay = std.num.min(delay, wait.deadline - vm.now) }
+  for wait in vm.waits { delay = std.num.min(delay, if wait.started { wait.deadline - vm.now } else { 0.0 }) }
   delay
 }
 

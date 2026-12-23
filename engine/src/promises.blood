@@ -21,6 +21,7 @@ priv fn promise_index(vm: Vm, promise: Value) -> u64 { vm.heap.objects[promise.i
 priv fn trigger(mut vm: Vm, promise: Value, state: PromiseState, value: Value) {
   let index = promise_index(vm, promise)
   if vm.promises[index].state != .Pending { return }
+  vm.heap.record(promise.id().to_u64())
   vm.promises[index].state = state
   vm.promises[index].result = value
   let reactions = std.mem.take(mut vm.promises[index].reactions)
@@ -76,6 +77,7 @@ priv fn add_reaction(mut vm: Vm, promise: Value, reaction: Reaction) {
   let state = vm.promises[index].state
   vm.promises[index].handled = true
   if state == .Pending {
+    vm.heap.record(promise.id().to_u64())
     vm.promises[index].reactions.push(reaction)
   } else {
     let value = vm.promises[index].result
@@ -145,6 +147,7 @@ priv fn capture_executor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   if vm.heap.objects[id].elements[0] != UNDEFINED || vm.heap.objects[id].elements[1] != UNDEFINED {
     fail type_error(mut vm, "Promise executor has already been invoked with non-undefined arguments")
   }
+  vm.heap.record(id)
   vm.heap.objects[id].elements[0] = argument(vm, call, 0)
   vm.heap.objects[id].elements[1] = argument(vm, call, 1)
   UNDEFINED

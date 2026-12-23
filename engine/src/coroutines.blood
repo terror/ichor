@@ -4,10 +4,19 @@ priv fn add_coroutine(mut vm: Vm, move coroutine: Coroutine) -> u32 {
   vm.heap.allocated += 160
   if vm.free_coroutines.try_pop() is .Some(id) {
     vm.coroutines[id.to_u64()] = coroutine
+    vm.young_coroutines.push(id)
     return id
   }
+  let id = vm.coroutines.len().to_u32()
   vm.coroutines.push(coroutine)
-  (vm.coroutines.len() - 1).to_u32()
+  vm.young_coroutines.push(id)
+  id
+}
+
+priv fn record_coroutine(mut vm: Vm, id: u64) {
+  if vm.coroutines[id].age != vm.heap.color { return }
+  vm.coroutines[id].age = vm.heap.color | RECORDED
+  vm.recorded_coroutines.push(id.to_u32())
 }
 
 priv fn create_generator(mut vm: Vm) -> bool fails { Throw } {
@@ -37,6 +46,7 @@ priv fn park(mut vm: Vm, coroutine: u32, value: u16, mode: u16) {
     let registers = vm.program.codes[frame.code.to_u64()].registers.to_u64()
     let saved = Vec.with_capacity<Value>(registers)
     for i in 0..registers { saved.push(vm.stack[base + i]) }
+    record_coroutine(mut vm, id)
     vm.coroutines[id].registers = saved
     vm.coroutines[id].frame = .Some(frame)
     vm.coroutines[id].extras = extras
@@ -170,6 +180,7 @@ priv fn enqueue_request(mut vm: Vm, generator: Value, mode: u8, value: Value) ->
   }
   let coroutine = vm.heap.objects[generator.id().to_u64()].data.to_u32()
   let id = coroutine.to_u64()
+  record_coroutine(mut vm, id)
   vm.coroutines[id].queue.push(Request { mode, value, promise })
   if vm.coroutines[id].state != .Running && vm.coroutines[id].queue.len() == 1 { drain_requests(mut vm, coroutine)? }
   promise

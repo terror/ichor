@@ -516,6 +516,7 @@ priv fn raw_set_prototype(mut vm: Vm, object: Value, prototype: Value) -> bool {
     if is_proxy(vm, current.id()) { break }
     current = vm.heap.objects[current.id().to_u64()].prototype
   }
+  vm.heap.record(id)
   vm.heap.objects[id].prototype = prototype
   vm.heap.touch(id)
   true
@@ -618,6 +619,7 @@ priv fn define_class(mut vm: Vm, parent: Value, code: u32, move captures: Vec<Va
   }
   let prototype = new_object(mut vm, prototype_parent)
   let constructor = make_closure(mut vm, code, move captures)
+  vm.heap.record(constructor.id().to_u64())
   vm.heap.objects[constructor.id().to_u64()].prototype = constructor_parent
   vm.heap.define(constructor.id(), vm.names.prototype, prototype, 0)
   vm.heap.define(prototype.id(), vm.names.constructor, constructor, HIDDEN_FLAGS)

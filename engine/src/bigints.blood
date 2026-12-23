@@ -3,7 +3,7 @@ namespace ichor
 priv struct Big {
   value: std.bigint.BigInt
   interned: bool = false
-  marked: bool = false
+  age: u8 = 0
 }
 
 priv const MAX_BIG_BITS: u64 = 1 << 24
@@ -13,10 +13,13 @@ pub fn Heap.big(mut heap: Heap, move value: std.bigint.BigInt) -> Value {
   let big = Big { value }
   if heap.free_bigints.try_pop() is .Some(id) {
     heap.bigints[id.to_u64()] = big
+    heap.young_bigints.push(id)
     return Value.bigint(id)
   }
+  let id = heap.bigints.len().to_u32()
   heap.bigints.push(big)
-  Value.bigint((heap.bigints.len() - 1).to_u32())
+  heap.young_bigints.push(id)
+  Value.bigint(id)
 }
 
 pub fn Heap.intern_big(mut heap: Heap, value: Value) -> Value {
@@ -24,26 +27,22 @@ pub fn Heap.intern_big(mut heap: Heap, value: Value) -> Value {
   if heap.bigints[id].interned { return value }
   let text = heap.bigints[id].value.to_str_radix(32)
   let known = heap.big_names.get(text) ?? NOT_FOUND
-  if known != NOT_FOUND { return Value.bigint(known) }
+  if known != NOT_FOUND {
+    heap.bigints[known.to_u64()].age = heap.color
+    return Value.bigint(known)
+  }
   heap.big_names.insert(text, value.id())
   heap.bigints[id].interned = true
   value
 }
 
-pub fn Heap.sweep_bigints(mut heap: Heap) -> u64 {
-  let live: u64 = 0
-  heap.free_bigints.clear()
-  for i in 0..heap.bigints.len() {
-    if heap.bigints[i].marked {
-      heap.bigints[i].marked = false
-      live += 48 + heap.bigints[i].value.bit_len() / 8
-      continue
-    }
-    if heap.bigints[i].interned { heap.big_names.remove(heap.bigints[i].value.to_str_radix(32)) }
-    heap.free_bigints.push(i.to_u32())
-    heap.bigints[i] = Big { value: std.bigint.BigInt.zero() }
-  }
-  live
+pub fn Heap.free_bigint(mut heap: Heap, id: u32) -> u64 {
+  let i = id.to_u64()
+  let size = 48 + heap.bigints[i].value.bit_len() / 8
+  if heap.bigints[i].interned { heap.big_names.remove(heap.bigints[i].value.to_str_radix(32)) }
+  heap.free_bigints.push(id)
+  heap.bigints[i] = Big { value: std.bigint.BigInt.zero() }
+  size
 }
 
 priv fn big_text(vm: Vm, value: Value, radix: u32) -> str { vm.heap.bigints[value.id().to_u64()].value.to_str_radix(radix) }

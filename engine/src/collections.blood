@@ -25,14 +25,22 @@ priv fn collection_kind(magic: u8) -> ObjectKind {
   }
 }
 
+priv fn record_table(mut vm: Vm, table: u64) {
+  if !vm.tables[table].old || vm.tables[table].recorded { return }
+  vm.tables[table].recorded = true
+  vm.recorded_tables.push(table.to_u32())
+}
+
 priv fn table_set(mut vm: Vm, table: u64, key: Value, value: Value) {
   let key = canonical_key(mut vm, key)
   let hash = key.bits
   if vm.tables[table].index.lookup(hash) is .Some(at) {
+    vm.heap.keep(value)
     vm.tables[table].entries[at.to_u64() * 2 + 1] = value
     return
   }
   vm.heap.allocated += 48
+  record_table(mut vm, table)
   let at = vm.tables[table].entries.len() / 2
   vm.tables[table].entries.push(key)
   vm.tables[table].entries.push(value)
@@ -52,6 +60,8 @@ priv fn table_delete(mut vm: Vm, table: u64, key: Value) -> bool {
 }
 
 priv fn compact(mut vm: Vm, table: u64) {
+  record_table(mut vm, table)
+  vm.tables[table].clean = 0
   let old = std.mem.take(mut vm.tables[table].entries)
   let moved: Vec<u64> = []
   let entries: Vec<Value> = []

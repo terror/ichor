@@ -109,8 +109,7 @@ priv fn array_spread(mut vm: Vm, target: Value, source: Value) fails { Throw } {
 
 priv fn feed(mut vm: Vm, target: Value, adder: Value, keyed: bool, value: Value) fails { Throw } {
   if adder == UNDEFINED {
-    vm.heap.allocated += 8
-    vm.heap.objects[target.id().to_u64()].elements.push(value)
+    push_element(mut vm, target, value)
     return
   }
   if !keyed {

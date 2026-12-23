@@ -33,14 +33,14 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
         .WrapCell => { vm.stack[a] = vm.heap.add_cell(vm.stack[b]) }
         .CopyCell => { vm.stack[a] = vm.heap.add_cell(vm.heap.cells[vm.stack[a].id().to_u64()]) }
         .LoadCell => { vm.stack[a] = vm.heap.cells[vm.stack[b].id().to_u64()] }
-        .StoreCell => { vm.heap.cells[vm.stack[a].id().to_u64()] = vm.stack[b] }
+        .StoreCell => vm.heap.set_cell(vm.stack[a], vm.stack[b])
         .LoadCapture => {
           let closure = vm.heap.objects[vm.frames[index].callee.id().to_u64()].data
           vm.stack[a] = vm.heap.cells[vm.closures[closure].captures[i.b.to_u64()].id().to_u64()]
         }
         .StoreCapture => {
           let closure = vm.heap.objects[vm.frames[index].callee.id().to_u64()].data
-          vm.heap.cells[vm.closures[closure].captures[i.a.to_u64()].id().to_u64()] = vm.stack[b]
+          vm.heap.set_cell(vm.closures[closure].captures[i.a.to_u64()], vm.stack[b])
         }
         .CheckHole => {
           if vm.stack[a] == HOLE {
@@ -79,7 +79,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
               continue
             }
             if vm.heap.cells[cache.slot.to_u64()] != HOLE {
-              vm.heap.cells[cache.slot.to_u64()] = vm.stack[b]
+              vm.heap.set_cell(Value.cell(cache.slot), vm.stack[b])
               continue
             }
           }
@@ -523,11 +523,13 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
             let at = key.to_integer().to_u64()
             let length = vm.heap.objects[id].elements.len()
             if at < length && vm.heap.objects[id].elements[at] != HOLE && !vm.heap.objects[id].elements[at].is_cell() {
+              vm.heap.record_element(id, at, value)
               vm.heap.objects[id].elements[at] = value
               continue
             }
             if at == length && vm.heap.objects[id].kind == .Array && !vm.heap.objects[id].indexed && vm.heap.objects[id].extensible && !vm.heap.objects[id].fixed_length && has_plain_prototype(vm, id) {
               vm.heap.allocated += 8
+              vm.heap.record_element(id, at, value)
               vm.heap.objects[id].elements.push(value)
               continue
             }
@@ -569,7 +571,10 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
         .SuperBase => { vm.stack[a] = prototype_of(mut vm, vm.stack[a])? }
         .MapArgument => {
           let id = vm.stack[a].id().to_u64()
-          if i.c.to_u64() < vm.heap.objects[id].elements.len() { vm.heap.objects[id].elements[i.c.to_u64()] = vm.stack[b] }
+          if i.c.to_u64() < vm.heap.objects[id].elements.len() {
+            vm.heap.record(id)
+            vm.heap.objects[id].elements[i.c.to_u64()] = vm.stack[b]
+          }
         }
         .ResolveGlobal => {
           let key = vm.program.keys[keys + i.b.to_u64()]
@@ -605,6 +610,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
         .ArrayPush => {
           let id = vm.stack[a].id().to_u64()
           vm.heap.allocated += 8
+          vm.heap.record_element(id, vm.heap.objects[id].elements.len(), vm.stack[b])
           vm.heap.objects[id].elements.push(vm.stack[b])
         }
         .ArrayHole => { vm.heap.objects[vm.stack[a].id().to_u64()].elements.push(HOLE) }
@@ -666,7 +672,10 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           vm.stack[a] = constructor
           vm.stack[a + 1] = prototype
         }
-        .SetFields => { vm.closures[vm.heap.objects[vm.stack[a].id().to_u64()].data].fields = vm.stack[b] }
+        .SetFields => {
+          vm.heap.record(vm.stack[a].id().to_u64())
+          vm.closures[vm.heap.objects[vm.stack[a].id().to_u64()].data].fields = vm.stack[b]
+        }
         .InitializeFields => {
           let fields = vm.closures[vm.heap.objects[vm.stack[a].id().to_u64()].data].fields
           if fields != UNDEFINED {
@@ -931,7 +940,7 @@ priv fn set_global(mut vm: Vm, key: Key, value: Value, strict: bool) fails { Thr
       fail throw_error(mut vm, .ReferenceError, "Cannot access '$name' before initialization")
     }
     if binding.constant { fail type_error(mut vm, "Assignment to constant variable.") }
-    vm.heap.cells[binding.cell.to_u64()] = value
+    vm.heap.set_cell(Value.cell(binding.cell), value)
     return
   }
   let global = vm.realm.global
@@ -1237,6 +1246,7 @@ priv fn template_object(mut vm: Vm, code: u64, index: u64) -> Value {
   vm.heap.define(strings.id(), vm.names.raw, raw, 0)
   freeze(mut vm, raw.id(), true)
   freeze(mut vm, strings.id(), true)
+  vm.heap.keep(strings)
   vm.program.codes[code].templates[index].object = strings
   strings
 }

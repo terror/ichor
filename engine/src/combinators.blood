@@ -147,6 +147,7 @@ priv fn settle_element(mut vm: Vm, call: Call) -> Value fails { Throw } {
     value
   }
   let values = vm.heap.objects[call.receiver.id().to_u64()].elements[0].id().to_u64()
+  vm.heap.record(values)
   vm.heap.objects[values].elements[argument(vm, call, 1).to_integer().to_u64()] = entry
   count_down(mut vm, call.receiver, kind == 3)?
   UNDEFINED

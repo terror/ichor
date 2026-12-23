@@ -409,6 +409,7 @@ pub fn Vm.new() -> Vm {
     rejections: [],
     caches: [],
     stubs: Vec.filled(STUBS, Stub {}),
+    marker: Marker { full: true, seen: Set.new() },
     staged: Call { callee: UNDEFINED, receiver: UNDEFINED, start: 0, count: 0 },
     counts: Map.new(),
     clocks: Map.new(),

@@ -52,11 +52,11 @@ priv fn load_harness(root: str) -> Map<str, str> needs { std.sys.Fs } fails { st
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
   let arguments = std.os.args()
-  if arguments.len() < 4 || arguments[0] != "parse" && arguments[0] != "run" {
-    std.sys.Stdio.eprintln("usage: ichor-test262 parse ROOT FAILURES PATH...\n       ichor-test262 run ROOT FAILURES PATH...")
+  if arguments.len() < 4 || arguments[0] != "parse" && arguments[0] != "run" && arguments[0] != "stress" {
+    std.sys.Stdio.eprintln("usage: ichor-test262 parse ROOT FAILURES PATH...\n       ichor-test262 run ROOT FAILURES PATH...\n       ichor-test262 stress ROOT FAILURES PATH...")
     return 2
   }
-  let run = arguments[0] == "run"
+  let run = arguments[0] != "parse"
   let paths: Vec<str> = []
   for i in 3..arguments.len() {
     for path in collect(std.path.join(arguments[1], "test/${arguments[i]}"))? { paths.push(path.clone()) }
@@ -64,7 +64,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
   let known = Map<str, bool>.new()
   for name in read(arguments[2]).split("\n") { known.insert(name.clone(), true) }
   let suite = if run {
-    Suite { harness: load_harness(std.path.join(arguments[1], "harness"))?, fixtures: load_fixtures(std.path.join(arguments[1], "test"))? }
+    Suite { harness: load_harness(std.path.join(arguments[1], "harness"))?, fixtures: load_fixtures(std.path.join(arguments[1], "test"))?, stress: arguments[0] == "stress" }
   } else {
     Suite { harness: Map.new(), fixtures: Map.new() }
   }

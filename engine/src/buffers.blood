@@ -843,6 +843,7 @@ priv fn sort_numbers(mut vm: Vm, values: u64, element: ElementType) {
     let flip = if element == .BigInt64 { sign } else { 0 }
     for i in 0..vm.heap.objects[values].elements.len() { keys.push(element_bits(vm, vm.heap.objects[values].elements[i], element) ^ flip) }
     keys.sort()
+    vm.heap.record(values)
     for i in 0..keys.len() {
       let bits = keys[i] ^ flip
       let number = if element == .BigInt64 { std.bigint.BigInt.from_i64(bits.to_i64()) } else { std.bigint.BigInt.from_u64(bits) }

@@ -208,6 +208,7 @@ priv fn start_timer(mut vm: Vm, index: u64) -> bool fails { Throw } {
 pub fn Vm.advance(mut vm: Vm, budget: u64) -> Status {
   vm.fuel = budget
   vm.slice = true
+  start_waits(mut vm)
   while true {
     if vm.halted { return .Finished }
     if vm.fuel == 0 { return .Running }
@@ -266,6 +267,12 @@ pub fn Vm.show_result(mut vm: Vm) {
   let shown = inspect(mut vm, value, 4, 0)
   let Shown { parts, .. } = move shown
   vm.output.push(Line { level: .Result, parts })
+}
+
+pub fn Vm.stress_collector(mut vm: Vm) {
+  vm.stress = true
+  vm.heap.full_at = vm.heap.allocated + STRESS_SLICE * 10
+  schedule(mut vm)
 }
 
 pub fn Vm.take_output(mut vm: Vm) -> Vec<Line> { std.mem.take(mut vm.output) }

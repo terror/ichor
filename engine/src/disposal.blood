@@ -111,6 +111,7 @@ priv fn new_resources(mut vm: Vm) -> Value { new_array(mut vm, [FALSE, FALSE]) }
 priv fn push_resource(mut vm: Vm, list: Value, value: Value, method: Value, kind: i32) {
   let id = list.id().to_u64()
   vm.heap.allocated += 24
+  vm.heap.record(id)
   vm.heap.objects[id].elements.push(value)
   vm.heap.objects[id].elements.push(method)
   vm.heap.objects[id].elements.push(Value.integer(kind))

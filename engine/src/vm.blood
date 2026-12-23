@@ -64,7 +64,7 @@ priv struct Coroutine {
   promise: Value = UNDEFINED
   object: Value = UNDEFINED
   detached: bool = false
-  marked: bool = false
+  age: u8 = 0
   value: u16 = 0
   mode: u16 = 0
   kind: u8 = 0
@@ -119,6 +119,9 @@ priv struct Timer {
 
 priv struct Table {
   entries: Vec<Value>
+  clean: u64 = 0
+  old: bool = false
+  recorded: bool = false
   index: Map<u64, u32>
   size: u64 = 0
   iterators: Vec<u32> = []
@@ -163,6 +166,16 @@ pub linear struct Vm {
   priv closures: Vec<Closure>
   priv free_closures: Vec<u32>
   priv free_coroutines: Vec<u32>
+  priv young_coroutines: Vec<u32> = []
+  priv recorded_coroutines: Vec<u32> = []
+  priv recorded_tables: Vec<u32> = []
+  priv scanned: Scanned = Scanned {}
+  priv phase: Phase = Phase.Idle
+  priv marker: Marker
+  priv sweeper: Sweeper = Sweeper {}
+  priv promotions: u32 = 0
+  priv stress: bool = false
+  priv missed: str = ""
   priv free_promises: Vec<u32>
   priv free_tables: Vec<u32>
   priv buffers: Vec<Buffer>
@@ -676,7 +689,15 @@ priv fn finish_coroutine(mut vm: Vm, coroutine: u32, landing: Landing, wrap: boo
 
 priv fn checkpoint(mut vm: Vm) -> bool fails { Throw } {
   if vm.heap.allocated >= vm.heap.threshold && vm.depth == 0 {
-    collect(mut vm)
+    if vm.heap.full_at == 0 { collect(mut vm) }
+    collect_step(mut vm, if vm.stress { 200 } else { std.num.max(WORK, vm.heap.live / 10_000) })
+    if vm.heap.allocated > vm.limit { collect(mut vm) }
+    schedule(mut vm)
+    if !vm.missed.is_empty() {
+      let _ = throw_error(mut vm, .Error, "Collector error: ${vm.missed}")
+      vm.halted = true
+      fail Throw {}
+    }
     if vm.heap.live > vm.limit {
       let _ = range_error(mut vm, "Out of memory")
       vm.halted = true

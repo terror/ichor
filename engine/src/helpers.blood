@@ -116,6 +116,7 @@ priv fn store_inner(mut vm: Vm, state: u64, value: Value, method: Value) fails {
     fail type_error(mut vm, "$text is not an object")
   }
   let next = get(mut vm, iterator, vm.names.next)?
+  vm.heap.record(state)
   vm.heap.objects[state].elements[HELPER_INNER] = iterator
   vm.heap.objects[state].elements[HELPER_INNER_NEXT] = next
 }

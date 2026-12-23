@@ -9,7 +9,7 @@ pub struct Text {
   priv next: u32 = 0
   priv hash: u64 = 0
   pub interned: bool = false
-  pub marked: bool = false
+  pub age: u8 = 0
 }
 
 priv const ROPE_MINIMUM: u32 = 32
@@ -50,10 +50,12 @@ pub fn Heap.add_text(mut heap: Heap, move text: Text) -> u32 {
   heap.allocated += 64 + text.bytes.len() + text.units.len() * 2
   if heap.free_strings.try_pop() is .Some(id) {
     heap.strings[id.to_u64()] = text
+    heap.young_strings.push(id)
     return id
   }
   let id = heap.strings.len().to_u32()
   heap.strings.push(text)
+  heap.young_strings.push(id)
   id
 }
 
@@ -229,7 +231,10 @@ pub fn Heap.intern(mut heap: Heap, string: Value) -> u32 {
   let first = heap.names.get(hash) ?? NOT_FOUND
   let candidate = first
   while candidate != NOT_FOUND {
-    if heap.same_text(string, Value.string(candidate)) { return candidate }
+    if heap.same_text(string, Value.string(candidate)) {
+      heap.strings[candidate.to_u64()].age = heap.color
+      return candidate
+    }
     candidate = heap.strings[candidate.to_u64()].next
   }
   heap.strings[id.to_u64()].interned = true

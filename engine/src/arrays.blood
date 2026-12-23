@@ -162,7 +162,10 @@ priv fn array_push(mut vm: Vm, object: Value, call: Call) -> Value fails { Throw
   if is_dense(vm, object) && !inherits_elements(vm, object) {
     let id = object.id().to_u64()
     vm.heap.allocated += call.count * 8
-    for i in 0..call.count { vm.heap.objects[id].elements.push(vm.stack[call.start + i]) }
+    for i in 0..call.count {
+      vm.heap.record_element(id, vm.heap.objects[id].elements.len(), vm.stack[call.start + i])
+      vm.heap.objects[id].elements.push(vm.stack[call.start + i])
+    }
     return Value.count(vm.heap.objects[id].elements.len())
   }
   let length = length_of(mut vm, object)?
@@ -194,7 +197,10 @@ priv fn array_pop(mut vm: Vm, object: Value) -> Value fails { Throw } {
 
 priv fn array_shift(mut vm: Vm, object: Value) -> Value fails { Throw } {
   let id = object.id().to_u64()
-  if is_packed(vm, object) { return vm.heap.objects[id].elements.try_remove(0) ?? UNDEFINED }
+  if is_packed(vm, object) {
+    vm.heap.record(id)
+    return vm.heap.objects[id].elements.try_remove(0) ?? UNDEFINED
+  }
   let length = length_of(mut vm, object)?
   if length == 0 {
     set_length(mut vm, object, 0)?
@@ -212,6 +218,7 @@ priv fn array_unshift(mut vm: Vm, object: Value, call: Call) -> Value fails { Th
   if is_packed(vm, object) && !inherits_elements(vm, object) {
     let elements: Vec<Value> = []
     for i in 0..call.count { elements.push(vm.stack[call.start + i]) }
+    vm.heap.record(id)
     let old = std.mem.take(mut vm.heap.objects[id].elements)
     elements.append_copy(old)
     vm.heap.allocated += elements.len() * 8
@@ -270,6 +277,7 @@ priv fn array_splice(mut vm: Vm, object: Value, call: Call) -> Value fails { Thr
   let result = array_species(mut vm, object, removed)?
   let id = object.id().to_u64()
   if is_packed(vm, object) && is_dense(vm, result) && vm.heap.objects[id].elements.len() == length && (added <= removed || !inherits_elements(vm, object)) {
+    vm.heap.record(id)
     let old = std.mem.take(mut vm.heap.objects[id].elements)
     let elements = Vec.with_capacity<Value>(length - removed + added)
     let taken = Vec.with_capacity<Value>(removed)
@@ -377,6 +385,7 @@ priv fn array_join(mut vm: Vm, object: Value, separator: Value) -> Value fails {
 
 priv fn array_reverse(mut vm: Vm, object: Value) -> Value fails { Throw } {
   if is_packed(vm, object) {
+    vm.heap.record(object.id().to_u64())
     vm.heap.objects[object.id().to_u64()].elements.reverse()
     return object
   }

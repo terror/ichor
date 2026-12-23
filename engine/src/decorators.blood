@@ -58,8 +58,7 @@ priv fn plan_element(vm: Vm, plan: Value, index: u64) -> PlanElement {
 priv fn list_values(vm: Vm, list: Value) -> Vec<Value> { vm.heap.objects[list.id().to_u64()].elements.clone() }
 
 priv fn list_push(mut vm: Vm, list: Value, value: Value) {
-  vm.heap.allocated += 8
-  vm.heap.objects[list.id().to_u64()].elements.push(value)
+  push_element(mut vm, list, value)
 }
 
 priv fn decorator_function(mut vm: Vm, magic: u64, length: i32, inner: Value) -> Value {
@@ -198,6 +197,8 @@ priv fn decorate_element(mut vm: Vm, home: Value, plan: Value, index: u64, metad
   }
   initializers.reverse()
   let record = vm.heap.objects[plan.id().to_u64()].elements[index].id().to_u64()
+  vm.heap.record(record)
+  vm.heap.record(element.initializers.id().to_u64())
   vm.heap.objects[record].elements[3] = value
   vm.heap.objects[record].elements[4] = setter
   vm.heap.objects[element.initializers.id().to_u64()].elements = initializers

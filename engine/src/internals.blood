@@ -33,7 +33,10 @@ priv fn internals(mut vm: Vm, call: Call) -> Value fails { Throw } {
       invoke(mut vm, function, global, [])?
     }
     1 => {
-      if vm.depth == 0 { collect(mut vm) } else { vm.heap.allocated = vm.heap.threshold }
+      if vm.depth == 0 { collect(mut vm) } else {
+        vm.heap.full_at = 0
+        vm.heap.threshold = 0
+      }
       UNDEFINED
     }
     3 => {

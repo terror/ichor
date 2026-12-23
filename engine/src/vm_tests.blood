@@ -223,10 +223,39 @@ test "host internals" {
 
 test "garbage is collected" {
   let vm = Vm.new()
-  vm.heap.threshold = 100_000
-  let _ = vm.start("", "let foo = []; for (let i = 0; i < 20000; i++) foo = [foo.length, { i }]; foo[1].i", false)
+  vm.stress_collector()
+  let source = "const foo = [], bar = new Map(); let baz; function* bob(x) { while (true) x = [yield x]; } const g = bob({}); for (let i = 0; i < 1000; i++) { baz = () => i; foo[i % 200] = { i }; bar.set(i % 300, { i }); g.next({ i }); Promise.resolve({ i }).then((x) => { foo.x = x; }); } console.log([baz(), foo[199].i, bar.get(99).i, g.next({ i: 7 }).value[0].i].join())"
+  let _ = vm.start("", source, false)
   let _ = vm.advance(10_000_000)
-  assert vm.completion == Value.integer(19999)
+  assert vm.missed == ""
+  assert text_of(vm.take_output()) == "999,999,999,7"
+  collect(mut vm)
   assert vm.heap.live < 2_000_000
   vm.close()
+}
+
+test "survivors are promoted" {
+  let vm = Vm.new()
+  let _ = vm.start("", "const foo = []; for (let i = 0; i < 500000; i++) foo.push({ i }); foo.reduce((x, y) => x + y.i, 0)", false)
+  let _ = vm.advance(100_000_000)
+  assert vm.completion == Value.number(124999750000.0)
+  collect(mut vm)
+  assert vm.heap.live > 40_000_000
+  vm.close()
+}
+
+test "waits are timed from the next slice" {
+  let vm = Vm.new()
+  let _ = vm.start("", "const foo = new Int32Array(new SharedArrayBuffer(8)); Atomics.wait(foo, 0, 0, 10); Atomics.waitAsync(foo, 0, 0, 10)", false)
+  let delays: Vec<f64> = []
+  while true {
+    match vm.advance(1000) {
+      .Waiting { delay } => delays.push(delay)
+      .Finished => break
+      _ => delays.push(-1.0)
+    }
+    vm.now += 5.0
+  }
+  vm.close()
+  assert delays == [-1.0, 10.0, 5.0, 0.0, 10.0, 5.0]
 }

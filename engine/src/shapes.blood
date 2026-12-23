@@ -68,6 +68,7 @@ pub fn Shape.find(shape: Shape, key: Key) -> u32 {
 
 pub fn Heap.extend_shape(mut heap: Heap, shape: u32, key: Key, flags: u8) -> u32 {
   let id = shape.to_u64()
+  if key.is_name() { heap.keep(Value.string(key.id())) }
   if heap.shapes[id].unique {
     let slot = heap.shapes[id].properties.len().to_u32()
     heap.shapes[id].properties.push(Property { key, flags })

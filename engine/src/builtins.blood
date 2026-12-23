@@ -295,6 +295,7 @@ priv fn function_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   if call.target != UNDEFINED && call.target != call.callee {
     let id = function.id().to_u64()
     let fallback = vm.heap.objects[id].prototype
+    vm.heap.record(id)
     vm.heap.objects[id].prototype = prototype_from(mut vm, call.target, fallback)?
   }
   function

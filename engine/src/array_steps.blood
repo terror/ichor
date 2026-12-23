@@ -157,6 +157,7 @@ priv fn array_sort(mut vm: Vm, base: u64, copies: bool, typed: bool) -> Step fai
       if value == HOLE { continue }
       if value == UNDEFINED { vm.stack[base + TOTAL] = Value.count(counter(vm, base + TOTAL) + 1) } else {
         vm.heap.allocated += 8
+        vm.heap.record_element(values, vm.heap.objects[values].elements.len(), value)
         vm.heap.objects[values].elements.push(value)
       }
     }
@@ -224,6 +225,7 @@ priv fn merge_step(mut vm: Vm, base: u64, compare: Value) -> bool fails { Throw 
     }
     let takes_left = if contested { !(order > 0.0) } else { left < middle }
     if contested { decided = false }
+    vm.heap.record(spare)
     vm.heap.objects[spare].elements[left + right - middle] = vm.heap.objects[values].elements[if takes_left { left } else { right }]
     if takes_left { vm.stack[base + LEFT] = Value.count(left + 1) } else { vm.stack[base + RIGHT] = Value.count(right + 1) }
   }
@@ -262,6 +264,7 @@ priv fn sort_texts(mut vm: Vm, values: u64) fails { Throw } {
     std.mem.swap(mut source, mut target)
     width *= 2
   }
+  vm.heap.record(values)
   for i in 0..count { vm.heap.objects[values].elements[i] = source[i].1 }
 }
 

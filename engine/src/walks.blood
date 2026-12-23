@@ -41,8 +41,10 @@ priv fn table_iterator(mut vm: Vm, collection: Value, kind: u64) -> Value {
 }
 
 priv fn push_element(mut vm: Vm, array: Value, value: Value) {
+  let id = array.id().to_u64()
   vm.heap.allocated += 8
-  vm.heap.objects[array.id().to_u64()].elements.push(value)
+  vm.heap.record_element(id, vm.heap.objects[id].elements.len(), value)
+  vm.heap.objects[id].elements.push(value)
 }
 
 priv fn open_method(mut vm: Vm, base: u64, source: Value, method: Value) fails { Throw } {

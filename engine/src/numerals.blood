@@ -604,6 +604,7 @@ priv fn bound_format(mut vm: Vm, this: Value, formatter: Value) -> Value {
   if vm.heap.objects[id].inner != UNDEFINED { return vm.heap.objects[id].inner }
   let function = bound_native(mut vm, formatter, [this])
   if formatter == vm.realm.collator_comparer { vm.heap.define(function.id(), vm.names.length, Value.integer(2), CONFIGURABLE) }
+  vm.heap.record(id)
   vm.heap.objects[id].inner = function
   function
 }

@@ -57,11 +57,12 @@ priv fn registry_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
     for n in 0..CELL_WIDTH { kept.push(vm.heap.objects[id].elements[i * CELL_WIDTH + n]) }
   }
   let removed = kept.len() != vm.heap.objects[id].elements.len()
+  vm.heap.record(id)
   vm.heap.objects[id].elements = kept
   Value.boolean(removed)
 }
 
-priv fn is_alive(vm: Vm, value: Value) -> bool { !value.is_object() || vm.heap.objects[value.id().to_u64()].marked }
+priv fn is_alive(vm: Vm, value: Value) -> bool { !value.is_object() || vm.heap.objects[value.id().to_u64()].age & 3 == vm.heap.color }
 
 priv fn trace_ephemerons(mut vm: Vm, mut m: Marker) {
   for i in 0..m.weak.len() {

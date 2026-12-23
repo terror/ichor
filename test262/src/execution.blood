@@ -14,6 +14,7 @@ priv struct Outcome {
 priv struct Suite {
   harness: Map<str, str>
   fixtures: Map<str, Vec<u8>>
+  stress: bool = false
 }
 
 priv fn load_modules(mut vm: ichor.Vm, suite: Suite) {
@@ -77,6 +78,7 @@ priv fn run_agent(suite: Suite, cluster: Shared<Mutex<ichor.Cluster>>) {
   let vm = ichor.Vm.new()
   vm.locales = ichor.locales.parts()
   vm.join(cluster)
+  if suite.stress { vm.stress_collector() }
   vm.expose_internals("$262")
   let _ = run_script(mut vm, "", source, false, suite, cluster, true)
   vm.close()
@@ -108,6 +110,7 @@ priv fn run_main(path: str, source: str, metadata: Metadata, suite: Suite, label
   let vm = ichor.Vm.new()
   vm.locales = ichor.locales.parts()
   vm.join(cluster)
+  if suite.stress { vm.stress_collector() }
   let verdict = judge(mut vm, path, source, metadata, suite, label, cluster)
   vm.close()
   ichor.stop_agents(cluster)
