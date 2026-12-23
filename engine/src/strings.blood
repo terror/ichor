@@ -150,7 +150,14 @@ pub fn Heap.units(mut heap: Heap, string: Value) -> Vec<u16> {
 }
 
 pub fn Heap.text(mut heap: Heap, string: Value) -> Vec<u8> {
-  let bytes: Vec<u8> = []
+  heap.flatten(string)
+  let id = string.id().to_u64()
+  if heap.strings[id].units.is_empty() {
+    let high: u8 = 0
+    for byte in heap.strings[id].bytes { high |= byte }
+    if high < 0x80 { return heap.strings[id].bytes.clone() }
+  }
+  let bytes = Vec.with_capacity<u8>(heap.strings[id].length.to_u64())
   for unit in heap.units(string) { ichor.syntax.push_scalar(mut bytes, unit.to_u32()) }
   bytes
 }

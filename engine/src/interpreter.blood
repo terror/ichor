@@ -993,7 +993,9 @@ priv fn push_simple(mut vm: Vm, code: u64, base: u64, start: u64, count: u64, ca
 priv fn construct_simple(mut vm: Vm, callee: Value, start: u64, count: u64, dst: u16) -> bool {
   if !callee.is_object() { return false }
   let id = callee.id().to_u64()
-  if vm.heap.objects[id].kind != .Closure || vm.heap.objects[id].shape != vm.realm.constructor_shape { return false }
+  if vm.heap.objects[id].kind != .Closure { return false }
+  vm.heap.settle(id)
+  if vm.heap.objects[id].shape != vm.realm.constructor_shape { return false }
   let code = vm.closures[vm.heap.objects[id].data].code.to_u64()
   if !vm.program.codes[code].simple || vm.program.codes[code].realm != vm.current || vm.frames.len() >= MAX_FRAMES { return false }
   let prototype = vm.heap.slot_of(id, 2)
@@ -1017,7 +1019,10 @@ priv fn find_holder(mut vm: Vm, object: u64, key: Key) -> Option<u32> {
     let kind = vm.heap.objects[id].kind
     if is_exotic(kind) { return .None }
     let shape = vm.heap.objects[id].shape.to_u64()
-    if vm.heap.shapes[shape].find(key) != NOT_FOUND { return .Some(id.to_u32()) }
+    if vm.heap.shapes[shape].find(key) != NOT_FOUND {
+      if key == vm.names.prototype { vm.heap.settle(id) }
+      return .Some(id.to_u32())
+    }
     if key == vm.names.length && (kind == .Array || kind == .String) { return .None }
     let prototype = vm.heap.objects[id].prototype
     if !prototype.is_object() { return .Some(0) }
@@ -1094,6 +1099,14 @@ priv fn get_cached(mut vm: Vm, object: Value, key: Key, pc: u64) -> Value fails 
 priv fn set_cached(mut vm: Vm, object: Value, key: Key, value: Value, strict: bool, pc: u64) fails { Throw } {
   if object.is_object() {
     let id = object.id().to_u64()
+    if vm.heap.objects[id].shape == vm.heap.lazy_shape {
+      if key == vm.names.prototype {
+        vm.heap.objects[id].shape = vm.heap.settled_shape
+        vm.heap.set_slot(id, PROTOTYPE_SLOT.to_u64(), value)
+        return
+      }
+      vm.heap.settle(id)
+    }
     let shape = vm.heap.objects[id].shape
     let place = stub_index(shape ^ 0x155, key)
     let stub = vm.stubs[place]

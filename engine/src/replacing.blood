@@ -167,7 +167,7 @@ priv fn collect_matches(mut vm: Vm, regexp: Value, subject: Value, unicode: bool
 }
 
 priv fn regexp_match_all(mut vm: Vm, regexp: Value, subject: Value) -> Value fails { Throw } {
-  let constructor = species(mut vm, regexp, constructor_of(vm, vm.realm.regexp))?
+  let constructor = species(mut vm, regexp, constructor_of(mut vm, vm.realm.regexp))?
   let flags = get(mut vm, regexp, vm.names.flags)?
   let flags = to_text(mut vm, flags)?
   let matcher = construct_with(mut vm, constructor, constructor, [regexp, flags])?
@@ -227,8 +227,8 @@ priv fn plain_split(mut vm: Vm, regexp: Value, plain: PlainPattern, subject: Val
 }
 
 priv fn regexp_split(mut vm: Vm, regexp: Value, subject: Value, limit: Value) -> Value fails { Throw } {
-  if limit == UNDEFINED && plain_pattern(vm, regexp) is .Some(plain) && !plain.sticky && is_own_species(vm, vm.realm.regexp_constructor) { return plain_split(mut vm, regexp, plain, subject)? }
-  let constructor = species(mut vm, regexp, constructor_of(vm, vm.realm.regexp))?
+  if limit == UNDEFINED && plain_pattern(vm, regexp) is .Some(plain) && !plain.sticky && is_own_species(mut vm, vm.realm.regexp_constructor) { return plain_split(mut vm, regexp, plain, subject)? }
+  let constructor = species(mut vm, regexp, constructor_of(mut vm, vm.realm.regexp))?
   let flags = get(mut vm, regexp, vm.names.flags)?
   let flags = to_text(mut vm, flags)?
   let known = to_utf8(mut vm, flags)?

@@ -89,6 +89,7 @@ pub fn Heap.extend_shape(mut heap: Heap, shape: u32, key: Key, flags: u8) -> u32
 
 pub fn Heap.own_shape(mut heap: Heap, object: u32) -> u64 {
   let id = object.to_u64()
+  heap.settle(id)
   let shape = heap.objects[id].shape.to_u64()
   if heap.shapes[shape].unique { return shape }
   let properties = heap.shapes[shape].properties.clone()

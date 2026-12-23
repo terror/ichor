@@ -521,6 +521,11 @@ priv fn build_realm(mut vm: Vm) {
   let length = vm.heap.extend_shape(0, vm.names.length, CONFIGURABLE)
   vm.realm.function_shape = vm.heap.extend_shape(length, vm.names.name, CONFIGURABLE)
   vm.realm.constructor_shape = vm.heap.extend_shape(vm.realm.function_shape, vm.names.prototype, WRITABLE)
+  let properties = vm.heap.shapes[vm.realm.constructor_shape.to_u64()].properties.clone()
+  vm.heap.lazy_shape = vm.heap.shapes.len().to_u32()
+  vm.heap.shapes.push(new_shape(move properties, false))
+  vm.heap.settled_shape = vm.realm.constructor_shape
+  vm.heap.prototype_shape = vm.heap.extend_shape(0, vm.names.constructor, HIDDEN_FLAGS)
   for name in WELL_KNOWN {
     let description = vm.heap.string("Symbol.$name")
     vm.heap.symbols.push(Symbol { description })
@@ -576,7 +581,7 @@ priv fn build_globals(mut vm: Vm) {
   vm.heap.define(prototype.id(), Key.symbol(SYMBOL_TO_STRING_TAG), pair, CONFIGURABLE | ACCESSOR)
 }
 
-priv fn constructor_of(vm: Vm, prototype: Value) -> Value {
+priv fn constructor_of(mut vm: Vm, prototype: Value) -> Value {
   if vm.heap.own_property(prototype.id(), vm.names.constructor) is .Some(property) { property.value } else { UNDEFINED }
 }
 
@@ -585,12 +590,12 @@ priv fn build_walks(mut vm: Vm) {
   method(mut vm, array, "from", 1, .Walk, 0)
   method(mut vm, array, "of", 0, .ArrayOf, 0)
   let prototype = vm.realm.object
-  let object = constructor_of(vm, prototype)
+  let object = constructor_of(mut vm, prototype)
   method(mut vm, object, "fromEntries", 1, .Walk, 1)
   method(mut vm, object, "groupBy", 2, .Walk, 2)
   methods(mut vm, prototype, [("__defineGetter__", 2), ("__defineSetter__", 2), ("__lookupGetter__", 1), ("__lookupSetter__", 1)], .LegacyAccessor)
   let map = vm.realm.collections[0]
-  method(mut vm, constructor_of(vm, map), "groupBy", 2, .Walk, 3)
+  method(mut vm, constructor_of(mut vm, map), "groupBy", 2, .Walk, 3)
   method(mut vm, map, "forEach", 1, .Walk, 10)
   let set = vm.realm.collections[1]
   method(mut vm, set, "forEach", 1, .Walk, 11)
@@ -606,7 +611,7 @@ priv fn build_texts(mut vm: Vm) {
   methods(mut vm, string, TEXT_MATCHERS, .TextMatcher)
   methods(mut vm, string, [("replace", 2), ("replaceAll", 2)], .Replace)
   method(mut vm, string, "toWellFormed", 0, .TextExtra, 0)
-  method(mut vm, constructor_of(vm, string), "raw", 1, .TextExtra, 1)
+  method(mut vm, constructor_of(mut vm, string), "raw", 1, .TextExtra, 1)
   for pair in [("trimLeft", "trimStart"), ("trimRight", "trimEnd")] {
     let key = vm.heap.name(pair.1)
     if vm.heap.own_property(string.id(), key) is .Some(slot) { hidden(mut vm, string, pair.0, slot.value) }

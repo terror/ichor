@@ -590,16 +590,15 @@ priv fn make_closure(mut vm: Vm, code: u32, move captures: Vec<Value>) -> Value 
   let length = Value.count(vm.program.codes[index].length.to_u64())
   let name = vm.program.codes[index].name
   let constructs = generator || kind == .Normal && !asynchronous
-  let shape = if constructs { vm.realm.constructor_shape } else { vm.realm.function_shape }
+  let shape = if generator { vm.realm.constructor_shape } else if constructs { vm.heap.lazy_shape } else { vm.realm.function_shape }
   let function = Value.object(vm.heap.add_sized(Object { kind: .Closure, prototype, shape, data }, if constructs { 3 } else { 2 }))
   vm.heap.push_slot(function.id().to_u64(), length)
   vm.heap.push_slot(function.id().to_u64(), name)
-  if constructs {
-    let parent = if generator && asynchronous { vm.realm.async_generator } else if generator { vm.realm.generator } else { vm.realm.object }
+  if generator {
+    let parent = if asynchronous { vm.realm.async_generator } else { vm.realm.generator }
     let object = new_object(mut vm, parent)
-    if !generator { vm.heap.define(object.id(), vm.names.constructor, function, HIDDEN_FLAGS) }
     vm.heap.push_slot(function.id().to_u64(), object)
-  }
+  } else if constructs { vm.heap.push_slot(function.id().to_u64(), vm.realm.object) }
   function
 }
 

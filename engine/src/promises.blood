@@ -196,7 +196,7 @@ priv fn promise_then(mut vm: Vm, call: Call) -> Value fails { Throw } {
   capability.promise
 }
 
-priv fn is_own_species(vm: Vm, constructor: Value) -> bool {
+priv fn is_own_species(mut vm: Vm, constructor: Value) -> bool {
   if !is_constructor(vm, constructor) || is_proxy(vm, constructor.id()) { return false }
   let slot = vm.heap.own_property(constructor.id(), Key.symbol(SYMBOL_SPECIES)) ?? return false
   slot.flags & ACCESSOR != 0 && is_native(vm, vm.heap.slot_of(slot.value.id().to_u64(), 0), .Receiver)
@@ -209,7 +209,7 @@ priv fn species(mut vm: Vm, object: Value, fallback: Value) -> Value fails { Thr
     let text = display(mut vm, constructor)
     fail type_error(mut vm, "The .constructor property is not an object: $text")
   }
-  if is_own_species(vm, constructor) { return constructor }
+  if is_own_species(mut vm, constructor) { return constructor }
   let found = get(mut vm, constructor, Key.symbol(SYMBOL_SPECIES))?
   if found.is_nullish() { return fallback }
   if is_constructor(vm, found) { return found }

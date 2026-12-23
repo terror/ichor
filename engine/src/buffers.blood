@@ -350,7 +350,7 @@ priv fn buffer_slice(mut vm: Vm, call: Call, buffer: u64) -> Value fails { Throw
   let start = relative(mut vm, argument(vm, call, 0), length, 0)?
   let end = relative(mut vm, argument(vm, call, 1), length, length)?
   let count = if end > start { end - start } else { 0 }
-  let fallback = constructor_of(vm, vm.realm.array_buffer)
+  let fallback = constructor_of(mut vm, vm.realm.array_buffer)
   let constructor = species(mut vm, call.receiver, fallback)?
   let result = construct_with(mut vm, constructor, constructor, [Value.count(count)])?
   let target = check_buffer(mut vm, result, "slice")?

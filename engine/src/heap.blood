@@ -102,6 +102,9 @@ pub struct Heap {
   priv young_bigints: Vec<u32> = []
   priv full_at: u64 = FULL_MINIMUM
   priv nursery_end: u64 = NURSERY
+  priv lazy_shape: u32 = NOT_FOUND
+  priv settled_shape: u32 = 0
+  priv prototype_shape: u32 = 0
   priv bigints: Vec<Big> = []
   priv free_bigints: Vec<u32> = []
   priv big_names: Map<str, u32>
@@ -127,6 +130,8 @@ priv const NURSERY: u64 = 16_000_000
 priv const FULL_MINIMUM: u64 = 64_000_000
 
 priv const RECORDED: u8 = 4
+
+priv const PROTOTYPE_SLOT: u32 = 2
 
 @derive(Copy)
 priv struct RecordedElement {
@@ -383,7 +388,7 @@ pub fn Heap.key_text(mut heap: Heap, key: Key) -> Value {
   Value.string(key.id())
 }
 
-pub fn Heap.own_property(heap: Heap, object: u32, key: Key) -> Option<Slot> {
+pub fn Heap.own_property(mut heap: Heap, object: u32, key: Key) -> Option<Slot> {
   let id = object.to_u64()
   if key.is_index() {
     let index = key.id().to_u64()
@@ -396,8 +401,19 @@ pub fn Heap.own_property(heap: Heap, object: u32, key: Key) -> Option<Slot> {
   let shape = heap.objects[id].shape.to_u64()
   let slot = heap.shapes[shape].find(key)
   if slot == NOT_FOUND { return .None }
+  if shape == heap.lazy_shape.to_u64() && slot == PROTOTYPE_SLOT { heap.settle(id) }
   let flags = heap.shapes[shape].properties[slot.to_u64()].flags
   .Some(Slot { value: heap.unwrap(heap.slot_of(id, slot.to_u64())), flags })
+}
+
+pub fn Heap.settle(mut heap: Heap, id: u64) {
+  if heap.objects[id].shape != heap.lazy_shape { return }
+  let prototype = heap.slot_of(id, PROTOTYPE_SLOT.to_u64())
+  let shape = heap.prototype_shape
+  let object = heap.add_sized(Object { kind: .Ordinary, prototype, shape }, 1)
+  heap.push_slot(object.to_u64(), Value.object(id.to_u32()))
+  heap.objects[id].shape = heap.settled_shape
+  heap.set_slot(id, PROTOTYPE_SLOT.to_u64(), Value.object(object))
 }
 
 pub fn Heap.unwrap(heap: Heap, value: Value) -> Value { if value.is_cell() { heap.cells[value.id().to_u64()] } else { value } }
@@ -420,6 +436,11 @@ pub fn Heap.define(mut heap: Heap, object: u32, key: Key, value: Value, flags: u
   if key.is_index() && define_element(mut heap, id, key.id().to_u64(), value, flags) { return }
   let shape = heap.objects[id].shape
   let slot = heap.shapes[shape.to_u64()].find(key)
+  if shape == heap.lazy_shape && (slot == NOT_FOUND || slot == PROTOTYPE_SLOT) {
+    heap.settle(id)
+    heap.define(object, key, value, flags)
+    return
+  }
   if slot != NOT_FOUND {
     heap.set_flags(object, slot, flags)
     let old = heap.slot_of(id, slot.to_u64())
