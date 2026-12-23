@@ -3,6 +3,7 @@
 let state = (typeof SEED === 'number' ? SEED : +(typeof process === 'object' ? process.argv[2] : arguments[0])) | 0;
 
 const print = console.log;
+delete Error.stackTraceLimit;
 Object.defineProperty(globalThis, Symbol.toStringTag, { value: 'global', configurable: true });
 const word = () => {
   state = Math.imul(state ^ state >>> 15, 0x2c1b3c6d) + 0x9e3779b9 | 0;

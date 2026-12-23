@@ -52,6 +52,7 @@ const version = readFileSync(join(import.meta.dirname, '../justfile'), 'utf8').m
 const dated = lists.slice(1).map((list) => [...list].some((line) => line.startsWith('cldr ') && line.split(' ')[1].split('.')[0] !== version));
 
 const EXPLAINED = [
+  [/ Number\.prototype\.toString /, /=> "-?[\da-z.]{12,}"/],
   [/America\/Sao_Paulo/],
   [/^\d+ call (sloppy|strict) .*\bwith \(/],
   [/ DisplayNames\.of .*"region".*\("(AN|DD|FX|NT|SU|TP|YU|CS)"\)/],

@@ -11,6 +11,8 @@ defaults:
 
 env:
   BLOOD_VERSION: 0.0.19
+  SPIDERMONKEY_SHA256: b22ce384d5fa34fa241aba3ac2a7912bc6d61b02fb0b2f7ee588b4e9ddf9d973
+  SPIDERMONKEY_VERSION: 162.0.2
 
 jobs:
   fuzz:
@@ -65,5 +67,12 @@ jobs:
         rm install.sh
         echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
+    - name: Install SpiderMonkey
+      run: |
+        curl -fsSLO "https://archive.mozilla.org/pub/firefox/releases/$SPIDERMONKEY_VERSION/jsshell/jsshell-mac.zip"
+        echo "$SPIDERMONKEY_SHA256  jsshell-mac.zip" | shasum -a 256 -c
+        unzip -q jsshell-mac.zip -d vendor/spidermonkey
+        rm jsshell-mac.zip
+
     - name: Compare
-      run: just compare ${{ matrix.program }} "$((GITHUB_RUN_ID * 100000))" ${{ matrix.count }} v8=node jsc=bun
+      run: just compare ${{ matrix.program }} "$((GITHUB_RUN_ID * 100000))" ${{ matrix.count }} v8=node jsc=bun sm=vendor/spidermonkey/js

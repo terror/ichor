@@ -1,5 +1,5 @@
 if (SEED === 0) { console.log('programs') } else (async () => {
-let state = SEED * 0x9e3779b1 | 0
+let state = Math.imul(SEED ^ SEED / 2 ** 32, 0x9e3779b1)
 function random() {
   state = state + 0x6d2b79f5 | 0
   let x = Math.imul(state ^ state >>> 15, 1 | state)
@@ -16,6 +16,15 @@ const KEYS = ['x', 'y', 'z', '0', '1', 'length', 'name', 'constructor', 'toStrin
 const LITERALS = ['0', '1', '2', '-1', '3.5', 'NaN', '-0', '10n', '0n', "''", "'x'", "'10'", "'yz'", 'true', 'false', 'null', 'undefined', 'Symbol.iterator', '1e21', '/x/g', '[]', '({})']
 const BINARY = ['+', '-', '*', '/', '%', '**', '&', '|', '^', '<<', '>>', '>>>', '<', '>', '<=', '>=', '==', '!=', '===', '!==', ',', '&&', '||']
 const ASSIGN = ['=', '=', '=', '+=', '-=', '*=', '|=', '**=', '&&=', '||=', '??=', '>>>=']
+
+delete Error.stackTraceLimit
+Object.defineProperty(globalThis, Symbol.toStringTag, { value: 'global', configurable: true })
+const { toString: sourceOf } = Function.prototype
+Function.prototype.toString = function toString() {
+  const source = Reflect.apply(sourceOf, this, [])
+  return /\{\s*\[native code\]\s*\}$/.test(source) ? 'function () { [native code] }' : source
+}
+Error.prototype.toString = function toString() { return String(this.name) }
 
 for (const key of Object.keys(globalThis)) Reflect.defineProperty(globalThis, key, { enumerable: false })
 
