@@ -1,0 +1,202 @@
+namespace ichor.jit
+
+pub const NONE: u32 = 0xffff_ffff
+
+@repr(u8)
+@derive(Copy, Eq, Hash, Show)
+pub enum Operation {
+  Constant
+  Parameter
+  Phi
+  Copy
+  Add
+  Subtract
+  Multiply
+  And
+  Or
+  Xor
+  ShiftLeft
+  ShiftRight
+  ShiftRightUnsigned
+  Equal
+  Less
+  LessEqual
+  Guard
+  Load
+  Store
+  Call
+  Jump
+  Branch
+  Return
+}
+
+@derive(Copy)
+pub struct Node {
+  pub operation: Operation
+  pub a: u32 = NONE
+  pub b: u32 = NONE
+  pub data: u64 = 0
+  pub frame: u32 = NONE
+  pub block: u32 = 0
+}
+
+pub struct Block {
+  pub phis: Vec<u32> = []
+  pub nodes: Vec<u32> = []
+  pub before: Vec<u32> = []
+  pub after: Vec<u32> = []
+  pub sealed: bool = false
+  priv places: Map<u32, u32> = Map.new()
+  priv waiting: Vec<(u32, u32)> = []
+}
+
+pub struct Graph {
+  pub nodes: Vec<Node> = []
+  pub blocks: Vec<Block> = []
+  pub inputs: Map<u32, Vec<u32>> = Map.new()
+  pub frames: Vec<Vec<u32>> = []
+}
+
+pub fn Operation.is_pure(operation: Operation) -> bool {
+  match operation {
+    .Constant | .Add | .Subtract | .Multiply | .And | .Or | .Xor | .ShiftLeft | .ShiftRight | .ShiftRightUnsigned | .Equal | .Less | .LessEqual => true
+    _ => false
+  }
+}
+
+pub fn Operation.ends(operation: Operation) -> bool { operation == .Jump || operation == .Branch || operation == .Return }
+
+pub fn Operation.commutes(operation: Operation) -> bool {
+  match operation {
+    .Add | .Multiply | .And | .Or | .Xor | .Equal => true
+    _ => false
+  }
+}
+
+pub fn compute(operation: Operation, a: u64, b: u64) -> u64 {
+  let x = a.to_u32()
+  let y = b.to_u32()
+  match operation {
+    .Add => x.wrapping_add(y).to_u64()
+    .Subtract => x.wrapping_sub(y).to_u64()
+    .Multiply => x.wrapping_mul(y).to_u64()
+    .And => (x & y).to_u64()
+    .Or => (x | y).to_u64()
+    .Xor => (x ^ y).to_u64()
+    .ShiftLeft => (x << (y & 31)).to_u64()
+    .ShiftRight => (x.to_i32() >> (y & 31).to_i32()).to_u32().to_u64()
+    .ShiftRightUnsigned => (x >> (y & 31)).to_u64()
+    .Equal => if x == y { 1 } else { 0 }
+    .Less => if x.to_i32() < y.to_i32() { 1 } else { 0 }
+    .LessEqual => if x.to_i32() <= y.to_i32() { 1 } else { 0 }
+    _ => 0
+  }
+}
+
+pub fn Graph.open(mut g: Graph) -> u32 {
+  g.blocks.push(Block {})
+  (g.blocks.len() - 1).to_u32()
+}
+
+pub fn Graph.add(mut g: Graph, block: u32, node: Node) -> u32 {
+  let id = g.nodes.len().to_u32()
+  let node = Node { operation: node.operation, a: node.a, b: node.b, data: node.data, frame: node.frame, block }
+  g.nodes.push(node)
+  g.blocks[block.to_u64()].nodes.push(id)
+  id
+}
+
+pub fn Graph.constant(mut g: Graph, block: u32, value: u64) -> u32 { g.add(block, Node { operation: .Constant, data: value }) }
+
+pub fn Graph.connect(mut g: Graph, from: u32, to: u32) {
+  g.blocks[from.to_u64()].after.push(to)
+  g.blocks[to.to_u64()].before.push(from)
+}
+
+pub fn Graph.jump(mut g: Graph, from: u32, to: u32) {
+  let _ = g.add(from, Node { operation: .Jump })
+  g.connect(from, to)
+}
+
+pub fn Graph.branch(mut g: Graph, from: u32, condition: u32, yes: u32, no: u32) {
+  let _ = g.add(from, Node { operation: .Branch, a: condition })
+  g.connect(from, yes)
+  g.connect(from, no)
+}
+
+pub fn Graph.write(mut g: Graph, block: u32, place: u32, value: u32) { g.blocks[block.to_u64()].places.insert(place, value) }
+
+priv fn Graph.phi(mut g: Graph, block: u32) -> u32 {
+  let id = g.nodes.len().to_u32()
+  g.nodes.push(Node { operation: .Phi, block })
+  g.blocks[block.to_u64()].phis.push(id)
+  id
+}
+
+priv fn Graph.missing(mut g: Graph) -> u32 {
+  let id = g.nodes.len().to_u32()
+  g.nodes.push(Node { operation: .Constant })
+  g.blocks[0].phis.push(id)
+  id
+}
+
+pub fn Graph.read(mut g: Graph, block: u32, place: u32) -> u32 {
+  let at = block.to_u64()
+  if g.blocks[at].places.lookup(place) is .Some(value) { return g.resolve(value) }
+  if !g.blocks[at].sealed {
+    let phi = g.phi(block)
+    g.blocks[at].waiting.push((place, phi))
+    g.write(block, place, phi)
+    return phi
+  }
+  if g.blocks[at].before.is_empty() {
+    let value = g.missing()
+    g.write(block, place, value)
+    return value
+  }
+  if g.blocks[at].before.len() == 1 {
+    let value = g.read(g.blocks[at].before[0], place)
+    g.write(block, place, value)
+    return value
+  }
+  let phi = g.phi(block)
+  g.write(block, place, phi)
+  let value = g.fill(phi, place)
+  g.write(block, place, value)
+  value
+}
+
+pub fn Graph.seal(mut g: Graph, block: u32) {
+  let waiting = std.mem.take(mut g.blocks[block.to_u64()].waiting)
+  g.blocks[block.to_u64()].sealed = true
+  for (place, phi) in waiting { let _ = g.fill(phi, place) }
+}
+
+priv fn Graph.fill(mut g: Graph, phi: u32, place: u32) -> u32 {
+  let block = g.nodes[phi.to_u64()].block.to_u64()
+  let before = g.blocks[block].before.clone()
+  let inputs: Vec<u32> = []
+  for from in before { inputs.push(g.read(from, place)) }
+  g.inputs.insert(phi, inputs)
+  g.settle(phi)
+}
+
+pub fn Graph.settle(mut g: Graph, phi: u32) -> u32 {
+  let inputs = g.inputs.get_view(phi) ?? return phi
+  let only = NONE
+  for input in inputs[..] {
+    let input = g.resolve(input)
+    if input == phi || input == only { continue }
+    if only != NONE { return phi }
+    only = input
+  }
+  if only == NONE { return phi }
+  g.nodes[phi.to_u64()] = Node { operation: .Copy, a: only, block: g.nodes[phi.to_u64()].block }
+  only
+}
+
+pub fn Graph.resolve(g: Graph, value: u32) -> u32 {
+  let value = value
+  while value != NONE && g.nodes[value.to_u64()].operation == .Copy { value = g.nodes[value.to_u64()].a }
+  value
+}

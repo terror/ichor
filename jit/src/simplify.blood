@@ -1,0 +1,243 @@
+namespace ichor.jit
+
+@derive(Copy, Eq, Hash)
+priv struct Meaning {
+  operation: Operation
+  a: u32
+  b: u32
+  data: u64
+  checked: bool
+  version: u32
+}
+
+priv struct Memory {
+  all: u32 = 0
+  versions: Map<u64, u32> = Map.new()
+}
+
+priv struct Order {
+  blocks: Vec<u32>
+  position: Vec<u32>
+  parent: Vec<u32>
+}
+
+pub fn Graph.order(g: Graph) -> Vec<u32> {
+  let seen: Vec<bool> = Vec.filled(g.blocks.len(), false)
+  let finished: Vec<u32> = []
+  let stack: Vec<(u32, u64)> = [(0, 0)]
+  seen[0] = true
+  while stack.try_pop() is .Some(top) {
+    let (block, next) = top
+    if next == g.blocks[block.to_u64()].after.len() {
+      finished.push(block)
+      continue
+    }
+    stack.push((block, next + 1))
+    let to = g.blocks[block.to_u64()].after[next]
+    if seen[to.to_u64()] { continue }
+    seen[to.to_u64()] = true
+    stack.push((to, 0))
+  }
+  Vec.from_fn(finished.len(), |k| finished[finished.len() - 1 - k])
+}
+
+priv fn Graph.dominators(g: Graph) -> Order {
+  let blocks = g.order()
+  let position: Vec<u32> = Vec.filled(g.blocks.len(), NONE)
+  for k in 0..blocks.len() { position[blocks[k].to_u64()] = k.to_u32() }
+  let parent: Vec<u32> = Vec.filled(blocks.len(), NONE)
+  parent[0] = 0
+  let changed = true
+  while changed {
+    changed = false
+    for k in 1..blocks.len() {
+      let best = NONE
+      for from in g.blocks[blocks[k].to_u64()].before {
+        let at = position[from.to_u64()]
+        if at == NONE || parent[at.to_u64()] == NONE { continue }
+        if best == NONE {
+          best = at
+          continue
+        }
+        let other = at
+        while best != other {
+          if best > other { best = parent[best.to_u64()] } else { other = parent[other.to_u64()] }
+        }
+      }
+      if parent[k] != best {
+        parent[k] = best
+        changed = true
+      }
+    }
+  }
+  Order { blocks, position, parent }
+}
+
+priv fn Order.dominates(o: Order, a: u32, b: u32) -> bool {
+  let target = o.position[a.to_u64()]
+  let at = o.position[b.to_u64()]
+  while at > target { at = o.parent[at.to_u64()] }
+  at == target
+}
+
+priv fn overflows(operation: Operation, a: u64, b: u64) -> bool {
+  let x = a.to_u32().to_i32().to_i64()
+  let y = b.to_u32().to_i32().to_i64()
+  let exact = match operation {
+    .Add => x + y
+    .Subtract => x - y
+    .Multiply => x * y
+    _ => 0i64
+  }
+  exact < -2147483648 || exact > 2147483647
+}
+
+priv fn Graph.known(g: Graph, value: u32) -> Option<u64> {
+  if value == NONE || g.nodes[value.to_u64()].operation != .Constant { return .None }
+  .Some(g.nodes[value.to_u64()].data)
+}
+
+priv fn Graph.reduce(g: Graph, node: Node) -> Option<Node> {
+  if !node.operation.is_pure() || node.operation == .Constant { return .None }
+  let a = g.known(node.a)
+  let b = g.known(node.b)
+  if a is .Some(a) && b is .Some(b) {
+    if node.frame != NONE && overflows(node.operation, a, b) { return .None }
+    return .Some(Node { operation: .Constant, data: compute(node.operation, a, b), block: node.block })
+  }
+  let same = node.a == node.b
+  let copy = Node { operation: .Copy, a: node.a, block: node.block }
+  if b is .Some(b) {
+    let zero = b.to_u32() == 0
+    match node.operation {
+      .Add | .Subtract | .Or | .Xor => { if zero { return .Some(copy) } }
+      .Multiply => { if b.to_u32() == 1 { return .Some(copy) } }
+      _ => {}
+    }
+  }
+  if !same { return .None }
+  match node.operation {
+    .And | .Or => .Some(copy)
+    .Subtract | .Xor | .Less => .Some(Node { operation: .Constant, block: node.block })
+    .Equal | .LessEqual => .Some(Node { operation: .Constant, data: 1, block: node.block })
+    _ => .None
+  }
+}
+
+priv fn Memory.version(memory: Memory, place: u64) -> u32 { memory.versions.get(place) ?? memory.all }
+
+priv fn merge(incoming: Vec<u32>, memories: Vec<Memory>, mut fresh: u32) -> Memory {
+  let all = memories[incoming[0].to_u64()].all
+  for from in incoming {
+    if memories[from.to_u64()].all != all {
+      fresh += 1
+      return Memory { all: fresh }
+    }
+  }
+  let versions: Map<u64, u32> = Map.new()
+  for from in incoming {
+    for place in memories[from.to_u64()].versions.keys() {
+      if versions.contains(place) { continue }
+      let first = memories[incoming[0].to_u64()].version(place)
+      let agreed = true
+      for other in incoming { if memories[other.to_u64()].version(place) != first { agreed = false } }
+      if !agreed { fresh += 1 }
+      versions.insert(place, if agreed { first } else { fresh })
+    }
+  }
+  Memory { all, versions }
+}
+
+pub fn Graph.simplify(mut g: Graph) {
+  let order = g.dominators()
+  let table: Map<Meaning, Vec<u32>> = Map.new()
+  let memories: Vec<Memory> = Vec.from_fn(g.blocks.len(), |_| Memory {})
+  let fresh = 0u32
+  for k in 0..order.blocks.len() {
+    let block = order.blocks[k].to_u64()
+    let before = g.blocks[block].before.clone()
+    let memory = if before.is_empty() {
+      fresh += 1
+      Memory { all: fresh }
+    } else { merge(before, memories, mut fresh) }
+    for phi in g.blocks[block].phis.clone() {
+      if g.nodes[phi.to_u64()].operation == .Phi { let _ = g.settle(phi) }
+    }
+    let kept: Vec<u32> = []
+    for id in g.blocks[block].nodes.clone() {
+      let old = g.nodes[id.to_u64()]
+      let a = g.resolve(old.a)
+      let b = g.resolve(old.b)
+      let (a, b) = if old.operation.commutes() && (g.known(a) is .Some(_) || a > b && g.known(b) is .None) { (b, a) } else { (a, b) }
+      let node = Node { operation: old.operation, a, b, data: old.data, frame: old.frame, block: old.block }
+      let node = g.reduce(node) ?? node
+      g.nodes[id.to_u64()] = node
+      if node.operation == .Copy { continue }
+      if node.operation == .Guard && g.known(node.a) is .Some(truth) && truth != 0 { continue }
+      if node.operation == .Call {
+        fresh += 1
+        memory = Memory { all: fresh }
+      }
+      if node.operation == .Store {
+        fresh += 1
+        memory.versions.insert(node.data, fresh)
+        table.insert(Meaning { operation: .Load, a: node.a, b: NONE, data: node.data, checked: false, version: fresh }, [node.b])
+      }
+      if !node.operation.is_pure() && node.operation != .Load && node.operation != .Guard {
+        kept.push(id)
+        continue
+      }
+      let version = if node.operation == .Load { memory.version(node.data) } else { 0 }
+      let meaning = Meaning { operation: node.operation, a: node.a, b: node.b, data: node.data, checked: node.frame != NONE, version }
+      let found = NONE
+      if table.get_view(meaning) is .Some(others) {
+        for other in others[..] {
+          if found == NONE && order.dominates(g.nodes[other.to_u64()].block, block.to_u32()) { found = other }
+        }
+      }
+      if found != NONE {
+        g.nodes[id.to_u64()] = Node { operation: .Copy, a: found, block: node.block }
+        continue
+      }
+      let others = table.remove(meaning) ?? []
+      others.push(id)
+      table.insert(meaning, others)
+      kept.push(id)
+    }
+    g.blocks[block].nodes = kept
+    memories[block] = memory
+  }
+}
+
+priv fn keep(ids: Vec<u32>, used: Vec<bool>) -> Vec<u32> {
+  let kept: Vec<u32> = []
+  for id in ids { if used[id.to_u64()] { kept.push(id) } }
+  kept
+}
+
+pub fn Graph.sweep(mut g: Graph) {
+  let blocks = g.order()
+  let used: Vec<bool> = Vec.filled(g.nodes.len(), false)
+  let work: Vec<u32> = []
+  for block in blocks {
+    for id in g.blocks[block.to_u64()].nodes {
+      let node = g.nodes[id.to_u64()]
+      if node.frame != NONE || !node.operation.is_pure() && node.operation != .Load && node.operation != .Copy && node.operation != .Parameter { work.push(id) }
+    }
+  }
+  while work.try_pop() is .Some(id) {
+    let id = g.resolve(id)
+    if id == NONE || used[id.to_u64()] { continue }
+    used[id.to_u64()] = true
+    let node = g.nodes[id.to_u64()]
+    work.push(node.a)
+    work.push(node.b)
+    if node.frame != NONE { for value in g.frames[node.frame.to_u64()] { work.push(value) } }
+    if g.inputs.get_view(id) is .Some(inputs) { for input in inputs[..] { work.push(input) } }
+  }
+  for block in blocks {
+    let at = block.to_u64()
+    g.blocks[at].nodes = keep(g.blocks[at].nodes, used)
+    g.blocks[at].phis = keep(g.blocks[at].phis, used)
+  }
+}

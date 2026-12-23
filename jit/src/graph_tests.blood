@@ -1,0 +1,226 @@
+namespace ichor.jit
+
+priv struct Writer {
+  g: Graph
+  seed: u64
+  block: u32
+}
+
+priv fn Writer.pick(mut w: Writer, limit: u64) -> u64 {
+  w.seed ^= w.seed << 13
+  w.seed ^= w.seed >> 7
+  w.seed ^= w.seed << 17
+  (w.seed >> 11) % limit
+}
+
+priv fn Writer.value(mut w: Writer) -> u32 {
+  let place = w.pick(6).to_u32()
+  if w.pick(4) == 0 {
+    let values: [u64; 6] = [0, 1, 2, 7, 0x7fff_ffff, 0xffff_ffff]
+    let value = values[w.pick(6)]
+    return w.g.constant(w.block, value)
+  }
+  w.g.read(w.block, place)
+}
+
+priv fn Writer.address(mut w: Writer) -> u32 {
+  let address = w.pick(3)
+  if address == 0 { w.g.read(w.block, 0) } else { w.g.constant(w.block, address) }
+}
+
+priv fn Writer.frame(mut w: Writer) -> u32 {
+  let values: Vec<u32> = []
+  for place in 0u32..6 { values.push(w.g.read(w.block, place)) }
+  w.g.frames.push(values)
+  (w.g.frames.len() - 1).to_u32()
+}
+
+priv fn Writer.binary(mut w: Writer, operation: Operation, frame: u32) -> u32 {
+  let a = w.value()
+  let b = w.value()
+  w.g.add(w.block, Node { operation, a, b, frame })
+}
+
+priv fn Writer.enter(mut w: Writer, block: u32) {
+  w.g.seal(block)
+  w.block = block
+}
+
+priv fn Writer.statement(mut w: Writer, depth: u32) {
+  let place = w.pick(6).to_u32()
+  let kinds: [Operation; 3] = [.Equal, .Less, .LessEqual]
+  match w.pick(if depth < 3 { 12 } else { 9 }) {
+    0 | 1 | 2 => {
+      let operations: [Operation; 11] = [.Add, .Subtract, .Multiply, .And, .Or, .Xor, .ShiftLeft, .ShiftRight, .ShiftRightUnsigned, .Equal, .Less]
+      let operation = operations[w.pick(11)]
+      let value = w.binary(operation, NONE)
+      w.g.write(w.block, place, value)
+    }
+    3 => {
+      let operations: [Operation; 3] = [.Add, .Subtract, .Multiply]
+      let operation = operations[w.pick(3)]
+      let frame = w.frame()
+      let value = w.binary(operation, frame)
+      w.g.write(w.block, place, value)
+    }
+    4 | 5 => {
+      let a = w.address()
+      let data = w.pick(2)
+      let value = w.g.add(w.block, Node { operation: .Load, a, data })
+      w.g.write(w.block, place, value)
+    }
+    6 => {
+      let a = w.address()
+      let b = w.value()
+      let data = w.pick(2)
+      let _ = w.g.add(w.block, Node { operation: .Store, a, b, data })
+    }
+    7 => {
+      let kind = kinds[w.pick(3)]
+      let a = w.binary(kind, NONE)
+      let frame = w.frame()
+      let _ = w.g.add(w.block, Node { operation: .Guard, a, frame })
+    }
+    8 => {
+      if w.pick(3) > 0 { return }
+      let value = w.binary(.Call, NONE)
+      w.g.write(w.block, place, value)
+    }
+    9 | 10 => {
+      let kind = kinds[w.pick(3)]
+      let condition = w.binary(kind, NONE)
+      let yes = w.g.open()
+      let no = w.g.open()
+      let after = w.g.open()
+      w.g.branch(w.block, condition, yes, no)
+      w.enter(yes)
+      for _ in 0..w.pick(4) { w.statement(depth + 1) }
+      w.g.jump(w.block, after)
+      w.enter(no)
+      for _ in 0..w.pick(3) { w.statement(depth + 1) }
+      w.g.jump(w.block, after)
+      w.enter(after)
+    }
+    _ => {
+      let counter = 100 + depth
+      let head = w.g.open()
+      let body = w.g.open()
+      let after = w.g.open()
+      let zero = w.g.constant(w.block, 0)
+      w.g.write(w.block, counter, zero)
+      w.g.jump(w.block, head)
+      w.block = head
+      let limit = w.pick(4) + 1
+      let limit = w.g.constant(head, limit)
+      let a = w.g.read(head, counter)
+      let condition = w.g.add(head, Node { operation: .Less, a, b: limit })
+      w.g.branch(head, condition, body, after)
+      w.enter(body)
+      for _ in 0..w.pick(5) + 1 { w.statement(depth + 1) }
+      let one = w.g.constant(w.block, 1)
+      let a = w.g.read(w.block, counter)
+      let next = w.g.add(w.block, Node { operation: .Add, a, b: one })
+      w.g.write(w.block, counter, next)
+      w.g.jump(w.block, head)
+      w.g.seal(head)
+      w.enter(after)
+    }
+  }
+}
+
+priv fn write_graph(seed: u64) -> Graph {
+  let w = Writer { g: Graph {}, seed: seed * 0x9e37_79b9 + 1, block: 0 }
+  w.enter(w.g.open())
+  for place in 0u32..6 {
+    let value = w.g.add(0, Node { operation: .Parameter, data: place.to_u64() })
+    w.g.write(0, place, value)
+  }
+  for _ in 0..w.pick(12) + 4 { w.statement(0) }
+  let value = w.binary(.Xor, NONE)
+  let _ = w.g.add(w.block, Node { operation: .Return, a: value })
+  w.g
+}
+
+priv fn look(g: Graph, values: Vec<u64>, value: u32) -> u64 { if value == NONE { 0 } else { values[g.resolve(value).to_u64()] } }
+
+priv fn evaluate(g: Graph, parameters: [u64]) -> Vec<u64> {
+  let values: Vec<u64> = Vec.filled(g.nodes.len(), 0)
+  let memory: Map<(u64, u64), u64> = Map.new()
+  let events: Vec<u64> = []
+  let calls = 0u64
+  let block = 0u64
+  let previous = NONE
+  for _ in 0..20_000 {
+    let incoming: Vec<(u64, u64)> = []
+    for phi in g.blocks[block].phis {
+      if g.nodes[phi.to_u64()].operation == .Constant { incoming.push((phi.to_u64(), g.nodes[phi.to_u64()].data)) }
+      if g.nodes[phi.to_u64()].operation != .Phi { continue }
+      let inputs = g.inputs.get_view(phi) ?? continue
+      for k in 0..inputs.len() { if g.blocks[block].before[k] == previous { incoming.push((phi.to_u64(), look(g, values, inputs[k]))) } }
+    }
+    for (id, value) in incoming { values[id] = value }
+    let next = NONE
+    for id in g.blocks[block].nodes {
+      let node = g.nodes[id.to_u64()]
+      let a = look(g, values, node.a)
+      let b = look(g, values, node.b)
+      let leaves = node.frame != NONE && (if node.operation == .Guard { a == 0 } else { overflows(node.operation, a, b) })
+      if leaves {
+        for value in g.frames[node.frame.to_u64()] { events.push(look(g, values, value)) }
+        return events
+      }
+      match node.operation {
+        .Constant => values[id.to_u64()] = node.data
+        .Parameter => values[id.to_u64()] = parameters[node.data]
+        .Load => values[id.to_u64()] = memory.lookup((a, node.data)) ?? (a * 31 + node.data * 7 + calls * 1000 & 0xffff)
+        .Store => {
+          memory.insert((a, node.data), b)
+          for part in [1u64, a, node.data, b] { events.push(part) }
+        }
+        .Call => {
+          calls += 1
+          memory.clear()
+          for part in [2u64, a, b] { events.push(part) }
+          values[id.to_u64()] = a * 3 + b + calls & 0xffff_ffff
+        }
+        .Jump => next = g.blocks[block].after[0]
+        .Branch => next = g.blocks[block].after[if a != 0 { 0u64 } else { 1 }]
+        .Return => {
+          events.push(a)
+          return events
+        }
+        .Guard | .Copy | .Phi => {}
+        _ => values[id.to_u64()] = compute(node.operation, a, b)
+      }
+    }
+    previous = block.to_u32()
+    block = next.to_u64()
+  }
+  events
+}
+
+priv fn count_nodes(g: Graph) -> u64 {
+  let count = 0u64
+  for block in g.order() { count += g.blocks[block.to_u64()].nodes.len() + g.blocks[block.to_u64()].phis.len() }
+  count
+}
+
+test "simplified graphs behave the same" {
+  let before = 0u64
+  let after = 0u64
+  let wrong: Vec<u64> = []
+  for seed in 1u64..400 {
+    let plain = write_graph(seed)
+    let g = write_graph(seed)
+    before += count_nodes(g)
+    g.simplify()
+    g.simplify()
+    g.sweep()
+    after += count_nodes(g)
+    for parameters in [[0u64, 0, 0, 0, 0, 0], [1, 2, 3, 4, 5, 6], [0x7fff_ffff, 0xffff_ffff, 1, 0x8000_0000, 9, 0]] {
+      if evaluate(plain, parameters) != evaluate(g, parameters) && !wrong.contains(seed) { wrong.push(seed) }
+    }
+  }
+  assert wrong == []
+  assert after * 10 < before * 9
+}
