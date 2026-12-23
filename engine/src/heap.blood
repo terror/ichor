@@ -140,6 +140,12 @@ priv const RESERVED_SLOTS: u64 = 1 << 27
 
 priv const RESERVED_OBJECTS: u64 = 1 << 24
 
+priv const RESERVED_CELLS: u64 = 1 << 24
+
+priv const RESERVED_STRINGS: u64 = 1 << 24
+
+priv const RESERVED_CLOSURES: u64 = 1 << 22
+
 priv const PROTOTYPE_SLOT: u32 = 2
 
 @derive(Copy)
@@ -170,10 +176,14 @@ pub fn Heap.new() -> Heap {
   heap
 }
 
+pub fn Heap.is_crowded(heap: Heap) -> bool { heap.objects.len() > RESERVED_OBJECTS || heap.cell_ages.len() > RESERVED_CELLS || heap.lengths.len() > RESERVED_STRINGS }
+
 pub fn Heap.reserve(mut heap: Heap) {
   if std.os.target() is .Wasm { return }
   heap.slots.reserve(RESERVED_SLOTS)
   heap.objects.reserve(RESERVED_OBJECTS)
+  heap.cell_ages.reserve(RESERVED_CELLS)
+  heap.lengths.reserve(RESERVED_STRINGS)
 }
 
 pub fn Heap.empty() -> Heap {

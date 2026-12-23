@@ -305,7 +305,7 @@ priv fn buffer_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
       if resizable && size > limit || size > MAX_BUFFER { fail range_error(mut vm, "Array buffer allocation failed") }
       let bytes = std.mem.take(mut vm.buffers[buffer].bytes)
       vm.buffers[buffer].detached = true
-      vm.windows.clear()
+      close_windows(mut vm)
       let prototype = vm.realm.array_buffer
       let result = new_buffer(mut vm, prototype, move bytes)
       let index = buffer_of(vm, result)

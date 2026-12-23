@@ -958,7 +958,10 @@ priv fn constructed(mut vm: Vm, code: u64, value: Value, receiver: Value) -> Val
     let room = std.num.min(vm.heap.objects[value.id().to_u64()].count, 64)
     if room > vm.program.codes[code].room {
       vm.program.codes[code].room = room
-      if code < vm.targets.len() { vm.targets[code].room = room }
+      if code < vm.targets.len() {
+        vm.targets[code].room = room
+        vm.targets[code].raw = vm.targets[code].raw & 0xff | room_class(room) << 8
+      }
     }
   }
   value

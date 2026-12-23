@@ -298,6 +298,8 @@ priv fn collect(mut vm: Vm) {
 
 priv fn collect_step(mut vm: Vm, budget: u64) {
   for i in vm.top..vm.stack.len() { vm.stack[i] = UNDEFINED }
+  vm.context.spare_objects = 0
+  vm.context.spare_cells = 0
   match vm.phase {
     .Idle => if vm.heap.allocated >= vm.heap.full_at { start_marking(mut vm) } else { collect_young(mut vm) }
     .Marking => mark_slice(mut vm, budget)
@@ -430,6 +432,7 @@ priv fn forget_freed(mut vm: Vm, freed: u64) { vm.heap.allocated = if freed < vm
 priv fn sweep_slice(mut vm: Vm, budget: u64) {
   let dead = 3 - vm.heap.color
   let sweeper = std.mem.replace(mut vm.sweeper, Sweeper {})
+  let before = vm.heap.allocated
   let left = sweep_young(mut vm, mut sweeper.young, budget)
   let freed: u64 = 0
   while left > 0 && sweeper.objects < sweeper.objects_end {
@@ -458,6 +461,7 @@ priv fn sweep_slice(mut vm: Vm, budget: u64) {
     left -= 1
   }
   forget_freed(mut vm, freed)
+  vm.heap.nursery_end -= std.num.min(before - vm.heap.allocated, vm.heap.nursery_end)
   vm.sweeper = sweeper
   if left == 0 { return }
   vm.phase = .Idle

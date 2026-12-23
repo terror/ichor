@@ -54,7 +54,7 @@ priv fn internals(mut vm: Vm, call: Call) -> Value fails { Throw } {
       let id = vm.heap.objects[buffer.id().to_u64()].data
       vm.buffers[id].bytes = []
       vm.buffers[id].detached = true
-      vm.windows.clear()
+      close_windows(mut vm)
       NULL
     }
   }

@@ -301,6 +301,8 @@ pub linear struct Vm {
   priv addresses: Vec<u64> = []
   priv targets: Vec<Target> = []
   priv windows: Vec<Window> = []
+  priv spare: Vec<u32> = []
+  priv located: u64 = 0
   priv context: Context = Context {}
   priv stubs: Vec<Stub>
   priv staged: Call

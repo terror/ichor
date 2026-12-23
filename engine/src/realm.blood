@@ -441,6 +441,7 @@ pub fn Vm.new() -> Vm {
     failure: .None,
     uncaught: .None,
   }
+  if !(std.os.target() is .Wasm) { vm.closures.reserve(RESERVED_CLOSURES) }
   build_realm(mut vm)
   vm.heap.allocated = 0
   vm

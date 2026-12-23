@@ -34,6 +34,16 @@ for (let i = 0; i < 9; i++) {
   bob += foo.one + foo.three + text.length + [i].length + (text ? 1 : 0) + (0.5 - i | 0) + (i / 2 == 1) + (text === 'y');
 }
 console.log(bob);
+
+function Foo(a) { this.a = a }
+function Baz() {}
+function qux(i) {
+  const foo = new Foo(i), list = [i, { b: i }], read = () => foo.a + list[1].b;
+  foo.c = arguments;
+  return [foo instanceof Foo, foo instanceof Baz, read(), foo.c.length, foo.c[1], ...list[1].b ? [i] : []].join();
+}
+for (let i = 0; i < 9; i++) bob += qux(i, 'x');
+console.log(bob);
 """
 
 priv const EXPECTED: str = """
@@ -49,6 +59,7 @@ Float16Array 0,-40000,,2 0,-0.75,,2
 Float32Array 0,-40000,,2 0,-0.75,,2
 Float64Array 0,-40000,,2 0,-0.75,,2
 44
+44true,false,0,2,xtrue,false,2,2,x,1true,false,4,2,x,2true,false,6,2,x,3true,false,8,2,x,4true,false,10,2,x,5true,false,12,2,x,6true,false,14,2,x,7true,false,16,2,x,8
 """
 
 priv fn run(compiled: bool) -> str needs { ichor.Machine } {

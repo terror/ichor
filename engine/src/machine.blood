@@ -6,7 +6,14 @@ pub shareable service Machine {
   fn install(address: u64, code: [u8])
   fn objects_at(objects: [Object]) -> u64
   fn bytes_at(bytes: [u8]) -> u64
-  fn run(address: u64, mut context: Context, mut stack: [Value], mut slots: [Value], caches: [Cache], mut cells: [Value], ages: [u8], closures: [Closure], targets: [Target], addresses: [u64], mut frames: [Frame], lengths: [u32], stubs: [Stub], windows: [Window])
+  fn caches_at(caches: [Cache]) -> u64
+  fn closures_at(closures: [Closure]) -> u64
+  fn targets_at(targets: [Target]) -> u64
+  fn addresses_at(addresses: [u64]) -> u64
+  fn words_at(words: [u32]) -> u64
+  fn stubs_at(stubs: [Stub]) -> u64
+  fn windows_at(windows: [Window]) -> u64
+  fn run(address: u64, mut context: Context, mut stack: [Value], mut slots: [Value], mut frames: [Frame], mut cells: [Value])
 }
 
 pub layer Interpreted: Machine {
@@ -15,7 +22,14 @@ pub layer Interpreted: Machine {
   fn install(address: u64, code: [u8]) {}
   fn objects_at(objects: [Object]) -> u64 { 0 }
   fn bytes_at(bytes: [u8]) -> u64 { 0 }
-  fn run(address: u64, mut context: Context, mut stack: [Value], mut slots: [Value], caches: [Cache], mut cells: [Value], ages: [u8], closures: [Closure], targets: [Target], addresses: [u64], mut frames: [Frame], lengths: [u32], stubs: [Stub], windows: [Window]) {}
+  fn caches_at(caches: [Cache]) -> u64 { 0 }
+  fn closures_at(closures: [Closure]) -> u64 { 0 }
+  fn targets_at(targets: [Target]) -> u64 { 0 }
+  fn addresses_at(addresses: [u64]) -> u64 { 0 }
+  fn words_at(words: [u32]) -> u64 { 0 }
+  fn stubs_at(stubs: [Stub]) -> u64 { 0 }
+  fn windows_at(windows: [Window]) -> u64 { 0 }
+  fn run(address: u64, mut context: Context, mut stack: [Value], mut slots: [Value], mut frames: [Frame], mut cells: [Value]) {}
 }
 
 priv const CODE_BYTES: u64 = 67_108_864
@@ -28,8 +42,12 @@ priv fn drive(mut vm: Vm, pending: bool) -> Signal needs { Machine } fails { Thr
   while true {
     if pending && unwind(mut vm, 0)? { return .Done }
     pending = false
-    let steps = if vm.compiles { run_machine_code(mut vm) } else { ENDLESS }
-    let signal: Option<Signal> = try { .Some(execute(mut vm, steps)?) } catch { Throw {} => .None }
+    let signal: Option<Signal> = try {
+      if vm.compiles && vm.heap.allocated >= vm.heap.threshold && checkpoint(mut vm)? { .Some(.Paused) } else {
+        let steps = if vm.compiles { run_machine_code(mut vm) } else { ENDLESS }
+        .Some(execute(mut vm, steps)?)
+      }
+    } catch { Throw {} => .None }
     if signal is .Some(signal) {
       if signal != .Stepped { return signal }
       continue
@@ -62,16 +80,68 @@ priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
   vm.context.record = index
   vm.context.landing = vm.current.to_u64()
   vm.context.global = vm.realm.global
-  if vm.context.objects == 0 || vm.heap.objects.len() > RESERVED_OBJECTS { vm.context.objects = Machine.objects_at(vm.heap.objects) }
+  vm.context.plain = vm.realm.object
+  vm.context.array = vm.realm.array
+  vm.context.function = vm.realm.function
+  vm.context.constructor = vm.realm.constructor_shape.to_u64()
+  vm.context.arguments = vm.arguments_shape.to_u64()
+  vm.context.values = vm.realm.array_values
   while vm.windows.len() < vm.views.len() { vm.windows.push(Window {}) }
-  Machine.run(vm.code_start, mut vm.context, mut vm.stack, mut vm.heap.slots, vm.caches, mut vm.heap.cells, vm.heap.cell_ages, vm.closures, vm.targets, vm.addresses, mut vm.frames.list, vm.heap.lengths, vm.stubs, vm.windows)
+  let size = vm.caches.len() + vm.addresses.len() + vm.targets.len() + vm.windows.len() + vm.spare.len()
+  if size != vm.located || vm.heap.is_crowded() || vm.closures.len() > RESERVED_CLOSURES {
+    vm.located = size
+    locate_tables(mut vm)
+  }
+  Machine.run(vm.code_start, mut vm.context, mut vm.stack, mut vm.heap.slots, mut vm.frames.list, mut vm.heap.cells)
   let index = vm.context.record
   vm.frames.count = index + 1
   vm.frames.list[index].pc = vm.context.pc.to_u32()
   vm.fuel = vm.context.fuel
   let i = vm.program.instructions[vm.context.pc]
+  if i.op == .New || i.op == .NewObject || i.op == .NewArray || i.op == .NewCell || i.op == .WrapCell || i.op == .CopyCell || i.op == .Arguments { restock(mut vm) }
   if i.op == .GetIndex || i.op == .SetIndex { open_window(mut vm, vm.stack[vm.frames.list[index].base.to_u64() + (if i.op == .GetIndex { i.b } else { i.a }).to_u64()]) }
   1
+}
+
+priv fn locate_tables(mut vm: Vm) needs { Machine } {
+  vm.context.objects = Machine.objects_at(vm.heap.objects)
+  vm.context.caches = Machine.caches_at(vm.caches)
+  vm.context.ages = Machine.bytes_at(vm.heap.cell_ages)
+  vm.context.closures = Machine.closures_at(vm.closures)
+  vm.context.targets = Machine.targets_at(vm.targets)
+  vm.context.addresses = Machine.addresses_at(vm.addresses)
+  vm.context.lengths = Machine.words_at(vm.heap.lengths)
+  vm.context.stubs = Machine.stubs_at(vm.stubs)
+  vm.context.windows = Machine.windows_at(vm.windows)
+  vm.context.spare = Machine.words_at(vm.spare)
+}
+
+priv fn close_windows(mut vm: Vm) {
+  for window in mut vm.windows { window = Window {} }
+}
+
+priv fn restock(mut vm: Vm) {
+  while vm.spare.len() < (SPARE_START + SPARE_BLOCKS * (LARGEST_SPARE + 1)).to_u64() { vm.spare.push(0) }
+  let share: u64 = if vm.stress { 64 } else { 1 }
+  if vm.context.spare_objects == 0 {
+    vm.context.spare_objects = SPARE_OBJECTS.to_u64() / share
+    for i in 0..vm.context.spare_objects { vm.spare[i] = vm.heap.add_object(Object { kind: .Ordinary }) }
+  }
+  if vm.context.spare_cells == 0 {
+    vm.context.spare_cells = SPARE_CELLS.to_u64() / share
+    for i in 0..vm.context.spare_cells { vm.spare[SPARE_OBJECTS.to_u64() + i] = vm.heap.add_cell(UNDEFINED).id() }
+  }
+  vm.context.spare_pairs = restock_blocks(mut vm, 1, vm.context.spare_pairs)
+  vm.context.spare_fours = restock_blocks(mut vm, 2, vm.context.spare_fours)
+  vm.context.spare_eights = restock_blocks(mut vm, 3, vm.context.spare_eights)
+  vm.context.spare_sixteens = restock_blocks(mut vm, 4, vm.context.spare_sixteens)
+}
+
+priv fn restock_blocks(mut vm: Vm, class: u8, left: u64) -> u64 {
+  if left > 1 { return left }
+  let start = SPARE_START.to_u64() + class.to_u64() * SPARE_BLOCKS.to_u64()
+  for i in left..SPARE_BLOCKS.to_u64() { vm.spare[start + i] = vm.heap.take_slots(class) }
+  SPARE_BLOCKS.to_u64()
 }
 
 priv fn open_window(mut vm: Vm, value: Value) needs { Machine } {
@@ -84,6 +154,8 @@ priv fn open_window(mut vm: Vm, value: Value) needs { Machine } {
   if view.offset + view.length * element_size(view.element) > vm.buffers[buffer].bytes.len() { return }
   vm.windows[data] = Window { address: Machine.bytes_at(vm.buffers[buffer].bytes) + view.offset, length: view.length, element: element_index(view.element).to_u32() }
 }
+
+priv fn room_class(room: u32) -> u32 { if room == 0 { 0 } else { room_for(room.to_u64()).to_u32() } }
 
 priv fn install_machine_code(mut vm: Vm, code: u64) needs { Machine } {
   if vm.code_start == 0 {
@@ -112,7 +184,7 @@ priv fn install_machine_code(mut vm: Vm, code: u64) needs { Machine } {
       parameters: source.parameters,
       room: source.room,
       realm: source.realm,
-      raw: if source.strict || source.kind == .Arrow { 1 } else { 0 },
+      raw: (if source.strict || source.kind == .Arrow { 1u32 } else { 0 }) | room_class(source.room) << 8,
       entry: source.entry,
     }
   }

@@ -6,13 +6,20 @@ pub shareable extern service Memory {
   fn copy(target: u64, source: [u8]) -> u64 = "memcpy";
   fn objects_at(objects: [ichor.Object], count: u64) -> u64 = "memset";
   fn bytes_at(bytes: [u8], count: u64) -> u64 = "memset";
+  fn caches_at(caches: [ichor.Cache], count: u64) -> u64 = "memset";
+  fn closures_at(closures: [ichor.Closure], count: u64) -> u64 = "memset";
+  fn targets_at(targets: [ichor.Target], count: u64) -> u64 = "memset";
+  fn addresses_at(addresses: [u64], count: u64) -> u64 = "memset";
+  fn words_at(words: [u32], count: u64) -> u64 = "memset";
+  fn stubs_at(stubs: [ichor.Stub], count: u64) -> u64 = "memset";
+  fn windows_at(windows: [ichor.Window], count: u64) -> u64 = "memset";
   fn protect(enabled: i32) = "pthread_jit_write_protect_np";
   fn invalidate(address: u64, bytes: u64) = "sys_icache_invalidate";
 }
 
 pub shareable extern service Code {
   @indirect
-  fn enter(address: u64, mut context: ichor.Context, mut stack: [ichor.Value], mut slots: [ichor.Value], caches: [ichor.Cache], mut cells: [ichor.Value], ages: [u8], closures: [ichor.Closure], targets: [ichor.Target], addresses: [u64], mut frames: [ichor.Frame], lengths: [u32], stubs: [ichor.Stub], windows: [ichor.Window]);
+  fn enter(address: u64, mut context: ichor.Context, mut stack: [ichor.Value], mut slots: [ichor.Value], mut frames: [ichor.Frame], mut cells: [ichor.Value]);
 }
 
 priv const PROTECTION: i32 = 7
@@ -40,7 +47,14 @@ pub layer Native: ichor.Machine needs { Code, Memory } {
   }
   fn objects_at(objects: [ichor.Object]) -> u64 { Memory.objects_at(objects, 0) }
   fn bytes_at(bytes: [u8]) -> u64 { Memory.bytes_at(bytes, 0) }
-  fn run(address: u64, mut context: ichor.Context, mut stack: [ichor.Value], mut slots: [ichor.Value], caches: [ichor.Cache], mut cells: [ichor.Value], ages: [u8], closures: [ichor.Closure], targets: [ichor.Target], addresses: [u64], mut frames: [ichor.Frame], lengths: [u32], stubs: [ichor.Stub], windows: [ichor.Window]) {
-    Code.enter(address, mut context, mut stack, mut slots, caches, mut cells, ages, closures, targets, addresses, mut frames, lengths, stubs, windows)
+  fn caches_at(caches: [ichor.Cache]) -> u64 { Memory.caches_at(caches, 0) }
+  fn closures_at(closures: [ichor.Closure]) -> u64 { Memory.closures_at(closures, 0) }
+  fn targets_at(targets: [ichor.Target]) -> u64 { Memory.targets_at(targets, 0) }
+  fn addresses_at(addresses: [u64]) -> u64 { Memory.addresses_at(addresses, 0) }
+  fn words_at(words: [u32]) -> u64 { Memory.words_at(words, 0) }
+  fn stubs_at(stubs: [ichor.Stub]) -> u64 { Memory.stubs_at(stubs, 0) }
+  fn windows_at(windows: [ichor.Window]) -> u64 { Memory.windows_at(windows, 0) }
+  fn run(address: u64, mut context: ichor.Context, mut stack: [ichor.Value], mut slots: [ichor.Value], mut frames: [ichor.Frame], mut cells: [ichor.Value]) {
+    Code.enter(address, mut context, mut stack, mut slots, mut frames, mut cells)
   }
 }
