@@ -1,6 +1,6 @@
 namespace ichor
 
-priv const HELPERS: [(str, u32); 5] = [("map", 1), ("filter", 1), ("take", 1), ("drop", 1), ("flatMap", 1)]
+priv const HELPERS: [(str, u32); 7] = [("map", 1), ("filter", 1), ("take", 1), ("drop", 1), ("flatMap", 1), ("chunks", 1), ("windows", 1)]
 
 priv const HELPER_ITERATOR: u64 = 0
 priv const HELPER_NEXT: u64 = 1
@@ -31,7 +31,7 @@ priv fn close_checked(mut vm: Vm, iterator: Value) fails { Throw } {
 
 priv fn helper_limit(mut vm: Vm, value: Value) -> f64 fails { Throw } {
   let number = to_number(mut vm, value)?
-  if number != number || std.f64.trunc(number) < 0.0 {
+  if number != number || std.f64.trunc(number) < 0.0 || number.is_finite() && number > 9007199254740991.0 {
     let text = display(mut vm, value)
     fail range_error(mut vm, "$text must be positive")
   }
@@ -43,9 +43,15 @@ priv fn new_helper(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let first = argument(vm, call, 0)
   require_object(mut vm, this, "Iterator.prototype method")?
   let limited = call.magic == 2 || call.magic == 3
+  let chunked = call.magic >= 5
+  let partial = false
   let failed = false
   let limit = try {
-    if limited { helper_limit(mut vm, first)? } else {
+    if limited { helper_limit(mut vm, first)? } else if chunked {
+      let size = chunk_size(mut vm, call)?
+      if call.magic == 6 { partial = allows_partial(mut vm, argument(vm, call, 1))? }
+      size
+    } else {
       check_callable(mut vm, first)?
       0.0
     }
@@ -60,7 +66,8 @@ priv fn new_helper(mut vm: Vm, call: Call) -> Value fails { Throw } {
     fail Throw {}
   }
   let next = get(mut vm, this, vm.names.next)?
-  let inner = new_array(mut vm, [this, next, first, Value.number(limit), Value.integer(0), UNDEFINED, UNDEFINED])
+  let callback = if chunked { new_array(mut vm, []) } else { first }
+  let inner = new_array(mut vm, [this, next, callback, Value.number(limit), if partial { TRUE } else { Value.integer(0) }, UNDEFINED, UNDEFINED])
   let prototype = vm.realm.helper
   Value.object(vm.heap.add_object(Object { kind: .IteratorHelper, prototype, inner, data: call.magic.to_u64() << 2 }))
 }
@@ -96,6 +103,10 @@ priv fn open_inner(mut vm: Vm, state: u64, value: Value, strings: bool) fails { 
     fail type_error(mut vm, "$text is not an object")
   }
   let method = get(mut vm, value, Key.symbol(SYMBOL_ITERATOR))?
+  store_inner(mut vm, state, value, method)?
+}
+
+priv fn store_inner(mut vm: Vm, state: u64, value: Value, method: Value) fails { Throw } {
   let iterator = if method.is_nullish() { value } else {
     check_callable(mut vm, method)?
     invoke(mut vm, method, value, [])?
@@ -120,12 +131,20 @@ priv fn helper_next(mut vm: Vm, base: u64) -> Step fails { Throw } {
   }
   let state = vm.stack[base + LIST].id().to_u64()
   let kind = vm.heap.objects[this.id().to_u64()].data >> 2
+  if kind >= 8 { return joint_next(mut vm, base, state, kind == 9)? }
   let iterator = vm.heap.objects[state].elements[HELPER_ITERATOR]
   let limit = vm.heap.objects[state].elements[HELPER_LIMIT].to_double()
   match vm.stack[base + STAGE].to_integer() {
     1 => {
-      let inner = vm.heap.objects[state].elements[HELPER_INNER]
       vm.stack[base + OPEN] = UNDEFINED
+      if kind == 7 && vm.heap.objects[state].elements[HELPER_INNER] == UNDEFINED {
+        let sources = vm.heap.objects[state].elements[HELPER_CALLBACK].id().to_u64()
+        let index = vm.heap.objects[state].elements[HELPER_INDEX].to_double().to_u64()
+        if index == vm.heap.objects[sources].elements.len() { return end_helper(mut vm, base) }
+        vm.heap.objects[state].elements[HELPER_INDEX] = Value.count(index + 2)
+        store_inner(mut vm, state, vm.heap.objects[sources].elements[index], vm.heap.objects[sources].elements[index + 1])?
+      }
+      let inner = vm.heap.objects[state].elements[HELPER_INNER]
       if kind == 2 {
         if limit == 0.0 {
           set_helper_state(mut vm, this, HELPER_DONE)
@@ -139,9 +158,25 @@ priv fn helper_next(mut vm: Vm, base: u64) -> Step fails { Throw } {
       vm.stack[base + ITERATOR] = if nested { inner } else { iterator }
       vm.stack[base + NEXT] = vm.heap.objects[state].elements[if nested { HELPER_INNER_NEXT } else { HELPER_NEXT }]
       vm.stack[base + STAGE] = Value.integer(if nested { 4 } else { 2 })
-      if next_natively(mut vm, base)? { .Again } else { .Next }
+      if next_natively(mut vm, base)? { return .Again }
+      if kind != 3 || limit == 0.0 { return .Next }
+      vm.stack[base + STAGE] = Value.integer(5)
+      stage(mut vm, vm.stack[base + NEXT], iterator, [])
+    }
+    5 => {
+      let result = vm.stack[base + RESULT]
+      if !result.is_object() {
+        let text = display(mut vm, result)
+        fail type_error(mut vm, "Iterator result $text is not an object")
+      }
+      let done = get(mut vm, result, vm.names.done)?
+      if to_boolean(vm, done) { return end_helper(mut vm, base) }
+      vm.heap.objects[state].elements[HELPER_LIMIT] = Value.number(limit - 1.0)
+      vm.stack[base + STAGE] = Value.integer(1)
+      .Again
     }
     2 => {
+      if kind == 5 || kind == 6 { return chunk_step(mut vm, base, state, kind == 6) }
       if vm.stack[base + DONE] == TRUE { return end_helper(mut vm, base) }
       let value = vm.stack[base + RESULT]
       if kind == 2 || kind == 3 && limit == 0.0 { return yield_step(mut vm, base, value) }
@@ -184,14 +219,15 @@ priv fn helper_return(mut vm: Vm, call: Call) -> Value fails { Throw } {
     let iterator = vm.heap.objects[state].elements[HELPER_ITERATOR]
     let inner = vm.heap.objects[state].elements[HELPER_INNER]
     let failed = try {
+      if vm.heap.objects[this.id().to_u64()].data >> 2 >= 8 { close_all(mut vm, vm.heap.objects[state].elements[HELPER_CALLBACK], false)? }
       if inner != UNDEFINED { close_checked(mut vm, inner)? }
       false
     } catch {
       Throw {} => true
     }
-    if failed { close_quietly(mut vm, iterator) }
+    if failed && iterator != UNDEFINED { close_quietly(mut vm, iterator) }
     let failed = failed || try {
-      close_checked(mut vm, iterator)?
+      if iterator != UNDEFINED { close_checked(mut vm, iterator)? }
       false
     } catch {
       Throw {} => true

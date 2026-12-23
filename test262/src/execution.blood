@@ -94,11 +94,12 @@ priv fn run_script(mut vm: ichor.Vm, path: str, source: str, module: bool, suite
 priv fn run_variant(path: str, source: str, metadata: Metadata, suite: Suite, label: str) -> Verdict {
   let vm = ichor.Vm.new()
   vm.ignore_rejections = true
+  vm.expose_internals("$$262")
   if !metadata.has("raw") {
     let includes: Vec<str> = ["assert.js", "sta.js"]
     if metadata.has("async") { includes.push("doneprintHandle.js") }
     for include in metadata.includes { includes.push(include.clone()) }
-    let prefix = run_script(mut vm, "", "var print = console.log.bind(console), $262 = ((transfer) => ({ global: globalThis, detachArrayBuffer: (buffer) => { transfer.call(buffer) } }))(ArrayBuffer.prototype.transfer)", false, suite)
+    let prefix = run_script(mut vm, "", "var print = console.log.bind(console)", false, suite)
     if prefix.error is .Some(_) { return .Fail("$label: ${prefix.message}") }
     for include in includes {
       let text = suite.harness.get(include) ?? ""

@@ -607,7 +607,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           for n in i.b.to_u64()..std.num.max(vm.frames[index].extra.len(), i.b.to_u64()) { rest.push(vm.frames[index].extra[n]) }
           vm.stack[a] = new_array(mut vm, move rest)
         }
-        .Arguments => { vm.stack[a] = arguments_object(mut vm, index, strict) }
+        .Arguments => { vm.stack[a] = arguments_object(mut vm, index, i.b == 0) }
         .NewTarget => { vm.stack[a] = vm.frames[index].target }
         .Callee => { vm.stack[a] = vm.frames[index].callee }
         .RequireObject => {

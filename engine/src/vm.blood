@@ -187,6 +187,7 @@ pub struct Vm {
   priv jobs: std.VecDeque<Job>
   priv timers: Vec<Timer>
   priv rejections: Vec<Value>
+  priv kept: Vec<Value> = []
   priv caches: Vec<Cache>
   priv staged: Call
   priv counts: Map<str, u64>
@@ -314,6 +315,7 @@ priv fn begin_call(mut vm: Vm, first: Call, landing: Landing) -> bool fails { Th
           let receiver = argument(vm, call, shift)
           let list = argument(vm, call, shift + 1)
           if !is_callable(vm, callee) { fail not_callable(mut vm, Call { callee, receiver, start: 0, count: 0 }) }
+          if native == .ReflectApply && !list.is_object() { fail type_error(mut vm, "CreateListFromArrayLike called on non-object") }
           call = spread_call(mut vm, callee, receiver, list, UNDEFINED)?
         } else if native == .GeneratorNext || native == .GeneratorReturn || native == .GeneratorThrow {
           let mode: u8 = if native == .GeneratorNext { 0 } else if native == .GeneratorThrow { 1 } else { 2 }

@@ -132,7 +132,9 @@ priv fn recover(mut vm: Vm, base: u64, native: Native, thrown: Value) -> Step fa
   let frame = vm.frames.len() - 1
   vm.frames[frame].code = STEP_CODE
   abandon_step(mut vm, base)
+  if native == .HelperNext { abandon_joint(mut vm, base) }
   if native == .HelperNext && kind_of(vm, vm.stack[base + SELF]) == .IteratorHelper && vm.stack[base + LIST] != UNDEFINED { set_helper_state(mut vm, vm.stack[base + SELF], HELPER_DONE) }
+  if native == .PromiseTry && vm.stack[base + STAGE] == Value.integer(1) { hold_capability(mut vm, base, vm.stack[base + SELF])? }
   let promise = vm.stack[base + OUTPUT]
   if native == .HelperNext || promise == UNDEFINED { fail throw_value(mut vm, thrown) }
   if native == .AsyncFromSync { reject_promise(mut vm, promise, thrown) } else { settle(mut vm, capability_at(vm, base), thrown, true)? }

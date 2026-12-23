@@ -3,6 +3,7 @@ namespace ichor
 priv struct Marker {
   pending: Vec<Value>
   cells: Vec<bool>
+  weak: Vec<u32>
 }
 
 priv fn trace(mut vm: Vm, mut m: Marker, value: Value) {
@@ -103,6 +104,7 @@ priv fn mark_roots(mut vm: Vm, mut m: Marker) {
     trace(mut vm, mut m, vm.timers[i].callback)
     trace(mut vm, mut m, vm.timers[i].argument)
   }
+  for i in 0..vm.kept.len() { trace(mut vm, mut m, vm.kept[i]) }
   for i in 0..vm.rejections.len() { trace(mut vm, mut m, vm.rejections[i]) }
   trace(mut vm, mut m, vm.thrown)
   trace(mut vm, mut m, vm.result)
@@ -114,8 +116,15 @@ priv fn mark_roots(mut vm: Vm, mut m: Marker) {
 
 priv fn trace_object(mut vm: Vm, mut m: Marker, id: u64) {
   trace(mut vm, mut m, vm.heap.objects[id].prototype)
-  trace(mut vm, mut m, vm.heap.objects[id].inner)
   for i in 0..vm.heap.objects[id].slots.len() { trace(mut vm, mut m, vm.heap.objects[id].slots[i]) }
+  let kind = vm.heap.objects[id].kind
+  if kind == .WeakRef || kind == .WeakMap || kind == .WeakSet || kind == .FinalizationRegistry { m.weak.push(id.to_u32()) }
+  if kind == .WeakRef { return }
+  trace(mut vm, mut m, vm.heap.objects[id].inner)
+  if kind == .FinalizationRegistry {
+    for i in 0..vm.heap.objects[id].elements.len() / CELL_WIDTH { trace(mut vm, mut m, vm.heap.objects[id].elements[i * CELL_WIDTH + 1]) }
+    return
+  }
   for i in 0..vm.heap.objects[id].elements.len() { trace(mut vm, mut m, vm.heap.objects[id].elements[i]) }
   let data = vm.heap.objects[id].data
   match vm.heap.objects[id].kind {
@@ -128,19 +137,14 @@ priv fn trace_object(mut vm: Vm, mut m: Marker, id: u64) {
       for i in 0..vm.promises[data].reactions.len() { mark_reaction(mut vm, mut m, vm.promises[data].reactions[i]) }
     }
     .Generator | .AsyncGenerator => mark_coroutine(mut vm, mut m, data.to_u32())
-    .Map | .Set | .WeakMap | .WeakSet => {
+    .Map | .Set => {
       for i in 0..vm.tables[data].entries.len() { trace(mut vm, mut m, vm.tables[data].entries[i]) }
     }
     _ => {}
   }
 }
 
-priv fn collect(mut vm: Vm) {
-  let m = Marker { pending: [], cells: Vec.filled(vm.heap.cells.len(), false) }
-  mark_roots(mut vm, mut m)
-  for i in 0..vm.heap.shapes.len() {
-    for n in 0..vm.heap.shapes[i].properties.len() { mark_key(mut vm, mut m, vm.heap.shapes[i].properties[n].key) }
-  }
+priv fn drain(mut vm: Vm, mut m: Marker) {
   while m.pending.try_pop() is .Some(value) {
     let id = value.id().to_u64()
     if value.is_object() { trace_object(mut vm, mut m, id) } else if value.is_cell() { trace(mut vm, mut m, vm.heap.cells[id]) } else {
@@ -148,6 +152,19 @@ priv fn collect(mut vm: Vm) {
       trace(mut vm, mut m, Value.string(vm.heap.strings[id].right))
     }
   }
+}
+
+priv fn collect(mut vm: Vm) {
+  let m = Marker { pending: [], cells: Vec.filled(vm.heap.cells.len(), false), weak: [] }
+  mark_roots(mut vm, mut m)
+  for i in 0..vm.heap.shapes.len() {
+    for n in 0..vm.heap.shapes[i].properties.len() { mark_key(mut vm, mut m, vm.heap.shapes[i].properties[n].key) }
+  }
+  while !m.pending.is_empty() {
+    drain(mut vm, mut m)
+    trace_ephemerons(mut vm, mut m)
+  }
+  for id in m.weak { clear_dead(mut vm, id.to_u64()) }
   let live = sweep_objects(mut vm) + sweep_strings(mut vm) + vm.heap.sweep_bigints()
   vm.heap.free_cells.clear()
   for i in 1..m.cells.len() {

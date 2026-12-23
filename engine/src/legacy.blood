@@ -1,0 +1,165 @@
+namespace ichor
+
+priv const MARKUP: [(str, u32); 13] = [
+  ("anchor", 1),
+  ("big", 0),
+  ("blink", 0),
+  ("bold", 0),
+  ("fixed", 0),
+  ("fontcolor", 1),
+  ("fontsize", 1),
+  ("italics", 0),
+  ("link", 1),
+  ("small", 0),
+  ("strike", 0),
+  ("sub", 0),
+  ("sup", 0),
+]
+
+priv const MARKUP_TAGS: [(str, str); 13] = [
+  ("a", "name"),
+  ("big", ""),
+  ("blink", ""),
+  ("b", ""),
+  ("tt", ""),
+  ("font", "color"),
+  ("font", "size"),
+  ("i", ""),
+  ("a", "href"),
+  ("small", ""),
+  ("strike", ""),
+  ("sub", ""),
+  ("sup", ""),
+]
+
+priv const KEPT_BY_ESCAPE: str = "@*_+-./"
+priv const PATTERN_SYNTAX: str = "^$$\\.*+?()[]{}|/"
+priv const PATTERN_PUNCTUATORS: str = ",-=<>#&!%:;@~'`\""
+priv const PATTERN_CONTROLS: str = "tnvfr"
+priv const LOWER_DIGITS: str = "0123456789abcdef"
+
+priv fn markup(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let index = call.magic.to_u64()
+  if call.receiver.is_nullish() { fail type_error(mut vm, "String.prototype.${MARKUP[index].0} called on null or undefined") }
+  let text = to_text(mut vm, call.receiver)?
+  let (element, attribute) = MARKUP_TAGS[index]
+  let units: Vec<u16> = []
+  push_text(mut units, "<$element")
+  if !attribute.is_empty() {
+    let value = to_text(mut vm, argument(vm, call, 0))?
+    push_text(mut units, " $attribute=\"")
+    for unit in vm.heap.units(value) {
+      if unit == '"' { push_text(mut units, "&quot;") } else { units.push(unit) }
+    }
+    units.push('"')
+  }
+  units.push('>')
+  for unit in vm.heap.units(text) { units.push(unit) }
+  push_text(mut units, "</$element>")
+  vm.heap.string_of_units(move units)
+}
+
+priv fn push_hex(mut units: Vec<u16>, value: u32, width: u32, digits: str) {
+  for i in 0..width { units.push(digits.byte((value >> (4 * (width - 1 - i)) & 15).to_u64()).to_u16()) }
+}
+
+priv fn read_hex(units: Vec<u16>, at: u64, width: u64) -> Option<u32> {
+  if at + width > units.len() { return .None }
+  let value: u32 = 0
+  for i in at..at + width { value = value * 16 + (hex_value(units[i]) ?? return .None) }
+  .Some(value)
+}
+
+priv fn escape_text(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let text = to_text(mut vm, argument(vm, call, 0))?
+  let units = vm.heap.units(text)
+  let result: Vec<u16> = []
+  if call.magic == 0 {
+    for unit in units {
+      if is_alphanumeric(unit) || listed(KEPT_BY_ESCAPE, unit) { result.push(unit) } else if unit < 256 {
+        result.push('%')
+        push_hex(mut result, unit.to_u32(), 2, HEX_DIGITS)
+      } else {
+        push_text(mut result, "%u")
+        push_hex(mut result, unit.to_u32(), 4, HEX_DIGITS)
+      }
+    }
+    return vm.heap.string_of_units(move result)
+  }
+  let i: u64 = 0
+  while i < units.len() {
+    let long = units[i] == '%' && i + 1 < units.len() && units[i + 1] == 'u'
+    let start = if long { i + 2 } else { i + 1 }
+    let width: u64 = if long { 4 } else { 2 }
+    if units[i] == '%' && read_hex(units, start, width) is .Some(value) {
+      result.push(value.to_u16())
+      i = start + width
+      continue
+    }
+    result.push(units[i])
+    i += 1
+  }
+  vm.heap.string_of_units(move result)
+}
+
+priv fn escape_pattern(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let text = argument(vm, call, 0)
+  if !text.is_string() {
+    let text = display(mut vm, text)
+    fail type_error(mut vm, "$text is not a string")
+  }
+  let units = vm.heap.units(text)
+  let result: Vec<u16> = []
+  let i: u64 = 0
+  while i < units.len() {
+    let (code, width) = code_point(units, i)
+    let unit = units[i]
+    if i == 0 && is_alphanumeric(unit) {
+      push_text(mut result, "\\x")
+      push_hex(mut result, code, 2, LOWER_DIGITS)
+    } else if width == 1 && listed(PATTERN_SYNTAX, unit) {
+      result.push('\\')
+      result.push(unit)
+    } else if code >= 9 && code <= 13 {
+      result.push('\\')
+      result.push(PATTERN_CONTROLS.byte((code - 9).to_u64()).to_u16())
+    } else if width == 1 && (listed(PATTERN_PUNCTUATORS, unit) || is_blank(code) || code >= 0xd800 && code < 0xe000) {
+      push_text(mut result, if code < 256 { "\\x" } else { "\\u" })
+      push_hex(mut result, code, if code < 256 { 2 } else { 4 }, LOWER_DIGITS)
+    } else {
+      for n in i..i + width { result.push(units[n]) }
+    }
+    i += width
+  }
+  vm.heap.string_of_units(move result)
+}
+
+priv fn recompile(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let this = call.receiver
+  if kind_of(vm, this) != .RegExp { fail incompatible(mut vm, "RegExp.prototype.compile", this) }
+  let pattern = argument(vm, call, 0)
+  let flags = argument(vm, call, 1)
+  let copied = kind_of(vm, pattern) == .RegExp
+  if copied && flags != UNDEFINED { fail type_error(mut vm, "Flags must be undefined when the pattern is a regular expression") }
+  let data = if copied { vm.heap.objects[pattern.id().to_u64()].data } else {
+    let source = if pattern == UNDEFINED { Value.string(EMPTY_STRING) } else { to_text(mut vm, pattern)? }
+    let flags = if flags == UNDEFINED { Value.string(EMPTY_STRING) } else { to_text(mut vm, flags)? }
+    compile_pattern(mut vm, source, flags)?
+  }
+  vm.heap.objects[this.id().to_u64()].data = data
+  set(mut vm, this, vm.names.last_index, Value.integer(0), true)?
+  this
+}
+
+priv fn build_legacy(mut vm: Vm) {
+  let string = vm.realm.string
+  methods(mut vm, string, MARKUP, .Markup)
+  let global = vm.realm.global
+  methods(mut vm, global, [("escape", 1), ("unescape", 1)], .Escape)
+  let regexp = vm.realm.regexp
+  method(mut vm, regexp, "compile", 2, .RegExpCompile, 0)
+  method(mut vm, constructor_of(vm, regexp), "escape", 1, .RegExpEscape, 0)
+  let date = vm.realm.date
+  if vm.heap.own_property(date.id(), vm.heap.name("toUTCString")) is .Some(slot) { hidden(mut vm, date, "toGMTString", slot.value) }
+  method(mut vm, constructor_of(vm, vm.realm.errors[0]), "isError", 1, .ErrorCheck, 0)
+}

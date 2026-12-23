@@ -1,0 +1,32 @@
+namespace ichor
+
+pub fn Vm.expose_internals(mut vm: Vm, name: str) {
+  let object = plain_object(mut vm)
+  let global = vm.realm.global
+  hidden(mut vm, object, "global", global)
+  methods(mut vm, object, [("evalScript", 1), ("gc", 0), ("detachArrayBuffer", 1)], .Internals)
+  hidden(mut vm, global, name, object)
+}
+
+priv fn internals(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  match call.magic {
+    0 => {
+      let source = to_utf8(mut vm, argument(vm, call, 0))?
+      let function = load(mut vm, "", source, .Script)?
+      let global = vm.realm.global
+      invoke(mut vm, function, global, [])?
+    }
+    1 => {
+      if vm.depth == 0 { collect(mut vm) } else { vm.heap.allocated = vm.heap.threshold }
+      UNDEFINED
+    }
+    _ => {
+      let buffer = argument(vm, call, 0)
+      if kind_of(vm, buffer) != .ArrayBuffer { fail type_error(mut vm, "Expected an ArrayBuffer") }
+      let id = vm.heap.objects[buffer.id().to_u64()].data
+      vm.buffers[id].bytes = []
+      vm.buffers[id].detached = true
+      NULL
+    }
+  }
+}

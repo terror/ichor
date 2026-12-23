@@ -219,8 +219,9 @@ priv fn buffer_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   if call.target == UNDEFINED { fail type_error(mut vm, "Constructor ArrayBuffer requires 'new'") }
   let size = to_index(mut vm, argument(vm, call, 0))?
   let limit = buffer_limit(mut vm, argument(vm, call, 1))?
+  if limit is .Some(limit) && size > limit { fail range_error(mut vm, "Invalid array buffer max length") }
   let prototype = prototype_from(mut vm, call.target, vm.realm.array_buffer)?
-  if limit is .Some(limit) && (size > limit || limit > MAX_BUFFER) { fail range_error(mut vm, "Invalid array buffer max length") }
+  if limit is .Some(limit) && limit > MAX_BUFFER { fail range_error(mut vm, "Invalid array buffer max length") }
   let bytes = zeroed(mut vm, size)?
   let result = new_buffer(mut vm, prototype, move bytes)
   if limit is .Some(limit) {
@@ -364,17 +365,15 @@ priv fn typed_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
     let length = check_typed(mut vm, first)?
     check_content(mut vm, view_of(vm, first).element, element)?
     let result = allocate_typed(mut vm, prototype, element, length)?
-    copy_typed(mut vm, first, 0, result, 0, length)
+    copy_typed(mut vm, first, 0, result, 0, length, false)
     return result
   }
   let method = get(mut vm, first, Key.symbol(SYMBOL_ITERATOR))?
   let source = if method.is_nullish() { first } else {
     check_callable(mut vm, method)?
-    if method == vm.realm.array_values && is_packed(vm, first) { first } else {
-      let list = new_array(mut vm, [])
-      iterate(mut vm, first, list, UNDEFINED, false)?
-      list
-    }
+    let list = new_array(mut vm, [])
+    iterate(mut vm, first, list, UNDEFINED, false)?
+    list
   }
   let length = length_of(mut vm, source)?
   let result = allocate_typed(mut vm, prototype, element, length)?
@@ -386,7 +385,7 @@ priv fn typed_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   result
 }
 
-priv fn copy_typed(mut vm: Vm, source: Value, from: u64, target: Value, to: u64, count: u64) {
+priv fn copy_typed(mut vm: Vm, source: Value, from: u64, target: Value, to: u64, count: u64, forward: bool) {
   let left = view_of(vm, source)
   let right = view_of(vm, target)
   let size = left.element.size()
@@ -395,7 +394,7 @@ priv fn copy_typed(mut vm: Vm, source: Value, from: u64, target: Value, to: u64,
   let start = left.offset + from * size
   if left.element == right.element {
     let place = right.offset + to * size
-    let backward = input == output && start < place
+    let backward = !forward && input == output && start < place
     for n in 0..count * size {
       let i = if backward { count * size - 1 - n } else { n }
       vm.buffers[output].bytes[place + i] = vm.buffers[input].bytes[start + i]
@@ -415,7 +414,7 @@ priv fn typed_create(mut vm: Vm, constructor: Value, arguments: [Value], length:
 }
 
 priv fn typed_species(mut vm: Vm, exemplar: Value, arguments: [Value], length: Option<u64>) -> Value fails { Throw } {
-  let fallback = constructor_of(vm, vm.realm.typed_arrays[element_index(view_of(vm, exemplar).element)])
+  let fallback = vm.realm.typed_constructors[element_index(view_of(vm, exemplar).element)]
   let constructor = species(mut vm, exemplar, fallback)?
   let result = typed_create(mut vm, constructor, arguments, length)?
   check_content(mut vm, view_of(vm, exemplar).element, view_of(vm, result).element)?
@@ -448,7 +447,6 @@ priv fn view_getter(mut vm: Vm, call: Call) -> Value fails { Throw } {
   if call.magic % 5 == 0 { return vm.heap.objects[this.id().to_u64()].inner }
   let view = view_of(vm, this)
   let bytes = view_bytes(vm, view)
-  if data && bytes is .None { fail type_error(mut vm, "Cannot perform this operation on a detached or out-of-bounds ArrayBuffer") }
   let size = bytes ?? 0
   Value.count(match call.magic % 5 {
     1 => size
@@ -494,7 +492,7 @@ priv fn typed_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
       let current = check_typed(mut vm, this)?
       let count = std.num.min(if end > from { end - from } else { 0 }, length - to)
       let count = std.num.min(count, if current > std.num.max(from, to) { current - std.num.max(from, to) } else { 0 })
-      copy_typed(mut vm, this, from, this, to, count)
+      copy_typed(mut vm, this, from, this, to, count, false)
       this
     }
     2 => {
@@ -523,7 +521,7 @@ priv fn typed_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
       let result = typed_species(mut vm, this, [Value.count(count)], .Some(count))?
       if count == 0 { return result }
       let end = std.num.min(end, check_typed(mut vm, this)?)
-      copy_typed(mut vm, this, start, result, 0, std.num.min(if end > start { end - start } else { 0 }, typed_length(vm, result)))
+      copy_typed(mut vm, this, start, result, 0, std.num.min(if end > start { end - start } else { 0 }, typed_length(vm, result)), true)
       result
     }
     12 => {
@@ -606,7 +604,7 @@ priv fn typed_set(mut vm: Vm, call: Call) -> Value fails { Throw } {
     let count = check_typed(mut vm, source)?
     check_content(mut vm, view_of(vm, source).element, view_of(vm, this).element)?
     if offset + count.to_f64() > length.to_f64() { fail range_error(mut vm, "offset is out of bounds") }
-    copy_typed(mut vm, source, 0, this, offset.to_u64(), count)
+    copy_typed(mut vm, source, 0, this, offset.to_u64(), count, false)
     return UNDEFINED
   }
   let source = to_object(mut vm, source)?
@@ -770,6 +768,7 @@ priv fn build_buffers(mut vm: Vm) {
     fixed(mut vm, function, "BYTES_PER_ELEMENT", size)
     fixed(mut vm, child, "BYTES_PER_ELEMENT", size)
     vm.realm.typed_arrays.push(child)
+    vm.realm.typed_constructors.push(function)
   }
   vm.realm.data_view = new_object(mut vm, object)
   let prototype = vm.realm.data_view

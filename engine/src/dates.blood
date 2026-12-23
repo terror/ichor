@@ -23,7 +23,7 @@ priv const DATE_GETTERS: [(str, u32); 20] = [
   ("getYear", 0),
 ]
 
-priv const DATE_SETTERS: [(str, u32); 15] = [
+priv const DATE_SETTERS: [(str, u32); 16] = [
   ("setFullYear", 3),
   ("setMonth", 2),
   ("setDate", 1),
@@ -39,6 +39,7 @@ priv const DATE_SETTERS: [(str, u32); 15] = [
   ("setUTCSeconds", 2),
   ("setUTCMilliseconds", 1),
   ("setTime", 1),
+  ("setYear", 1),
 ]
 
 priv const DATE_TEXTS: [(str, u32); 9] = [
@@ -168,18 +169,20 @@ priv fn date_get(mut vm: Vm, call: Call) -> Value fails { Throw } {
 priv fn date_set(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let time = this_time(mut vm, call)?
   let first = to_number(mut vm, argument(vm, call, 0))?
-  let local = call.magic < 7
+  let local = call.magic < 7 || call.magic == 15
   let zone = if local { vm.zone * 60000.0 } else { 0.0 }
   let result = if call.magic == 14 { first } else {
-    let field = (call.magic % 7).to_u64()
+    let field = if call.magic == 15 { 0 } else { (call.magic % 7).to_u64() }
     let start = split_time(if time != time && field == 0 { 0.0 } else { time - zone })
     let parts: [f64; 7] = [start.year, start.month, start.day, start.hour, start.minute, start.second, start.millisecond]
-    parts[field] = first
+    let whole = std.f64.trunc(first)
+    parts[field] = if call.magic == 15 && whole >= 0.0 && whole <= 99.0 { 1900.0 + whole } else { first }
     let last: u64 = if field < 3 { 2 } else { 6 }
-    for i in 1..std.num.max(call.count, 1) {
+    for i in 1..if call.magic == 15 { 1 } else { std.num.max(call.count, 1) } {
       if field + i > last { break }
       parts[field + i] = to_number(mut vm, argument(vm, call, i))?
     }
+    if time != time && field != 0 { return NAN }
     make_time(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts[6]) + zone
   }
   let result = Value.number(clip_time(result))
@@ -208,7 +211,7 @@ priv fn date_string(time: f64, zone: f64, kind: u8) -> str {
   let m = split_time(if kind == 4 { time } else { time - zone * 60000.0 })
   let weekday = DAY_NAMES[m.weekday.to_u64()]
   let month = MONTH_NAMES[m.month.to_u64()]
-  let year = if m.year < 0.0 { "-${padded(m.year, 6)}" } else { padded(m.year, 4) }
+  let year = if m.year < 0.0 { "-${padded(m.year, 4)}" } else { padded(m.year, 4) }
   let clock = "${padded(m.hour, 2)}:${padded(m.minute, 2)}:${padded(m.second, 2)}"
   let day = padded(m.day, 2)
   if kind == 4 { return "$weekday, $day $month $year $clock GMT" }

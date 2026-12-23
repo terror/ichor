@@ -214,6 +214,7 @@ pub fn Vm.advance(mut vm: Vm, budget: u64) -> Status {
       continue
     }
     vm.fuel = if vm.fuel == 0 { 0 } else { vm.fuel - 1 }
+    vm.kept.clear()
     if vm.jobs.pop_front() is .Some(job) {
       let threw = try {
         let _ = start_job(mut vm, job)?

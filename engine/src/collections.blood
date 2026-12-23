@@ -6,6 +6,8 @@ priv fn canonical_key(mut vm: Vm, value: Value) -> Value {
   if value.is_number() && value.to_double() == 0.0 { Value.integer(0) } else { value }
 }
 
+priv fn plain_zero(value: Value) -> Value { if value.is_number() && value.to_double() == 0.0 { Value.integer(0) } else { value } }
+
 priv fn table_key(mut vm: Vm, value: Value) -> u64 { canonical_key(mut vm, value).bits }
 
 priv fn new_table(mut vm: Vm) -> u64 {
@@ -123,7 +125,7 @@ priv fn collection_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
         let text = display(mut vm, key)
         fail type_error(mut vm, if kind == 2 { "Invalid value used as weak map key: $text" } else { "Invalid value used in weak set: $text" })
       }
-      table_set(mut vm, table, key, if call.magic % 16 == 1 { argument(vm, call, 1) } else { key })
+      table_set(mut vm, table, key, if call.magic % 16 == 1 { argument(vm, call, 1) } else { plain_zero(key) })
       call.receiver
     }
     2 => {

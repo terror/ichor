@@ -296,8 +296,25 @@ priv fn named_by_register(mut c: Compiler, id: u32, value: u16, key: u16) fails 
   if is_anonymous_function(c, id) { emit(mut c, .SetName, value, key, 0) }
 }
 
+priv fn method_start(c: Compiler, method: ichor.syntax.Node) -> u32 {
+  if !method.has(ichor.syntax.FLAG_STATIC) { return method.span.start }
+  let text: view Vec<u8> = c.program.sources[c.program.sources.len() - 1].text
+  let at = method.span.start.to_u64() + 6
+  while at + 1 < text.len() {
+    if text[at] == '/' && text[at + 1] == '/' {
+      while text[at] != '\n' { at += 1 }
+    } else if text[at] == '/' && text[at + 1] == '*' {
+      at += 2
+      while text[at] != '*' || text[at + 1] != '/' { at += 1 }
+      at += 2
+    } else if text[at] == ' ' || text[at] >= 9 && text[at] <= 13 { at += 1 } else { break }
+  }
+  at.to_u32()
+}
+
 priv fn method_closure(mut c: Compiler, method: ichor.syntax.Node, key: u16, target: u16) fails { CompileError } {
   let name = Value.string(EMPTY_STRING)
+  c.opening = method_start(c, method)
   closure(mut c, method.b, name, .Method, target)?
   let prefix: u8 = if method.op == .Get { 1 } else if method.op == .Set { 2 } else { 0 }
   let _ = emit_full(mut c, .SetName, prefix, target, key, 0)
@@ -818,6 +835,18 @@ priv fn delegate(mut c: Compiler, value: u16, asynchronous: bool) {
   let finished = jump(mut c, .JumpTrue, done)
   emit_move(mut c, base + 2, value)
   let _ = emit_full(mut c, .Yield, if asynchronous { 2 } else { 1 }, base + 2, mode, 0)
+  if asynchronous {
+    let kind = allocate(mut c)
+    load_constant(mut c, kind, Value.integer(2))
+    emit(mut c, .StrictEqual, kind, kind, mode)
+    jump_back(mut c, .JumpFalse, kind, start)
+    let first = here(c)
+    emit_one(mut c, .Await, base + 2)
+    let last = here(c)
+    jump_back(mut c, .Jump, 0, start)
+    add_handler(mut c, first, last, base + 2)
+    load_constant(mut c, mode, Value.integer(1))
+  }
   jump_back(mut c, .Jump, 0, start)
   patch(mut c, missing)
   emit_move(mut c, value, base + 2)

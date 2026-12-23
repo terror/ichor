@@ -1,0 +1,120 @@
+namespace ichor
+
+priv const CELL_WIDTH: u64 = 3
+
+priv fn is_weakly_holdable(vm: Vm, value: Value) -> bool {
+  if value.is_object() { return true }
+  if !value.is_symbol() { return false }
+  let description = vm.heap.symbols[value.id().to_u64()].description
+  !(description.is_string() && vm.registry.lookup(description.id()) is .Some(symbol) && symbol == value.id())
+}
+
+priv fn weak_ref_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  if call.target == UNDEFINED { fail type_error(mut vm, "Constructor WeakRef requires 'new'") }
+  let value = argument(vm, call, 0)
+  if !is_weakly_holdable(vm, value) { fail type_error(mut vm, "WeakRef: target must be an object") }
+  let prototype = prototype_from(mut vm, call.target, vm.realm.weak_ref)?
+  vm.kept.push(value)
+  wrap_primitive(mut vm, .WeakRef, prototype, value)
+}
+
+priv fn weak_ref_value(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  if kind_of(vm, call.receiver) != .WeakRef { fail incompatible(mut vm, "WeakRef.prototype.deref", call.receiver) }
+  let value = vm.heap.objects[call.receiver.id().to_u64()].inner
+  vm.kept.push(value)
+  value
+}
+
+priv fn registry_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  if call.target == UNDEFINED { fail type_error(mut vm, "Constructor FinalizationRegistry requires 'new'") }
+  let callback = argument(vm, call, 0)
+  check_callable(mut vm, callback)?
+  let prototype = prototype_from(mut vm, call.target, vm.realm.finalization_registry)?
+  wrap_primitive(mut vm, .FinalizationRegistry, prototype, callback)
+}
+
+priv fn registry_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let this = call.receiver
+  if kind_of(vm, this) != .FinalizationRegistry { fail incompatible(mut vm, "FinalizationRegistry.prototype method", this) }
+  let id = this.id().to_u64()
+  if call.magic == 0 {
+    let target = argument(vm, call, 0)
+    let held = argument(vm, call, 1)
+    let token = argument(vm, call, 2)
+    if !is_weakly_holdable(vm, target) { fail type_error(mut vm, "FinalizationRegistry.prototype.register: invalid target") }
+    if target == held { fail type_error(mut vm, "FinalizationRegistry.prototype.register: target and holdings must not be same") }
+    if token != UNDEFINED && !is_weakly_holdable(vm, token) { fail type_error(mut vm, "FinalizationRegistry.prototype.register: invalid unregister token") }
+    for value in [target, held, token] { push_element(mut vm, this, value) }
+    return UNDEFINED
+  }
+  let token = argument(vm, call, 0)
+  if !is_weakly_holdable(vm, token) { fail type_error(mut vm, "Invalid unregister token") }
+  let kept: Vec<Value> = []
+  for i in 0..vm.heap.objects[id].elements.len() / CELL_WIDTH {
+    if vm.heap.objects[id].elements[i * CELL_WIDTH + 2] == token { continue }
+    for n in 0..CELL_WIDTH { kept.push(vm.heap.objects[id].elements[i * CELL_WIDTH + n]) }
+  }
+  let removed = kept.len() != vm.heap.objects[id].elements.len()
+  vm.heap.objects[id].elements = kept
+  Value.boolean(removed)
+}
+
+priv fn is_alive(vm: Vm, value: Value) -> bool { !value.is_object() || vm.heap.objects[value.id().to_u64()].marked }
+
+priv fn trace_ephemerons(mut vm: Vm, mut m: Marker) {
+  for i in 0..m.weak.len() {
+    let id = m.weak[i].to_u64()
+    if vm.heap.objects[id].kind != .WeakMap { continue }
+    let table = vm.heap.objects[id].data
+    for n in 0..vm.tables[table].entries.len() / 2 {
+      if is_alive(vm, vm.tables[table].entries[n * 2]) { trace(mut vm, mut m, vm.tables[table].entries[n * 2 + 1]) }
+    }
+  }
+}
+
+priv fn clear_dead(mut vm: Vm, id: u64) {
+  match vm.heap.objects[id].kind {
+    .WeakRef => {
+      if !is_alive(vm, vm.heap.objects[id].inner) { vm.heap.objects[id].inner = UNDEFINED }
+    }
+    .FinalizationRegistry => {
+      let callback = vm.heap.objects[id].inner
+      let kept: Vec<Value> = []
+      for i in 0..vm.heap.objects[id].elements.len() / CELL_WIDTH {
+        let target = vm.heap.objects[id].elements[i * CELL_WIDTH]
+        let held = vm.heap.objects[id].elements[i * CELL_WIDTH + 1]
+        let token = vm.heap.objects[id].elements[i * CELL_WIDTH + 2]
+        if !is_alive(vm, target) {
+          vm.jobs.push_back(Job { reaction: Reaction { capability: Capability {}, fulfilled: callback, bare: true }, value: held })
+          continue
+        }
+        kept.push(target)
+        kept.push(held)
+        kept.push(if is_alive(vm, token) { token } else { UNDEFINED })
+      }
+      vm.heap.objects[id].elements = kept
+    }
+    _ => {
+      let table = vm.heap.objects[id].data
+      let dead: Vec<Value> = []
+      for i in 0..vm.tables[table].entries.len() / 2 {
+        if !is_alive(vm, vm.tables[table].entries[i * 2]) { dead.push(vm.tables[table].entries[i * 2]) }
+      }
+      for key in dead { let _ = table_delete(mut vm, table, key) }
+    }
+  }
+}
+
+priv fn build_weak(mut vm: Vm) {
+  let object = vm.realm.object
+  vm.realm.weak_ref = new_object(mut vm, object)
+  let prototype = vm.realm.weak_ref
+  let _ = constructor(mut vm, "WeakRef", 1, .WeakRefConstructor, 0, prototype)
+  method(mut vm, prototype, "deref", 0, .WeakRefValue, 0)
+  tag(mut vm, prototype, "WeakRef")
+  vm.realm.finalization_registry = new_object(mut vm, object)
+  let prototype = vm.realm.finalization_registry
+  let _ = constructor(mut vm, "FinalizationRegistry", 1, .RegistryConstructor, 0, prototype)
+  methods(mut vm, prototype, [("register", 2), ("unregister", 1)], .Registry)
+  tag(mut vm, prototype, "FinalizationRegistry")
+}

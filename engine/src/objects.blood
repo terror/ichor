@@ -186,6 +186,7 @@ priv fn set_on(mut vm: Vm, object: Value, key: Key, value: Value, receiver: Valu
     if typed_key(mut vm, id, key) is .Some(index) {
       if current == receiver {
         let number = typed_value(mut vm, current, value)?
+        let index = if key.is_index() { Option<u64>.Some(key.id().to_u64()) } else { index }
         if index is .Some(index) { typed_put(mut vm, current, index, number) }
         return true
       }
@@ -477,7 +478,20 @@ priv fn from_descriptor(mut vm: Vm, slot: Slot) -> Value {
 priv fn prototype_from(mut vm: Vm, target: Value, fallback: Value) -> Value fails { Throw } {
   if !target.is_object() { return fallback }
   let prototype = get(mut vm, target, vm.names.prototype)?
-  if prototype.is_object() { prototype } else { fallback }
+  if prototype.is_object() { return prototype }
+  check_realm(mut vm, target)?
+  fallback
+}
+
+priv fn check_realm(mut vm: Vm, target: Value) fails { Throw } {
+  let current = target
+  while true {
+    current = match kind_of(vm, current) {
+      .Proxy => proxy_parts(mut vm, current.id(), "construct")?.0
+      .Bound => vm.closures[vm.heap.objects[current.id().to_u64()].data].captures[0]
+      _ => return
+    }
+  }
 }
 
 priv fn raw_set_prototype(mut vm: Vm, object: Value, prototype: Value) -> bool {

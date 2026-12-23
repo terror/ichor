@@ -1,0 +1,328 @@
+namespace ichor
+
+priv const HELPER_PADDING: u64 = 7
+priv const HELPER_KEYS: u64 = 8
+
+priv fn pull_result(mut vm: Vm, iterator: Value, next: Value) -> Value fails { Throw } {
+  let result = invoke(mut vm, next, iterator, [])?
+  if !result.is_object() {
+    let text = display(mut vm, result)
+    fail type_error(mut vm, "Iterator result $text is not an object")
+  }
+  let done = get(mut vm, result, vm.names.done)?
+  if to_boolean(vm, done) { HOLE } else { result }
+}
+
+priv fn pull(mut vm: Vm, iterator: Value, next: Value) -> Value fails { Throw } {
+  let result = pull_result(mut vm, iterator, next)?
+  if result == HOLE { HOLE } else { get(mut vm, result, vm.names.value)? }
+}
+
+priv fn settle_all(mut vm: Vm, list: Value, abrupt: bool) -> bool {
+  let id = list.id().to_u64()
+  let failed = abrupt
+  let count = vm.heap.objects[id].elements.len() / 2
+  for i in 0..count {
+    let at = (count - 1 - i) * 2
+    let iterator = vm.heap.objects[id].elements[at]
+    if iterator == UNDEFINED { continue }
+    vm.heap.objects[id].elements[at] = UNDEFINED
+    if failed {
+      close_quietly(mut vm, iterator)
+      continue
+    }
+    failed = try {
+      close_checked(mut vm, iterator)?
+      false
+    } catch {
+      Throw {} => true
+    }
+  }
+  failed
+}
+
+priv fn close_all(mut vm: Vm, list: Value, abrupt: bool) fails { Throw } {
+  if settle_all(mut vm, list, abrupt) { fail Throw {} }
+}
+
+priv fn add_iterator(mut vm: Vm, list: Value, scratch: u64, value: Value) fails { Throw } {
+  open_inner(mut vm, scratch, value, false)?
+  push_element(mut vm, list, vm.heap.objects[scratch].elements[HELPER_INNER])
+  push_element(mut vm, list, vm.heap.objects[scratch].elements[HELPER_INNER_NEXT])
+}
+
+priv fn open_listed(mut vm: Vm, scratch: u64, source: Value) fails { Throw } {
+  let method = get(mut vm, source, Key.symbol(SYMBOL_ITERATOR))?
+  if method.is_nullish() {
+    let text = display(mut vm, source)
+    fail type_error(mut vm, "$text is not iterable")
+  }
+  store_inner(mut vm, scratch, source, method)?
+}
+
+priv fn gather(mut vm: Vm, list: Value, scratch: u64) fails { Throw } {
+  let id = list.id().to_u64()
+  let input = vm.heap.objects[id].elements[0]
+  let next = vm.heap.objects[id].elements[1]
+  while true {
+    vm.heap.objects[id].elements[0] = UNDEFINED
+    let value = pull(mut vm, input, next)?
+    if value == HOLE { break }
+    vm.heap.objects[id].elements[0] = input
+    add_iterator(mut vm, list, scratch, value)?
+  }
+  vm.heap.objects[id].elements = vm.heap.objects[id].elements[2..].to_vec()
+}
+
+priv fn gather_keyed(mut vm: Vm, source: Value, list: Value, keys: Value, scratch: u64) fails { Throw } {
+  for key in own_keys(mut vm, source.id())? {
+    let slot = own_slot(mut vm, source.id(), key)? ?? continue
+    if slot.flags & ENUMERABLE == 0 { continue }
+    let value = get(mut vm, source, key)?
+    if value == UNDEFINED { continue }
+    let name = key_value(mut vm, key)
+    push_element(mut vm, keys, name)
+    add_iterator(mut vm, list, scratch, value)?
+  }
+}
+
+priv fn gather_padding(mut vm: Vm, source: Value, fillers: Value, keys: Value, count: u64, keyed: bool, scratch: u64) fails { Throw } {
+  if source == UNDEFINED {
+    for _ in 0..count { push_element(mut vm, fillers, UNDEFINED) }
+    return
+  }
+  if keyed {
+    for i in 0..count {
+      let key = to_key(mut vm, vm.heap.objects[keys.id().to_u64()].elements[i])?
+      let value = get(mut vm, source, key)?
+      push_element(mut vm, fillers, value)
+    }
+    return
+  }
+  open_listed(mut vm, scratch, source)?
+  let iterator = vm.heap.objects[scratch].elements[HELPER_INNER]
+  let next = vm.heap.objects[scratch].elements[HELPER_INNER_NEXT]
+  let open = true
+  for _ in 0..count {
+    let value = if open { pull(mut vm, iterator, next)? } else { HOLE }
+    if value == HOLE { open = false }
+    push_element(mut vm, fillers, if value == HOLE { UNDEFINED } else { value })
+  }
+  if open { close_checked(mut vm, iterator)? }
+}
+
+priv fn joint_mode(mut vm: Vm, options: Value) -> i32 fails { Throw } {
+  if options == UNDEFINED { return 0 }
+  let mode = get(mut vm, options, vm.heap.name("mode"))?
+  if mode == UNDEFINED { return 0 }
+  if mode.is_string() {
+    let text = std.text.from_utf8_lossy(vm.heap.text(mode))
+    if text == "shortest" { return 0 }
+    if text == "longest" { return 1 }
+    if text == "strict" { return 2 }
+  }
+  let text = display(mut vm, mode)
+  fail type_error(mut vm, "$text is not a valid mode")
+}
+
+priv fn require_joint(mut vm: Vm, value: Value) fails { Throw } {
+  if value.is_object() { return }
+  let text = display(mut vm, value)
+  fail type_error(mut vm, "$text is not an object")
+}
+
+priv fn make_joint(mut vm: Vm, kind: u64, state: Value) -> Value {
+  let prototype = vm.realm.helper
+  Value.object(vm.heap.add_object(Object { kind: .IteratorHelper, prototype, inner: state, data: kind << 2 }))
+}
+
+priv fn concat_iterators(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let sources = new_array(mut vm, [])
+  for i in 0..call.count {
+    let source = argument(vm, call, i)
+    require_joint(mut vm, source)?
+    let method = get(mut vm, source, Key.symbol(SYMBOL_ITERATOR))?
+    check_callable(mut vm, method)?
+    push_element(mut vm, sources, source)
+    push_element(mut vm, sources, method)
+  }
+  let state = new_array(mut vm, [UNDEFINED, UNDEFINED, sources, Value.integer(0), Value.integer(0), UNDEFINED, UNDEFINED])
+  make_joint(mut vm, 7, state)
+}
+
+priv fn joint_iterators(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  if call.magic == 0 { return concat_iterators(mut vm, call)? }
+  let keyed = call.magic == 2
+  let source = argument(vm, call, 0)
+  let options = argument(vm, call, 1)
+  require_joint(mut vm, source)?
+  if options != UNDEFINED { require_joint(mut vm, options)? }
+  let mode = joint_mode(mut vm, options)?
+  let padding = if mode == 1 { get(mut vm, options, vm.heap.name("padding"))? } else { UNDEFINED }
+  if padding != UNDEFINED { require_joint(mut vm, padding)? }
+  let scratch = new_array(mut vm, Vec.filled(7, UNDEFINED))
+  let scratch = scratch.id().to_u64()
+  let list = new_array(mut vm, [])
+  let keys = new_array(mut vm, [])
+  let fillers = new_array(mut vm, [])
+  if !keyed {
+    open_listed(mut vm, scratch, source)?
+    push_element(mut vm, list, vm.heap.objects[scratch].elements[HELPER_INNER])
+    push_element(mut vm, list, vm.heap.objects[scratch].elements[HELPER_INNER_NEXT])
+  }
+  let failed = try {
+    if keyed { gather_keyed(mut vm, source, list, keys, scratch)? } else { gather(mut vm, list, scratch)? }
+    let count = vm.heap.objects[list.id().to_u64()].elements.len() / 2
+    if mode == 1 { gather_padding(mut vm, padding, fillers, keys, count, keyed, scratch)? }
+    false
+  } catch {
+    Throw {} => true
+  }
+  if failed { close_all(mut vm, list, true)? }
+  let state = new_array(mut vm, [UNDEFINED, UNDEFINED, list, Value.integer(mode), Value.integer(0), UNDEFINED, UNDEFINED, fillers, keys])
+  make_joint(mut vm, if keyed { 9 } else { 8 }, state)
+}
+
+priv fn joint_result(mut vm: Vm, base: u64, state: u64, keyed: bool) -> Value fails { Throw } {
+  let values = vm.stack[base + VALUES]
+  if !keyed { return values }
+  let keys = vm.heap.objects[state].elements[HELPER_KEYS].id().to_u64()
+  let result = new_object(mut vm, NULL)
+  for i in 0..vm.heap.objects[keys].elements.len() {
+    let key = to_key(mut vm, vm.heap.objects[keys].elements[i])?
+    define_value(mut vm, result, key, vm.heap.objects[values.id().to_u64()].elements[i])?
+  }
+  result
+}
+
+priv fn check_strict(mut vm: Vm, base: u64, list: u64, index: u64) fails { Throw } {
+  if index != 0 { fail type_error(mut vm, "Iterators have different lengths") }
+  for i in 1..vm.heap.objects[list].elements.len() / 2 {
+    vm.stack[base + LEFT] = Value.count(i)
+    let result = pull_result(mut vm, vm.heap.objects[list].elements[i * 2], vm.heap.objects[list].elements[i * 2 + 1])?
+    vm.stack[base + LEFT] = UNDEFINED
+    if result != HOLE { fail type_error(mut vm, "Iterators have different lengths") }
+    vm.heap.objects[list].elements[i * 2] = UNDEFINED
+  }
+}
+
+priv fn is_exhausted(vm: Vm, list: u64) -> bool {
+  for i in 0..vm.heap.objects[list].elements.len() / 2 {
+    if vm.heap.objects[list].elements[i * 2] != UNDEFINED { return false }
+  }
+  true
+}
+
+priv fn joint_next(mut vm: Vm, base: u64, state: u64, keyed: bool) -> Step fails { Throw } {
+  let sources = vm.heap.objects[state].elements[HELPER_CALLBACK]
+  let list = sources.id().to_u64()
+  let count = vm.heap.objects[list].elements.len() / 2
+  let mode = vm.heap.objects[state].elements[HELPER_LIMIT].to_integer()
+  if vm.stack[base + STAGE] == Value.integer(1) {
+    if count == 0 { return end_helper(mut vm, base) }
+    vm.stack[base + VALUES] = new_array(mut vm, [])
+    vm.stack[base + INDEX] = Value.integer(0)
+  }
+  let values = vm.stack[base + VALUES]
+  if vm.stack[base + STAGE] == Value.integer(2) {
+    let index = counter(vm, base + INDEX)
+    vm.stack[base + LEFT] = UNDEFINED
+    let value = if vm.stack[base + DONE] == TRUE {
+      vm.heap.objects[list].elements[index * 2] = UNDEFINED
+      if mode == 0 { close_all(mut vm, sources, false)? }
+      if mode == 2 { check_strict(mut vm, base, list, index)? }
+      if mode != 1 || is_exhausted(vm, list) { return end_helper(mut vm, base) }
+      vm.heap.objects[vm.heap.objects[state].elements[HELPER_PADDING].id().to_u64()].elements[index]
+    } else {
+      vm.stack[base + RESULT]
+    }
+    push_element(mut vm, values, value)
+    vm.stack[base + INDEX] = Value.count(index + 1)
+  }
+  for index in counter(vm, base + INDEX)..count {
+    let iterator = vm.heap.objects[list].elements[index * 2]
+    if iterator == UNDEFINED {
+      push_element(mut vm, values, vm.heap.objects[vm.heap.objects[state].elements[HELPER_PADDING].id().to_u64()].elements[index])
+      continue
+    }
+    vm.stack[base + INDEX] = Value.count(index)
+    vm.stack[base + LEFT] = Value.count(index)
+    vm.stack[base + ITERATOR] = iterator
+    vm.stack[base + NEXT] = vm.heap.objects[list].elements[index * 2 + 1]
+    vm.stack[base + STAGE] = Value.integer(2)
+    return if next_natively(mut vm, base)? { .Again } else { .Next }
+  }
+  let result = joint_result(mut vm, base, state, keyed)?
+  yield_step(mut vm, base, result)
+}
+
+priv fn abandon_joint(mut vm: Vm, base: u64) {
+  if vm.stack[base + LIST] == UNDEFINED || vm.heap.objects[vm.stack[base + SELF].id().to_u64()].data >> 2 < 8 { return }
+  let list = vm.heap.objects[vm.stack[base + LIST].id().to_u64()].elements[HELPER_CALLBACK]
+  if vm.stack[base + LEFT] != UNDEFINED {
+    let index = counter(vm, base + LEFT)
+    vm.heap.objects[list.id().to_u64()].elements[index * 2] = UNDEFINED
+  }
+  vm.top = base + STEP_REGISTERS.to_u64()
+  let _ = settle_all(mut vm, list, true)
+}
+
+priv fn chunk_size(mut vm: Vm, call: Call) -> f64 fails { Throw } {
+  let size = argument(vm, call, 0)
+  if !size.is_number() || !size.to_double().is_finite() || std.f64.trunc(size.to_double()) != size.to_double() {
+    let text = display(mut vm, size)
+    fail type_error(mut vm, "$text is not an integer")
+  }
+  if size.to_double() < 1.0 || size.to_double() > 4294967295.0 {
+    let text = display(mut vm, size)
+    fail range_error(mut vm, "$text is out of range")
+  }
+  size.to_double()
+}
+
+priv fn allows_partial(mut vm: Vm, value: Value) -> bool fails { Throw } {
+  if value == UNDEFINED { return false }
+  if value.is_string() {
+    let text = std.text.from_utf8_lossy(vm.heap.text(value))
+    if text == "only-full" { return false }
+    if text == "allow-partial" { return true }
+  }
+  let text = display(mut vm, value)
+  fail type_error(mut vm, "$text is not a valid option for undersized windows")
+}
+
+priv fn chunk_step(mut vm: Vm, base: u64, state: u64, sliding: bool) -> Step {
+  let chunk = vm.heap.objects[state].elements[HELPER_CALLBACK]
+  let id = chunk.id().to_u64()
+  let limit = vm.heap.objects[state].elements[HELPER_LIMIT].to_double().to_u64()
+  let filled = vm.heap.objects[id].elements.len()
+  if vm.stack[base + DONE] == TRUE {
+    if filled == 0 || sliding && (filled == limit || vm.heap.objects[state].elements[HELPER_INDEX] != TRUE) { return end_helper(mut vm, base) }
+    let result = yield_step(mut vm, base, chunk)
+    set_helper_state(mut vm, vm.stack[base + SELF], HELPER_DONE)
+    return result
+  }
+  if filled == limit { vm.heap.objects[id].elements = vm.heap.objects[id].elements[1..].to_vec() }
+  push_element(mut vm, chunk, vm.stack[base + RESULT])
+  if vm.heap.objects[id].elements.len() < limit {
+    vm.stack[base + STAGE] = Value.integer(1)
+    return .Again
+  }
+  let next = if sliding { vm.heap.objects[id].elements.clone() } else { [] }
+  vm.heap.objects[state].elements[HELPER_CALLBACK] = new_array(mut vm, move next)
+  yield_step(mut vm, base, chunk)
+}
+
+priv fn skip_count(mut vm: Vm, value: Value) -> f64 fails { Throw } {
+  if value == UNDEFINED { return 0.0 }
+  let number = if value.is_number() { value.to_double() } else { std.f64.NAN }
+  if number != number || std.f64.trunc(number) != number {
+    let text = display(mut vm, value)
+    fail type_error(mut vm, "$text is not an integer")
+  }
+  if number < 0.0 || number.is_finite() && number > 9007199254740991.0 {
+    let text = display(mut vm, value)
+    fail range_error(mut vm, "$text is out of range")
+  }
+  number
+}

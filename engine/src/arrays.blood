@@ -38,6 +38,16 @@ priv fn is_dense(vm: Vm, value: Value) -> bool {
   !vm.heap.objects[id].indexed && vm.heap.objects[id].extensible && !vm.heap.objects[id].fixed_length
 }
 
+priv fn inherits_elements(vm: Vm, value: Value) -> bool {
+  let current = vm.heap.objects[value.id().to_u64()].prototype
+  while current.is_object() {
+    let id = current.id().to_u64()
+    if vm.heap.objects[id].indexed || !vm.heap.objects[id].elements.is_empty() || vm.heap.objects[id].kind == .Proxy || vm.heap.objects[id].kind == .TypedArray { return true }
+    current = vm.heap.objects[id].prototype
+  }
+  false
+}
+
 priv fn is_packed(vm: Vm, value: Value) -> bool {
   if !is_dense(vm, value) { return false }
   let id = value.id().to_u64()
@@ -148,7 +158,7 @@ priv fn array_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
 }
 
 priv fn array_push(mut vm: Vm, object: Value, call: Call) -> Value fails { Throw } {
-  if is_dense(vm, object) {
+  if is_dense(vm, object) && !inherits_elements(vm, object) {
     let id = object.id().to_u64()
     vm.heap.allocated += call.count * 8
     for i in 0..call.count { vm.heap.objects[id].elements.push(vm.stack[call.start + i]) }
@@ -198,7 +208,7 @@ priv fn array_shift(mut vm: Vm, object: Value) -> Value fails { Throw } {
 
 priv fn array_unshift(mut vm: Vm, object: Value, call: Call) -> Value fails { Throw } {
   let id = object.id().to_u64()
-  if is_packed(vm, object) {
+  if is_packed(vm, object) && !inherits_elements(vm, object) {
     let elements: Vec<Value> = []
     for i in 0..call.count { elements.push(vm.stack[call.start + i]) }
     let old = std.mem.take(mut vm.heap.objects[id].elements)
@@ -227,7 +237,7 @@ priv fn array_slice(mut vm: Vm, object: Value, call: Call) -> Value fails { Thro
   let end = relative(mut vm, argument(vm, call, 1), length, length)?
   let count = if end > start { end - start } else { 0 }
   let result = array_species(mut vm, object, count)?
-  if is_dense(vm, object) && is_dense(vm, result) && object != result {
+  if is_dense(vm, object) && is_dense(vm, result) && object != result && !inherits_elements(vm, object) {
     let id = object.id().to_u64()
     let end = std.num.min(end, vm.heap.objects[id].elements.len())
     if start < end || count == 0 {

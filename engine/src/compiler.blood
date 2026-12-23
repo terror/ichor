@@ -84,6 +84,7 @@ priv struct Compiler {
   default_variable: u32 = 0
   environments: Map<u32, u32>
   hoisted: Map<u32, bool>
+  opening: u32 = NOT_FOUND
 }
 
 pub fn compile(move heap: Heap, move program: Program, move tree: ichor.syntax.Tree, name: str, module: u32, unit: Unit) -> (Heap, Program, Result<ModuleCode, CompileError>) {

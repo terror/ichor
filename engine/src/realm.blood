@@ -43,6 +43,7 @@ priv enum Native {
   AsyncUnwrap
   FromAsync
   IteratorHelper
+  IteratorJoint
   HelperNext
   HelperReturn
   WrapperMethod
@@ -104,6 +105,14 @@ priv enum Native {
   Collection
   WeakRefConstructor
   WeakRefValue
+  RegistryConstructor
+  Registry
+  Internals
+  Markup
+  Escape
+  RegExpEscape
+  RegExpCompile
+  ErrorCheck
   JsonParse
   JsonStringify
   RegExpConstructor
@@ -155,10 +164,12 @@ priv struct Realm {
   match_iterator: Value = UNDEFINED
   date: Value = UNDEFINED
   weak_ref: Value = UNDEFINED
+  finalization_registry: Value = UNDEFINED
   array_buffer: Value = UNDEFINED
   typed_array: Value = UNDEFINED
   data_view: Value = UNDEFINED
   typed_arrays: Vec<Value> = []
+  typed_constructors: Vec<Value> = []
   collections: Vec<Value> = []
   errors: Vec<Value> = []
   types: Vec<Value> = []
@@ -442,6 +453,7 @@ priv fn build_realm(mut vm: Vm) {
   build_buffers(mut vm)
   build_bigints(mut vm)
   build_proxies(mut vm)
+  build_legacy(mut vm)
   vm.realm.module_run = native(mut vm, "", 0, .ModuleRun, 0, false)
   vm.realm.module_settled = native(mut vm, "", 0, .ModuleSettled, 0, false)
   vm.realm.module_namespace = native(mut vm, "", 0, .ModuleNamespace, 0, false)
@@ -469,6 +481,7 @@ priv fn build_walks(mut vm: Vm) {
   methods(mut vm, set, SET_ALGEBRA, .Algebra)
   let iterator = vm.realm.iterator
   for i in 0..ITERATOR_WALKS.len() { method(mut vm, iterator, ITERATOR_WALKS[i].0, ITERATOR_WALKS[i].1, .Walk, i.to_u8() + 4) }
+  method(mut vm, iterator, "includes", 1, .Walk, 13)
 }
 
 priv fn build_texts(mut vm: Vm) {
@@ -541,6 +554,7 @@ priv fn build_helpers(mut vm: Vm) {
   let global = vm.realm.global
   hidden(mut vm, global, "Iterator", function)
   method(mut vm, function, "from", 1, .IteratorFrom, 0)
+  methods(mut vm, function, [("concat", 0), ("zip", 1), ("zipKeyed", 1)], .IteratorJoint)
   for i in 0u8..2u8 {
     let name = if i == 0 { "constructor" } else { "[Symbol.toStringTag]" }
     let read = native(mut vm, "get $name", 0, .IteratorAccessor, i * 2, false)
@@ -590,6 +604,7 @@ priv fn view_realm(vm: Vm) -> Vec<Value> {
     vm.realm.match_iterator,
     vm.realm.date,
     vm.realm.weak_ref,
+    vm.realm.finalization_registry,
     vm.realm.array_buffer,
     vm.realm.typed_array,
     vm.realm.data_view,
@@ -619,6 +634,7 @@ priv fn view_realm(vm: Vm) -> Vec<Value> {
   for value in vm.realm.collections { values.push(value) }
   for value in vm.realm.errors { values.push(value) }
   for value in vm.realm.typed_arrays { values.push(value) }
+  for value in vm.realm.typed_constructors { values.push(value) }
   for value in vm.realm.types { values.push(value) }
   values
 }
@@ -853,11 +869,7 @@ priv fn build_collections(mut vm: Vm) {
     }
     tag(mut vm, prototype, names[i])
   }
-  vm.realm.weak_ref = new_object(mut vm, object)
-  let prototype = vm.realm.weak_ref
-  let _ = constructor(mut vm, "WeakRef", 1, .WeakRefConstructor, 0, prototype)
-  method(mut vm, prototype, "deref", 0, .WeakRefValue, 0)
-  tag(mut vm, prototype, "WeakRef")
+  build_weak(mut vm)
   vm.realm.promise = new_object(mut vm, object)
   let prototype = vm.realm.promise
   let function = constructor(mut vm, "Promise", 1, .PromiseConstructor, 0, prototype)

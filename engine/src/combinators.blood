@@ -116,15 +116,15 @@ priv fn promise_try(mut vm: Vm, base: u64) -> Step fails { Throw } {
   let this = vm.stack[base + SELF]
   if vm.stack[base + STAGE] == Value.integer(0) {
     require_object(mut vm, this, "Promise.try")?
-    hold_capability(mut vm, base, this)?
     vm.stack[base + STAGE] = Value.integer(1)
     let arguments: Vec<Value> = []
     let frame = vm.frames.len() - 1
     for i in 1..std.num.max(vm.frames[frame].extra.len(), 1) { arguments.push(vm.frames[frame].extra[i]) }
     return stage(mut vm, vm.stack[base + FIRST], UNDEFINED, arguments)
   }
-  settle(mut vm, capability_at(vm, base), vm.stack[base + RESULT], false)?
-  finish(mut vm, vm.stack[base + OUTPUT])
+  vm.stack[base + STAGE] = Value.integer(2)
+  let promise = promise_resolve(mut vm, this, vm.stack[base + RESULT])?
+  finish(mut vm, promise)
 }
 
 priv fn promise_extra(mut vm: Vm, call: Call) -> Value fails { Throw } {

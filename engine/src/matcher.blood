@@ -265,8 +265,8 @@ priv fn set_holds(regex: Regex, id: u32, value: u32, options: u32) -> bool {
     .NotDigit => !(value >= '0' && value <= '9')
     .Space => is_blank(value)
     .NotSpace => !is_blank(value)
-    .Word => is_word(value)
-    .NotWord => !is_word(value)
+    .Word => word_like(value, folds_word(regex, options))
+    .NotWord => !word_like(value, folds_word(regex, options))
     .Range => value >= node.a && value <= node.b
     .Class | .NotClass | .Union => {
       let found = false
@@ -316,11 +316,13 @@ priv fn step_matches(regex: Regex, step: RegexStep, value: u32) -> bool {
 }
 
 priv fn at_boundary(regex: Regex, text: Text, position: u64, options: u32) -> bool {
-  let extra = options & STEP_IGNORE_CASE != 0 && (regex.flags.unicode || regex.flags.unicode_sets)
+  let extra = folds_word(regex, options)
   let before = position > 0 && word_like(text.unit(position - 1), extra)
   let after = position < text.length.to_u64() && word_like(text.unit(position), extra)
   before != after
 }
+
+priv fn folds_word(regex: Regex, options: u32) -> bool { options & STEP_IGNORE_CASE != 0 && (regex.flags.unicode || regex.flags.unicode_sets) }
 
 priv fn word_like(value: u32, extra: bool) -> bool { is_word(value) || extra && (value == 0x17f || value == 0x212a) }
 

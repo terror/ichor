@@ -111,7 +111,7 @@ priv fn array_each(mut vm: Vm, base: u64, magic: u8) -> Step fails { Throw } {
 }
 
 priv fn flatten_element(mut vm: Vm, target: Value, element: Value, at: u64, depth: u64, level: u64) -> u64 fails { Throw } {
-  if depth == 0 || kind_of(vm, element) != .Array {
+  if depth == 0 || !is_array(mut vm, element)? {
     let key = index_key(mut vm, at)
     define_value(mut vm, target, key, element)?
     return at + 1
@@ -138,6 +138,7 @@ priv fn array_sort(mut vm: Vm, base: u64, copies: bool, typed: bool) -> Step fai
     vm.stack[base + LIST] = list
     let length = if typed { check_typed(mut vm, list)? } else { length_of(mut vm, list)? }
     if copies && length > 4294967295 { fail range_error(mut vm, "Invalid array length") }
+    if !copies && length < 2 { return finish(mut vm, list) }
     vm.stack[base + LENGTH] = Value.count(length)
     vm.stack[base + INDEX] = Value.integer(0)
     vm.stack[base + TOTAL] = Value.integer(0)

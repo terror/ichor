@@ -4,7 +4,6 @@ priv fn printed(source: str) -> str { ran(source, []) }
 
 priv fn ran(source: str, files: [str]) -> str {
   let vm = Vm.new()
-  let text = ""
   if vm.start("0", source, !files.is_empty()) is .Some(failure) { return "SyntaxError: ${failure.message}" }
   while true {
     match vm.advance(1000) {
@@ -19,7 +18,12 @@ priv fn ran(source: str, files: [str]) -> str {
       .Finished => break
     }
   }
-  for line in vm.take_output() {
+  text_of(vm.take_output())
+}
+
+priv fn text_of(lines: Vec<Line>) -> str {
+  let text = ""
+  for line in lines {
     if !text.is_empty() { text.push("\n") }
     for part in line.parts { text.push(part.text) }
   }
@@ -27,7 +31,7 @@ priv fn ran(source: str, files: [str]) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 61] = [
+  let cases: [(str, str); 65] = [
     ("console.log('foo', 1 + 2, [1, 'bar'], { baz: null })", "foo 3 [ 1, 'bar' ] { baz: null }"),
     ("let n = 0; for (let i = 0; i < 5; i++) { if (i === 3) continue; n += i } console.log(n)", "7"),
     ("const f = []; for (let i = 0; i < 3; i++) f.push(() => i); console.log(f.map((g) => g()))", "[ 0, 1, 2 ]"),
@@ -88,6 +92,10 @@ test "programs" {
     ("function f(a, b) { arguments[0] = 'foo'; b = 'bar'; return [a, ...arguments] } console.log(f(1, 2), f(1)); function g(a) { Object.defineProperty(arguments, '0', { writable: false }); a = 2; return arguments[0] } console.log(g(1))", "[ 'foo', 'foo', 'bar' ] [ 'foo', 'foo' ]\n1"),
     ("'use strict'; const f = (n, a) => n ? f(n - 1, a) : a; console.log(f(50000, 'foo')); function* g() { [{}[yield]] = { [Symbol.iterator]: () => ({ next: () => ({}), return: () => (console.log('bar'), {}) }) } } const i = g(); i.next(); i.return()", "foo\nbar"),
     ("'use strict'; try { foo = (globalThis.foo = 1) } catch (e) { console.log(e.message) } try { ((x = x) => x)() } catch (e) { console.log(e.message) } console.log('prototype' in { m() {} }.m, NaN % 2, { ...new Proxy({ foo: 1 }, {}) })", "foo is not defined\nCannot access 'x' before initialization\nfalse NaN { foo: 1 }"),
+    ("console.log([...Iterator.zip([[1, 2], ['foo']], { mode: 'longest', padding: ['bar', 'baz'] })], [...Iterator.zipKeyed({ foo: [1], bar: [2] })], [...Iterator.concat([1], [2])]); try { [...Iterator.zip([[1], []], { mode: 'strict' })] } catch (e) { console.log(e.message) }", "[ [ 1, 'foo' ], [ 2, 'baz' ] ] [ [Object: null prototype] { foo: 1, bar: 2 } ] [ 1, 2 ]\nIterators have different lengths"),
+    ("const i = () => [1, 2, 3].values(); console.log([...i().chunks(2)], [...i().windows(2)], [...i().windows(4, 'allow-partial')], i().includes(1), i().includes(1, 1))", "[ [ 1, 2 ], [ 3 ] ] [ [ 1, 2 ], [ 2, 3 ] ] [ [ 1, 2, 3 ] ] true false"),
+    ("console.log('foo'.anchor('\"'), escape('é€ '), unescape('%E9%u20AC%'), RegExp.escape('foo.-\\n'), /a/.compile('b', 'g'), Error.isError(new Error), Error.isError({}), new Date(2000, 0).setYear(99) === +new Date(1999, 0))", "<a name=\"&quot;\">foo</a> %E9%u20AC%20 é€% \\x66oo\\.\\x2d\\n /b/g true false true"),
+    ("class A { static /* foo */ async f() {} get g() { return 1 } } console.log(A.f.toString(), Object.getOwnPropertyDescriptor(A.prototype, 'g').get.toString()); console.log(/^[^😀]$$/u.test('😀'), /\\W/iu.test('ſ'), [...new Set([-0])], new Date(-62198755200000).toUTCString())", "async f() {} get g() { return 1 }\nfalse false [ 0 ] Fri, 01 Jan -0001 00:00:00 GMT"),
     ("let x; let x", "SyntaxError: `x` has already been declared"),
   ]
   for case in cases { assert printed(case.0) == case.1 }
@@ -103,6 +111,14 @@ test "modules" {
     (["import foo from '1' with { type: 'json' }; import { bar } from '2'; try { bar = 1 } catch (e) { console.log(foo, e.message) }", "{ \"foo\": [1] }", "export * from '0'; export var bar"], "{ foo: [ 1 ] } Assignment to constant variable."),
   ]
   for case in cases { assert ran(case.0[0], case.0) == case.1 }
+}
+
+test "weak references are cleared" {
+  let vm = Vm.new()
+  vm.expose_internals("host")
+  let _ = vm.start("", "let foo = {}; const a = new WeakRef(foo), b = new WeakRef({}), c = new WeakMap([[foo, {}]]), d = new WeakRef(c.get(foo)); const e = new FinalizationRegistry((x) => console.log(x)); e.register({}, 'bar'); Promise.resolve().then(() => { host.gc(); console.log(a.deref() === foo, b.deref(), d.deref()) })", false)
+  let _ = vm.advance(10_000)
+  assert text_of(vm.take_output()) == "true undefined {}\nbar"
 }
 
 test "garbage is collected" {

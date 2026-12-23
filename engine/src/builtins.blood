@@ -85,17 +85,16 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
     .PromiseExecutor => capture_executor(mut vm, call)?
     .CollectionConstructor => collection_constructor(mut vm, call)?
     .Collection => collection_method(mut vm, call)?
-    .WeakRefConstructor => {
-      if call.target == UNDEFINED { fail type_error(mut vm, "Constructor WeakRef requires 'new'") }
-      let value = argument(vm, call, 0)
-      if !value.is_object() && !value.is_symbol() { fail type_error(mut vm, "WeakRef: target must be an object") }
-      let prototype = prototype_from(mut vm, call.target, vm.realm.weak_ref)?
-      wrap_primitive(mut vm, .WeakRef, prototype, value)
-    }
-    .WeakRefValue => {
-      if kind_of(vm, call.receiver) != .WeakRef { fail incompatible(mut vm, "WeakRef.prototype.deref", call.receiver) }
-      vm.heap.objects[call.receiver.id().to_u64()].inner
-    }
+    .WeakRefConstructor => weak_ref_constructor(mut vm, call)?
+    .WeakRefValue => weak_ref_value(mut vm, call)?
+    .RegistryConstructor => registry_constructor(mut vm, call)?
+    .Registry => registry_method(mut vm, call)?
+    .Internals => internals(mut vm, call)?
+    .Markup => markup(mut vm, call)?
+    .Escape => escape_text(mut vm, call)?
+    .RegExpEscape => escape_pattern(mut vm, call)?
+    .RegExpCompile => recompile(mut vm, call)?
+    .ErrorCheck => Value.boolean(kind_of(vm, argument(vm, call, 0)) == .Error)
     .JsonParse => json_parse(mut vm, call)?
     .JsonStringify => json_stringify(mut vm, call)?
     .RegExpConstructor => regexp_constructor(mut vm, call)?
@@ -103,6 +102,7 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
     .PromiseExtra => promise_extra(mut vm, call)?
     .AsyncUnwrap => async_unwrap(mut vm, call)?
     .IteratorHelper => new_helper(mut vm, call)?
+    .IteratorJoint => joint_iterators(mut vm, call)?
     .HelperReturn => helper_return(mut vm, call)?
     .IteratorFrom => iterator_from(mut vm, call)?
     .IteratorConstructor => iterator_constructor(mut vm, call)?
@@ -422,7 +422,7 @@ priv fn object_list(mut vm: Vm, target: Value, kind: u8) -> Value fails { Throw 
         elements.push(name)
         continue
       }
-      let value = read_slot(mut vm, slot, object)?
+      let value = get(mut vm, object, key)?
       elements.push(if kind == 8 { value } else { new_array(mut vm, [name, value]) })
     }
   }

@@ -72,6 +72,8 @@ priv fn function(mut c: Compiler, id: u32, name: Value, kind: FunctionKind) -> u
   let scope = scope_of(c, id)
   let flags = c.scopes.scopes[scope.to_u64()]
   let outer = c.position
+  let start = if c.opening != NOT_FOUND { c.opening } else { e.span.start }
+  c.opening = NOT_FOUND
   c.position = e.span.start
   enter_function(mut c, Code {
     name,
@@ -79,7 +81,7 @@ priv fn function(mut c: Compiler, id: u32, name: Value, kind: FunctionKind) -> u
     strict: flags.has(ichor.syntax.SCOPE_STRICT),
     generator: e.has(ichor.syntax.FLAG_GENERATOR),
     asynchronous: e.has(ichor.syntax.FLAG_ASYNC),
-    span: e.span,
+    span: ichor.syntax.Span { start, end: e.span.end },
   })
   parameters_and_body(mut c, e, scope, flags)?
   let code = leave_function(mut c)?
@@ -177,8 +179,9 @@ priv fn open_parameters(mut c: Compiler, e: ichor.syntax.Node, scope: u32, first
         c.states[at].code.variadic = true
         let top = mark(c)
         let value = allocate(mut c)
-        emit_one(mut c, .Arguments, value)
-        if !c.states[at].code.strict && ichor.syntax.has_plain_parameters(c.tree, e.b) { map_parameters(mut c, e, value) }
+        let mapped = !c.states[at].code.strict && ichor.syntax.has_plain_parameters(c.tree, e.b)
+        emit(mut c, .Arguments, value, if mapped { 1 } else { 0 }, 0)
+        if mapped { map_parameters(mut c, e, value) }
         store_variable(mut c, id, value)
         release(mut c, top)
       }

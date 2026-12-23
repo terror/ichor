@@ -128,6 +128,14 @@ priv fn begin_walk(mut vm: Vm, base: u64, kind: u8) fails { Throw } {
       vm.stack[base + OUTPUT] = new_array(mut vm, [])
       open_iterable(mut vm, base, first)?
     }
+    13 => {
+      if !this.is_object() { fail incompatible(mut vm, "Iterator.prototype.includes", this) }
+      vm.stack[base + OPEN] = this
+      vm.stack[base + TOTAL] = Value.number(skip_count(mut vm, second)?)
+      vm.stack[base + OPEN] = UNDEFINED
+      vm.stack[base + ITERATOR] = this
+      vm.stack[base + NEXT] = get(mut vm, this, vm.names.next)?
+    }
     10 | 11 => {
       if kind_of(vm, this) != (if kind == 10 { .Map } else { .Set }) { fail incompatible(mut vm, if kind == 10 { "Map.prototype.forEach" } else { "Set.prototype.forEach" }, this) }
       check_callable(mut vm, first)?
@@ -156,7 +164,7 @@ priv fn end_walk(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
   if kind == 0 { set_length(mut vm, output, counter(vm, base + INDEX))? }
   if kind == 12 { return finish(mut vm, Value.number(sum_exactly(vm, output))) }
   finish(mut vm, match kind {
-    7 => FALSE
+    7 | 13 => FALSE
     8 => TRUE
     _ => output
   })
@@ -263,6 +271,7 @@ priv fn walk(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
       7 => if to_boolean(vm, result) { return close_early(mut vm, base, TRUE)? }
       8 => if !to_boolean(vm, result) { return close_early(mut vm, base, FALSE)? }
       9 => if to_boolean(vm, result) { return close_early(mut vm, base, current)? }
+      13 => if index.to_f64() >= vm.stack[base + TOTAL].to_double() && same_value_zero(mut vm, result, vm.stack[base + FIRST]) { return close_early(mut vm, base, TRUE)? }
       _ => {}
     }
     vm.stack[base + INDEX] = Value.count(index + 1)
@@ -344,7 +353,7 @@ priv fn algebra(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
         return stage(mut vm, vm.stack[base + CALLBACK], vm.stack[base + FIRST], [vm.stack[base + CURRENT]])
       }
     }
-    let value = vm.stack[base + CURRENT]
+    let value = plain_zero(vm.stack[base + CURRENT])
     let found = if probing { to_boolean(vm, vm.stack[base + RESULT]) } else { table_has(mut vm, this, value) }
     let fails_now = kind == 4 && !found || kind == 5 && !found || kind == 6 && found
     if fails_now {
