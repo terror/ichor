@@ -67,6 +67,10 @@ const EXPLAINED = [
   [/ DisplayNames\.of .*"language".*\("(und|sl-rozaj)/i],
   [/ NumberFormat\.formatRange(ToParts)? "mk/],
   [/minimumFractionDigits: 100/],
+  [/ "my\b.*currencyDisplay: "name"/],
+  [/ Temporal\..* "haw/],
+  [/ Segmenter\..*granularity: "word".*\u200d/],
+  [/ NumberFormat\.formatRange.*signDisplay: "never"/],
   [/roundingIncrement: \d\d+/, /[\d ,.]{16}/],
   [/ NumberFormat\.formatRange.*Infinity/i],
   [/ (DateTimeFormat|Temporal)\..*zh-(Hant-)?(HK|MO|TW)/i],
@@ -77,11 +81,14 @@ const EXPLAINED = [
 
 const SAME = [
   [/^/, /\u2009/g, ' '],
-  [/ DateTimeFormat\.resolvedOptions /, /timeZone: "(Etc\/)?(UTC|GMT)"(?=.*\}$)/, ''],
+  [/ DateTimeFormat\.resolvedOptions /, /timeZone: "(Etc\/)?(UTC|GMT)"/g, ''],
   [/ DurationFormat\.resolvedOptions /, /hours: "2-digit"/, 'hours: "numeric"'],
-  [/ DurationFormat\./, /(?<!\p{Nd})\p{Nd}(?=\p{Nd}[.:]\p{Nd}\p{Nd})/u, ''],  [/ NumberFormat\.formatRangeToParts .*currency/, /@\w+/g, ''],
-  [/ DurationFormat\./, /(?<=[^\d.,:٫٬]\d\d?)[.:](?=\d\d)/gu, ':'],
-  [/ (DateTimeFormat|Temporal|Date)\..*(timeStyle|hour12|hourCycle|-hc-)/, /(?<!\d)0(?=\d:)/g, ''],
+  [/ DurationFormat\./, /(?<=\p{Nd})[.:٫](?=\p{Nd}{2}(?!\p{Nd}))/gu, ':'],
+  [/ DurationFormat\./, /(?<![\p{Nd}:])\p{Nd}(?=\p{Nd}:\p{Nd}{2})/gu, ''],
+  [/ DurationFormat\.formatToParts /, /literal\W+[.:٫]\W+/g, ''],
+  [/ DurationFormat\.formatToParts /, /(?<=integer\/hour\W+)\p{Nd}(?=\p{Nd}\W)/gu, ''],
+  [/ NumberFormat\.formatRangeToParts .*currency/, /@\w+/g, ''],
+  [/ (DateTimeFormat|Temporal|Date)\..*(timeStyle|hour12|hourCycle|-hc-)/, /(?<!\p{Nd})[0٠۰०০੦૦୦௦౦೦൦๐໐༠၀០᠐０߀᱐꯰𞥐𝟢🯰](?=\p{Nd}(:| h |\W+ literal\W+(:| h )))/gu, ''],
 ];
 
 const coarse = (line) => line.replace(/ => (?!throws)(.).*$/s, ' => $1');

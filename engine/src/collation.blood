@@ -342,7 +342,7 @@ priv fn shift_variables(elements: Vec<u64>, variable: u32) -> Vec<u64> {
   let shifted = false
   for element in elements {
     let primary = (element >> 32).to_u32()
-    if primary != 0 { shifted = primary < variable && primary >= 2 * PRIMARY_GAP }
+    if primary != 0 { shifted = primary < variable && primary >= 2 * PRIMARY_GAP && element & 0xffff_ffff != 0 }
     if !shifted { result.push(element) }
   }
   result

@@ -537,7 +537,7 @@ function signs(text) {
   const systems = new Map()
 
   for (const [, system, body] of text.matchAll(/<symbols numberSystem="(\w+)">([^]*?)<\/symbols>/g)) {
-    const found = SYMBOLS.map((name) => [name, body.match(new RegExp(`<${name}>(.*?)</${name}>`))?.[1]]).filter(([, value]) => value !== undefined && value !== '↑↑↑')
+    const found = SYMBOLS.map((name) => [name, body.match(new RegExp(`<${name}(?: draft="\\w+")?>(.*?)</${name}>`))?.[1]]).filter(([, value]) => value !== undefined && value !== '↑↑↑')
 
     if (found.length > 0) {
       systems.set(system, Object.fromEntries(found))
@@ -554,7 +554,7 @@ function explicit(text) {
     const element = name === 'percent' ? 'percent' : 'currency'
 
     for (const [, system, body] of text.matchAll(new RegExp(`<${element}Formats numberSystem="(\\w+)">([^]*?)</${element}Formats>`, 'g'))) {
-      const pattern = body.match(new RegExp(`<${element}Format${type}>\\s*<pattern>(.*?)</pattern>`))?.[1]
+      const pattern = body.match(new RegExp(`<${element}Format${type}>\\s*<pattern(?: draft="\\w+")?>(.*?)</pattern>`))?.[1]
 
       if (pattern !== undefined && !pattern.includes('↑')) {
         systems.set(system, { ...systems.get(system), [name]: pattern })
