@@ -88,7 +88,7 @@ priv fn step_iterator(mut vm: Vm, iterator: Value) -> bool fails { Throw } {
     vm.result = if kind == 0 { key } else if kind == 1 { value } else { new_array(mut vm, [key, value]) }
     return false
   }
-  let length = length_of(mut vm, target)?
+  let length = if source == .TypedArray { check_typed(mut vm, target)? } else { length_of(mut vm, target)? }
   if position >= length {
     vm.heap.objects[id].inner = UNDEFINED
     return true

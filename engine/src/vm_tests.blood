@@ -19,7 +19,7 @@ priv fn printed(source: str) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 42] = [
+  let cases: [(str, str); 46] = [
     ("console.log('foo', 1 + 2, [1, 'bar'], { baz: null })", "foo 3 [ 1, 'bar' ] { baz: null }"),
     ("let n = 0; for (let i = 0; i < 5; i++) { if (i === 3) continue; n += i } console.log(n)", "7"),
     ("const f = []; for (let i = 0; i < 3; i++) f.push(() => i); console.log(f.map((g) => g()))", "[ 0, 1, 2 ]"),
@@ -61,6 +61,10 @@ test "programs" {
     ("Promise.reject('foo').finally(() => console.log('bar')).catch((e) => console.log(e)); Promise.try((x) => { throw x }, 'baz').catch((e) => console.log(e))", "bar\nbaz\nfoo"),
     ("function* g() { try { let i = 0; while (true) yield i++ } finally { console.log('foo') } } console.log(g().filter((x) => x % 2).map((x) => x * 2).flatMap((x) => [x, 0]).drop(1).take(3).toArray(), Iterator.from({ next: () => ({ done: true }) }).toArray())", "foo\n[ 0, 6, 0 ] []"),
     ("Array.fromAsync([1, Promise.resolve(2)], async (x) => x * 2).then((x) => console.log(x)); Array.fromAsync(function* () { try { yield 1 } finally { console.log('foo') } }(), () => { throw 'bar' }).catch((e) => console.log(e))", "foo\nbar\n[ 2, 4 ]"),
+    ("const a = new Uint8Array([1, 2, 300]); a[5] = 1; a['-0'] = 1; console.log(a, a.map((x) => x * 2), a.subarray(1).buffer === a.buffer, 5 in a, new Uint8ClampedArray([1.5, 999]), Object.keys(a))", "Uint8Array(3) [ 1, 2, 44 ] Uint8Array(3) [ 2, 4, 88 ] true false Uint8ClampedArray(2) [ 2, 255 ] [ '0', '1', '2' ]"),
+    ("console.log(new Float64Array([3, -0, NaN, 0, -1]).sort(), Int16Array.from({ length: 2 }, (x, i) => i - 1), new Float32Array([1, 2, 3]).filter((x) => x > 1).join('-'))", "Float64Array(5) [ -1, -0, 0, 3, NaN ] Int16Array(2) [ -1, 0 ] 2-3"),
+    ("const v = new DataView(new ArrayBuffer(8)); v.setFloat32(0, 1.5); v.setInt16(4, -2, true); console.log(v.getUint8(0), v.getUint16(4), v.getFloat32(0)); try { v.getInt32(6) } catch (e) { console.log(e.message) }", "63 65279 1.5\nOffset is outside the bounds of the DataView"),
+    ("const b = new ArrayBuffer(2, { maxByteLength: 4 }), a = new Uint8Array(b); b.resize(4); console.log(a.length, b); const c = b.transfer(); console.log(a.length, a[0], b.detached, c.maxByteLength)", "4 ArrayBuffer { byteLength: 4 }\n0 undefined true 4"),
     ("let x; let x", "SyntaxError: `x` has already been declared"),
   ]
   for case in cases { assert printed(case.0) == case.1 }

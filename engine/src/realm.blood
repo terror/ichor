@@ -54,6 +54,19 @@ priv enum Native {
   TextMatcher
   TextExtra
   Uri
+  BufferConstructor
+  BufferIsView
+  BufferGetter
+  Buffer
+  TypedArrayAbstract
+  TypedArrayConstructor
+  TypedFrom
+  TypedOf
+  TypedSort
+  Typed
+  ViewGetter
+  DataViewConstructor
+  DataView
   ConsoleState
   DatePrimitive
   StringConstructor
@@ -129,6 +142,10 @@ priv struct Realm {
   match_iterator: Value = UNDEFINED
   date: Value = UNDEFINED
   weak_ref: Value = UNDEFINED
+  array_buffer: Value = UNDEFINED
+  typed_array: Value = UNDEFINED
+  data_view: Value = UNDEFINED
+  typed_arrays: Vec<Value> = []
   collections: Vec<Value> = []
   errors: Vec<Value> = []
   types: Vec<Value> = []
@@ -256,6 +273,10 @@ pub fn Vm.new() -> Vm {
     free_coroutines: [],
     free_promises: [],
     free_tables: [],
+    buffers: [],
+    free_buffers: [],
+    views: [],
+    free_views: [],
     coroutines: [Coroutine {}],
     promises: [],
     tables: [],
@@ -403,6 +424,7 @@ priv fn build_realm(mut vm: Vm) {
   build_walks(mut vm)
   build_texts(mut vm)
   build_helpers(mut vm)
+  build_buffers(mut vm)
   collect_roots(mut vm)
 }
 
@@ -548,6 +570,9 @@ priv fn view_realm(vm: Vm) -> Vec<Value> {
     vm.realm.match_iterator,
     vm.realm.date,
     vm.realm.weak_ref,
+    vm.realm.array_buffer,
+    vm.realm.typed_array,
+    vm.realm.data_view,
     vm.realm.has_instance,
     vm.realm.array_values,
     vm.realm.array_constructor,
@@ -567,6 +592,7 @@ priv fn view_realm(vm: Vm) -> Vec<Value> {
   ]
   for value in vm.realm.collections { values.push(value) }
   for value in vm.realm.errors { values.push(value) }
+  for value in vm.realm.typed_arrays { values.push(value) }
   for value in vm.realm.types { values.push(value) }
   values
 }

@@ -160,6 +160,10 @@ pub struct Vm {
   priv free_coroutines: Vec<u32>
   priv free_promises: Vec<u32>
   priv free_tables: Vec<u32>
+  priv buffers: Vec<Buffer>
+  priv free_buffers: Vec<u32>
+  priv views: Vec<View>
+  priv free_views: Vec<u32>
   priv coroutines: Vec<Coroutine>
   priv promises: Vec<Promise>
   priv tables: Vec<Table>

@@ -36,6 +36,9 @@ priv fn kind_of(vm: Vm, value: Value) -> ObjectKind {
 
 priv fn own_slot(mut vm: Vm, object: u32, key: Key) -> Option<Slot> {
   let id = object.to_u64()
+  if typed_key(mut vm, object, key) is .Some(index) {
+    return if index is .Some(index) { .Some(Slot { value: typed_get(vm, Value.object(object), index), flags: DEFAULT_FLAGS }) } else { .None }
+  }
   if vm.heap.own_property(object, key) is .Some(slot) { return .Some(slot) }
   match vm.heap.objects[id].kind {
     .Array => {
@@ -58,8 +61,13 @@ priv fn own_keys(mut vm: Vm, object: u32) -> Vec<Key> {
   let id = object.to_u64()
   let keys = vm.heap.own_keys(object)
   let kind = vm.heap.objects[id].kind
-  if kind != .Array && kind != .String { return keys }
+  if kind != .Array && kind != .String && kind != .TypedArray { return keys }
   let result: Vec<Key> = []
+  if kind == .TypedArray {
+    for i in 0..typed_length(vm, Value.object(object)) { result.push(Key.index(i.to_u32())) }
+    result.append_copy(keys)
+    return result
+  }
   if kind == .String {
     for i in 0..vm.heap.length_of(vm.heap.objects[id].inner) { result.push(Key.index(i)) }
   }
@@ -87,6 +95,7 @@ priv fn find_slot(mut vm: Vm, object: Value, key: Key) -> Option<Slot> {
   let current = object
   while current.is_object() {
     if own_slot(mut vm, current.id(), key) is .Some(slot) { return .Some(slot) }
+    if typed_key(mut vm, current.id(), key) is .Some(_) { return .None }
     current = vm.heap.objects[current.id().to_u64()].prototype
   }
   .None
@@ -136,6 +145,14 @@ priv fn set_on(mut vm: Vm, object: Value, key: Key, value: Value, receiver: Valu
   let current = object
   while current.is_object() {
     let id = current.id()
+    if typed_key(mut vm, id, key) is .Some(index) {
+      if current == receiver {
+        let number = to_number(mut vm, value)?
+        if index is .Some(index) { typed_put(mut vm, current, index, number) }
+        return true
+      }
+      if index is .None { return true }
+    }
     if own_slot(mut vm, id, key) is .Some(slot) {
       if slot.flags & ACCESSOR != 0 {
         let setter = vm.heap.objects[slot.value.id().to_u64()].slots[1]
@@ -157,6 +174,7 @@ priv fn set_on(mut vm: Vm, object: Value, key: Key, value: Value, receiver: Valu
     current = vm.heap.objects[id.to_u64()].prototype
   }
   if !receiver.is_object() { return false }
+  if typed_key(mut vm, receiver.id(), key) is .Some(index) { return typed_define(mut vm, receiver.id(), index, Descriptor { value: .Some(value) })? }
   if own_slot(mut vm, receiver.id(), key) is .Some(slot) {
     if slot.flags & ACCESSOR != 0 || slot.flags & WRITABLE == 0 { return false }
     write_own(mut vm, receiver.id(), key, value, slot.flags)
@@ -257,6 +275,7 @@ priv fn delete_property(mut vm: Vm, target: Value, key: Key, strict: bool) -> bo
 }
 
 priv fn delete_own(mut vm: Vm, object: u32, key: Key) -> bool {
+  if typed_key(mut vm, object, key) is .Some(index) { return index is .None }
   if own_slot(mut vm, object, key) is .Some(slot) {
     if slot.flags & CONFIGURABLE == 0 { return false }
     vm.heap.delete(object, key)
@@ -282,6 +301,7 @@ priv fn accessor_pair(mut vm: Vm, getter: Value, setter: Value) -> Value {
 
 priv fn define_own(mut vm: Vm, object: u32, key: Key, descriptor: Descriptor) -> bool fails { Throw } {
   let id = object.to_u64()
+  if typed_key(mut vm, object, key) is .Some(index) { return typed_define(mut vm, object, index, descriptor)? }
   let accessor = descriptor.getter is .Some(_) || descriptor.setter is .Some(_)
   let getter = descriptor.getter ?? UNDEFINED
   let setter = descriptor.setter ?? UNDEFINED

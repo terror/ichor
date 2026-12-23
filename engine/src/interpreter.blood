@@ -261,6 +261,10 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
                 continue
               }
             }
+            if vm.heap.objects[id].kind == .TypedArray {
+              vm.stack[a] = typed_get(vm, object, at)
+              continue
+            }
           }
           if object.is_nullish() {
             let name = display_key(mut vm, key)
@@ -299,6 +303,10 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
             if at == length && vm.heap.objects[id].kind == .Array && !vm.heap.objects[id].indexed && vm.heap.objects[id].extensible && !vm.heap.objects[id].fixed_length {
               vm.heap.allocated += 8
               vm.heap.objects[id].elements.push(value)
+              continue
+            }
+            if vm.heap.objects[id].kind == .TypedArray && value.is_number() {
+              typed_put(mut vm, object, at, value.to_double())
               continue
             }
           }

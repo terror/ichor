@@ -175,6 +175,7 @@ priv fn sweep_objects(mut vm: Vm) -> u64 {
     if vm.heap.objects[i].marked {
       vm.heap.objects[i].marked = false
       live += 112 + (vm.heap.objects[i].slots.len() + vm.heap.objects[i].elements.len()) * 8
+      if vm.heap.objects[i].kind == .ArrayBuffer { live += vm.buffers[vm.heap.objects[i].data].bytes.len() }
       continue
     }
     vm.heap.free_objects.push(i.to_u32())
@@ -193,6 +194,11 @@ priv fn sweep_objects(mut vm: Vm) -> u64 {
         vm.tables[data] = Table { entries: [], index: Map.new() }
         vm.free_tables.push(data.to_u32())
       }
+      .ArrayBuffer => {
+        vm.buffers[data] = Buffer { bytes: [] }
+        vm.free_buffers.push(data.to_u32())
+      }
+      .TypedArray | .DataView => vm.free_views.push(data.to_u32())
       _ => {}
     }
     let shape = vm.heap.objects[i].shape

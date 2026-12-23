@@ -17,6 +17,7 @@ priv const ARRAY_EACH: [(str, u32); 12] = [
 
 priv fn element_at(mut vm: Vm, list: Value, index: u64, checked: bool) -> Value fails { Throw } {
   let id = list.id().to_u64()
+  if vm.heap.objects[id].kind == .TypedArray { return if checked && index >= typed_length(vm, list) { HOLE } else { typed_get(vm, list, index) } }
   if index < vm.heap.objects[id].elements.len() {
     let value = vm.heap.objects[id].elements[index]
     if value != HOLE { return value }
@@ -26,19 +27,21 @@ priv fn element_at(mut vm: Vm, list: Value, index: u64, checked: bool) -> Value 
   get(mut vm, list, key)?
 }
 
-priv fn array_each(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
+priv fn array_each(mut vm: Vm, base: u64, magic: u8) -> Step fails { Throw } {
+  let typed = magic >= 16
+  let kind = magic % 16
   let searching = kind >= 5 && kind <= 8
   let folding = kind == 9 || kind == 10
   let backward = kind == 7 || kind == 8 || kind == 10
   if vm.stack[base + STAGE] == Value.integer(0) {
-    let list = to_object(mut vm, vm.stack[base + SELF])?
+    let list = if typed { vm.stack[base + SELF] } else { to_object(mut vm, vm.stack[base + SELF])? }
     vm.stack[base + LIST] = list
-    let length = length_of(mut vm, list)?
+    let length = if typed { check_typed(mut vm, list)? } else { length_of(mut vm, list)? }
     vm.stack[base + LENGTH] = Value.count(length)
     check_callable(mut vm, vm.stack[base + FIRST])?
     vm.stack[base + OUTPUT] = match kind {
-      1 => array_species(mut vm, list, length)?
-      2 | 11 => array_species(mut vm, list, 0)?
+      1 => if typed { typed_species(mut vm, list, [Value.count(length)], .Some(length))? } else { array_species(mut vm, list, length)? }
+      2 | 11 => if typed { new_array(mut vm, []) } else { array_species(mut vm, list, 0)? }
       9 | 10 => if counter(vm, base + COUNT) > 1 { vm.stack[base + SECOND] } else { HOLE }
       _ => UNDEFINED
     }
@@ -58,7 +61,7 @@ priv fn array_each(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
       0 => {}
       1 => {
         let key = index_key(mut vm, index)
-        define_value(mut vm, output, key, result)?
+        if typed { set(mut vm, output, key, result, true)? } else { define_value(mut vm, output, key, result)? }
       }
       2 => {
         if to_boolean(vm, result) {
@@ -83,7 +86,7 @@ priv fn array_each(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
       return .Again
     }
     let index = if backward { length - 1 - n } else { n }
-    let value = element_at(mut vm, list, index, !searching)?
+    let value = element_at(mut vm, list, index, !searching && !typed)?
     if value == HOLE { continue }
     if folding && vm.stack[base + OUTPUT] == HOLE {
       vm.stack[base + OUTPUT] = value
@@ -98,6 +101,7 @@ priv fn array_each(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
   }
   let output = vm.stack[base + OUTPUT]
   if output == HOLE { fail type_error(mut vm, "Reduce of empty array with no initial value") }
+  if typed && kind == 2 { return gather_typed(mut vm, base)? }
   finish(mut vm, match kind {
     3 => FALSE
     4 => TRUE
@@ -126,13 +130,13 @@ priv fn flatten(mut vm: Vm, target: Value, source: Value, at: u64, depth: u64, l
   at
 }
 
-priv fn array_sort(mut vm: Vm, base: u64, copies: bool) -> Step fails { Throw } {
+priv fn array_sort(mut vm: Vm, base: u64, copies: bool, typed: bool) -> Step fails { Throw } {
   let compare = vm.stack[base + FIRST]
   if vm.stack[base + STAGE] == Value.integer(0) {
     if compare != UNDEFINED && !is_callable(vm, compare) { fail type_error(mut vm, "The comparison function must be either a function or undefined") }
-    let list = to_object(mut vm, vm.stack[base + SELF])?
+    let list = if typed { vm.stack[base + SELF] } else { to_object(mut vm, vm.stack[base + SELF])? }
     vm.stack[base + LIST] = list
-    let length = length_of(mut vm, list)?
+    let length = if typed { check_typed(mut vm, list)? } else { length_of(mut vm, list)? }
     if copies && length > 4294967295 { fail range_error(mut vm, "Invalid array length") }
     vm.stack[base + LENGTH] = Value.count(length)
     vm.stack[base + INDEX] = Value.integer(0)
@@ -157,7 +161,7 @@ priv fn array_sort(mut vm: Vm, base: u64, copies: bool) -> Step fails { Throw } 
     vm.stack[base + INDEX] = Value.count(last)
     if last < length { return .Again }
     if compare == UNDEFINED {
-      sort_texts(mut vm, values)?
+      if typed { sort_numbers(mut vm, values) } else { sort_texts(mut vm, values)? }
       vm.stack[base + STAGE] = Value.integer(4)
     } else {
       vm.stack[base + SPARE] = new_array(mut vm, vm.heap.objects[values].elements.clone())
@@ -171,7 +175,7 @@ priv fn array_sort(mut vm: Vm, base: u64, copies: bool) -> Step fails { Throw } 
     if merge_step(mut vm, base, compare)? { return .Call }
     vm.stack[base + STAGE] = Value.integer(4)
   }
-  write_sorted(mut vm, base, copies)?
+  if typed { write_typed(mut vm, base, copies)? } else { write_sorted(mut vm, base, copies)? }
 }
 
 priv fn begin_run(mut vm: Vm, base: u64, low: u64) {

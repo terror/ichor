@@ -85,7 +85,7 @@ priv fn run_variant(source: str, metadata: Metadata, harness: Map<str, str>, lab
     let includes: Vec<str> = ["assert.js", "sta.js"]
     if metadata.has("async") { includes.push("doneprintHandle.js") }
     for include in metadata.includes { includes.push(include.clone()) }
-    let prefix = run_script(mut vm, "var print = console.log.bind(console), $262 = { global: globalThis }", false)
+    let prefix = run_script(mut vm, "var print = console.log.bind(console), $262 = ((transfer) => ({ global: globalThis, detachArrayBuffer: (buffer) => { transfer.call(buffer) } }))(ArrayBuffer.prototype.transfer)", false)
     if prefix.error is .Some(_) { return .Fail("$label: ${prefix.message}") }
     for include in includes {
       let text = harness.get(include) ?? ""

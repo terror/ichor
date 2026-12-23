@@ -31,6 +31,9 @@ pub enum ObjectKind {
   IteratorHelper
   IteratorWrapper
   SyncWrapper
+  ArrayBuffer
+  TypedArray
+  DataView
   Free
 }
 
