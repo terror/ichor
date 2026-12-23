@@ -46,6 +46,16 @@ pub fn compare(source: str) -> Option<Mismatch> needs { ichor.Machine } {
   .None
 }
 
+pub fn broken_laws(source: str, seed: u64) -> str needs { ichor.Machine } {
+  let source = "const SEED = $seed;\n$source"
+  let report = ""
+  for mode in [Mode.Interpreted, .Compiled, .Eager, .Restless] {
+    let output = run_program(source, mode) ?? "did not finish\n"
+    if !output.is_empty() { report.push("seed $seed, $mode:\n$output") }
+  }
+  report
+}
+
 priv fn is_balanced(lines: [str]) -> bool {
   let depth: i64 = 0
   for line in lines {

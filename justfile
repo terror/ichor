@@ -69,6 +69,7 @@ estree: build fetch-packages
 fuzz start='1' count='1000':
   blood build ichor.fuzz.main -o vendor/ichor-fuzz
   ./vendor/ichor-fuzz run {{ start }} {{ count }}
+  ./vendor/ichor-fuzz laws {{ start }} 50 fuzz/laws.js
 
 [group: 'dev']
 fetch-packages:

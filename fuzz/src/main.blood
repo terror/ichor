@@ -4,7 +4,7 @@ priv const CHUNK: u64 = 25
 priv const PATIENCE: u64 = 300_000_000_000
 priv const WIDTH: u64 = 8
 
-priv const USAGE: str = "usage: ichor-fuzz run START COUNT\n       ichor-fuzz check START COUNT\n       ichor-fuzz print SEED\n       ichor-fuzz shrink SEED"
+priv const USAGE: str = "usage: ichor-fuzz run START COUNT\n       ichor-fuzz check START COUNT\n       ichor-fuzz print SEED\n       ichor-fuzz shrink SEED\n       ichor-fuzz laws START COUNT PATH"
 
 priv fn differing_line(mismatch: Mismatch) -> str {
   let expected = std.slice.to_vec(mismatch.expected.split("\n"))
@@ -61,7 +61,22 @@ priv fn run(start: u64, count: u64) -> u8 needs { std.sys.Process, std.sys.Stdio
   if failures == 0 { 0 } else { 1 }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn check_laws(start: u64, count: u64, path: str) -> u8 needs { ichor.Machine, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+  let source = std.sys.Fs.read(path)?
+  let source = std.text.from_utf8(source) ?? ""
+  let seeds = Vec.from_fn(count, |i| start + i)
+  let reports = std.tasks.par_map_dynamic(seeds, 1) { seed => broken_laws(source, seed) }
+  let broken: u64 = 0
+  for report in reports {
+    if report.is_empty() { continue }
+    broken += 1
+    std.sys.Stdio.write_out(report)?
+  }
+  std.sys.Stdio.write_out("checked the laws with $count seeds, $broken failed\n")?
+  if broken == 0 { 0 } else { 1 }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
   let arguments = std.os.args()
   if arguments.len() < 2 {
     std.sys.Stdio.eprintln(USAGE)
@@ -71,7 +86,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails 
   let count = if arguments.len() > 2 { std.num.parse_u64(arguments[2]) ?? 1 } else { 1 }
   if arguments[0] == "run" { return run(start, count)? }
   if arguments[0] == "print" { std.sys.Stdio.write_out(write_program(start))? }
-  provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native } {
+  provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native, std.tasks.PoolTasks } {
+    if arguments[0] == "laws" && arguments.len() > 3 { return check_laws(start, count, arguments[3])? }
     if arguments[0] == "check" { return check(start, count)? }
     if arguments[0] == "shrink" { std.sys.Stdio.write_out(shrink(write_program(start)))? }
   } }
