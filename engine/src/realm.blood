@@ -116,6 +116,11 @@ priv enum Native {
   JsonParse
   JsonStringify
   JsonRaw
+  Dispose
+  DisposeAsync
+  Disposable
+  DisposableConstructor
+  IteratorDispose
   Upsert
   DecodeText
   EncodeText
@@ -175,6 +180,7 @@ priv struct Realm {
   typed_arrays: Vec<Value> = []
   typed_constructors: Vec<Value> = []
   collections: Vec<Value> = []
+  disposables: Vec<Value> = []
   errors: Vec<Value> = []
   types: Vec<Value> = []
   has_instance: Value = UNDEFINED
@@ -238,8 +244,10 @@ pub const SYMBOL_TO_STRING_TAG: u32 = 4
 pub const SYMBOL_SPECIES: u32 = 5
 pub const SYMBOL_SPREADABLE: u32 = 6
 pub const SYMBOL_UNSCOPABLES: u32 = 7
+pub const SYMBOL_DISPOSE: u32 = 13
+pub const SYMBOL_ASYNC_DISPOSE: u32 = 14
 
-priv const WELL_KNOWN: [str; 13] = [
+priv const WELL_KNOWN: [str; 15] = [
   "iterator",
   "asyncIterator",
   "hasInstance",
@@ -253,6 +261,8 @@ priv const WELL_KNOWN: [str; 13] = [
   "replace",
   "search",
   "split",
+  "dispose",
+  "asyncDispose",
 ]
 
 priv fn make_names(mut heap: Heap) -> Names {
@@ -466,6 +476,7 @@ priv fn build_globals(mut vm: Vm) {
   build_bigints(mut vm)
   build_proxies(mut vm)
   build_legacy(mut vm)
+  build_disposal(mut vm)
   vm.realm.module_run = native(mut vm, "", 0, .ModuleRun, 0, false)
   vm.realm.module_settled = native(mut vm, "", 0, .ModuleSettled, 0, false)
   vm.realm.module_namespace = native(mut vm, "", 0, .ModuleNamespace, 0, false)
@@ -643,6 +654,7 @@ priv fn view_realm(realm: Realm) -> Vec<Value> {
     realm.iterator_constructor,
   ]
   for value in realm.collections { values.push(value) }
+  for value in realm.disposables { values.push(value) }
   for value in realm.errors { values.push(value) }
   for value in realm.typed_arrays { values.push(value) }
   for value in realm.typed_constructors { values.push(value) }
@@ -691,11 +703,11 @@ priv fn build_objects(mut vm: Vm) {
   vm.heap.define(prototype.id(), key, pair, CONFIGURABLE | ACCESSOR)
   let base = UNDEFINED
   let base_constructor = UNDEFINED
-  let names: [str; 8] = ["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError", "AggregateError"]
+  let names: [str; 9] = ["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError", "AggregateError", "SuppressedError"]
   for i in 0..names.len() {
     let parent = if i == 0 { vm.realm.object } else { base }
     let prototype = new_object(mut vm, parent)
-    let function = constructor(mut vm, names[i], if i == 7 { 2 } else { 1 }, .ErrorConstructor, i.to_u8(), prototype)
+    let function = constructor(mut vm, names[i], if i == 7 { 2 } else if i == 8 { 3 } else { 1 }, .ErrorConstructor, i.to_u8(), prototype)
     let text = vm.heap.string(names[i])
     vm.heap.define(prototype.id(), vm.names.name, text, HIDDEN_FLAGS)
     vm.heap.define(prototype.id(), vm.names.message, Value.string(EMPTY_STRING), HIDDEN_FLAGS)

@@ -40,6 +40,8 @@ pub enum ObjectKind {
   Namespace
   Scope
   RawJson
+  DisposableStack
+  AsyncDisposableStack
   Free
 }
 

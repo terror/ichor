@@ -562,6 +562,23 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
             fail type_error(mut vm, "$text is not an object")
           }
         }
+        .Dispose => {
+          match i.x {
+            0 => { vm.stack[a] = new_resources(mut vm) }
+            1 => {
+              let resource = next_resource(mut vm, vm.stack[b])
+              vm.stack[a] = resource.method
+              vm.stack[a + 1] = resource.receiver
+              vm.stack[c] = Value.integer(resource.action)
+            }
+            2 => note_wait(mut vm, vm.stack[a])
+            _ => {
+              vm.stack[a + 1] = if vm.stack[a] == Value.integer(1) { suppress(mut vm, vm.stack[b], vm.stack[a + 1]) } else { vm.stack[b] }
+              vm.stack[a] = Value.integer(1)
+            }
+          }
+        }
+        .AddResource => add_resource(mut vm, vm.stack[a], vm.stack[b], i.x == 1)?
         .IteratorCloseQuietly => {
           let thrown = vm.thrown
           let _ = close_iterator_now(mut vm, vm.stack[a]) ?? UNDEFINED

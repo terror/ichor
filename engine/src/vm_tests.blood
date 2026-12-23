@@ -31,7 +31,7 @@ priv fn text_of(lines: Vec<Line>) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 72] = [
+  let cases: [(str, str); 75] = [
     ("console.log('foo', 1 + 2, [1, 'bar'], { baz: null })", "foo 3 [ 1, 'bar' ] { baz: null }"),
     ("let n = 0; for (let i = 0; i < 5; i++) { if (i === 3) continue; n += i } console.log(n)", "7"),
     ("const f = []; for (let i = 0; i < 3; i++) f.push(() => i); console.log(f.map((g) => g()))", "[ 0, 1, 2 ]"),
@@ -103,6 +103,9 @@ test "programs" {
     ("const a = new Uint8Array(3); console.log(Uint8Array.fromBase64('Zm9v YmE='), Uint8Array.fromHex('00ff').toHex(), a.setFromBase64('AQIDBA', { lastChunkHandling: 'stop-before-partial' }), a, new Uint8Array([251, 255]).toBase64({ alphabet: 'base64url', omitPadding: true }), new Uint8Array(1).toBase64()); for (const x of ['a', 'Zg=', '=']) try { Uint8Array.fromBase64(x) } catch (e) { console.log(e.message) }", "Uint8Array(5) [ 102, 111, 111, 98, 97 ] 00ff { read: 4, written: 3 } Uint8Array(3) [ 1, 2, 3 ] -_8 AA==\nThe base64 input terminates with an incomplete chunk\nIncomplete padding in base64 input\nUnexpected padding in base64 input"),
     ("console.log(JSON.parse('[1.0, {\"foo\": 2e1}]', (k, v, { source }) => source ?? v), JSON.stringify([JSON.rawJSON('1.0')]), JSON.isRawJSON({})); try { JSON.rawJSON('[]') } catch (e) { console.log(e.message) }", "[ '1.0', { foo: '2e1' } ] [1.0] false\nUnexpected token '[' in JSON at position 0"),
     ("function f() { return f.caller } function g() { return f() } console.log(g() === g, f(), (function () { 'use strict'; return f() })(), f.arguments); try { (class { static m() {} }).m.caller } catch (e) { console.log(e.name) }", "true null null null\nTypeError"),
+    ("const r = (x) => ({ [Symbol.dispose]() { console.log(x); if (x > 2) throw x } }); function f() { using a = r(1), b = null; for (using c of [r(0), r(2)]) { if (c) continue } return 'foo' } console.log(f()); try { using a = r(3); using b = r(4); throw 5 } catch (e) { console.log(e.error, e.suppressed.error, e.suppressed.suppressed) } for (using a = r(-1); ;) break", "0\n2\n1\nfoo\n4\n3\n3 4 5\n-1"),
+    ("const a = (x) => ({ async [Symbol.asyncDispose]() { console.log(x); if (x > 1) throw x } }); (async () => { { await using x = a(0), y = null, z = { [Symbol.dispose]() { console.log('foo') } } } try { await using x = a(1), y = a(2); throw 3 } catch (e) { console.log(e.error, e.suppressed) } for await (await using x of [a(-1)]) break; console.log('bar') })()", "foo\n0\n2\n1\n2 3\n-1\nbar"),
+    ("const s = new DisposableStack(); s.defer(() => console.log('foo')); console.log(s.adopt(1, (x) => console.log(x))); const t = s.move(); console.log(s.disposed, t.disposed); t.dispose(); try { s.use(null) } catch (e) { console.log(e.name) } const u = new AsyncDisposableStack(); u.defer(async () => { throw 1 }); u.use({ [Symbol.dispose]() { throw 2 } }); u.disposeAsync().catch((e) => console.log(e.error, e.suppressed, e.constructor.name))", "1\ntrue false\n1\nfoo\nReferenceError\n1 2 SuppressedError"),
     ("let x; let x", "SyntaxError: `x` has already been declared"),
   ]
   for case in cases { assert printed(case.0) == case.1 }

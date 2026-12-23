@@ -174,7 +174,7 @@ priv fn compile_module(mut c: Compiler) fails { CompileError } {
   let register = allocate(mut c)
   bind_this(mut c, flags.has(ichor.syntax.SCOPE_THIS_CAPTURED) || flags.has(ichor.syntax.SCOPE_EVAL))
   open_scope(mut c, scope)
-  for i in 0..count(c, root.a) { statement(mut c, item(c, root.a, i))? }
+  statement_list(mut c, root.a)?
   emit_one(mut c, .Undefined, register)
   emit_one(mut c, .Return, register)
   c.module.body = leave_function(mut c)?

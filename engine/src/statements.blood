@@ -66,7 +66,14 @@ priv fn define_functions(mut c: Compiler, list: u32) fails { CompileError } {
 
 priv fn statements(mut c: Compiler, list: u32) fails { CompileError } {
   define_functions(mut c, list)?
+  statement_list(mut c, list)?
+}
+
+priv fn statement_list(mut c: Compiler, list: u32) fails { CompileError } {
+  let mode = disposal_mode(c, list)
+  let disposal = if mode == 0 { Option<Disposal>.None } else { Option<Disposal>.Some(open_disposal(mut c, mode == 2)) }
   for i in 0..count(c, list) { statement(mut c, item(c, list, i))? }
+  if disposal is .Some(disposal) { close_disposal(mut c, disposal) }
 }
 
 priv fn statement(mut c: Compiler, id: u32) fails { CompileError } {
@@ -225,12 +232,20 @@ priv fn export_default(mut c: Compiler, s: ichor.syntax.Node) fails { CompileErr
 }
 
 priv fn declaration(mut c: Compiler, s: ichor.syntax.Node) fails { CompileError } {
-  if s.op == .Using || s.op == .AwaitUsing { unsupported<()>(s, "`using` is not supported yet")? }
   for i in 0..count(c, s.a) {
     let declarator = node(c, item(c, s.a, i))
     let target = node(c, declarator.a)
     if declarator.b == 0 && s.op == .Var { continue }
     let top = mark(c)
+    if is_using(s) {
+      let value = allocate(mut c)
+      named_expression(mut c, declarator.b, value, target.a)?
+      c.position = target.span.start
+      add_disposable(mut c, s, value)
+      store_target(mut c, declarator.a, value, true)?
+      release(mut c, top)
+      continue
+    }
     if target.kind == .Identifier {
       let variable = variable_of(c, declarator.a)
       if is_dynamic(c, declarator.a) {
@@ -419,6 +434,8 @@ priv fn leave(mut c: Compiler, exit: Exit, value: u16) {
 
 priv fn breakable(mut c: Compiler, id: u32, s: ichor.syntax.Node, move labels: Vec<u32>) fails { CompileError } {
   reset_completion(mut c)
+  let first = if s.kind == .For { node(c, item(c, s.a, 0)) } else { s }
+  let disposal = if is_using(first) { Option<Disposal>.Some(open_disposal(mut c, first.op == .AwaitUsing)) } else { Option<Disposal>.None }
   open_control(mut c, Control { kind: .Target, labels, loops: s.kind != .Switch, breakable: true })
   match s.kind {
     .While => {
@@ -442,6 +459,7 @@ priv fn breakable(mut c: Compiler, id: u32, s: ichor.syntax.Node, move labels: V
     _ => switch_statement(mut c, id, s)?
   }
   close_target(mut c)
+  if disposal is .Some(disposal) { close_disposal(mut c, disposal) }
 }
 
 priv fn for_statement(mut c: Compiler, id: u32, s: ichor.syntax.Node) fails { CompileError } {
@@ -484,6 +502,7 @@ priv fn bind_loop(mut c: Compiler, id: u32, s: ichor.syntax.Node, value: u16) fa
   }
   let scope = scope_of(c, id)
   if scope != 0 { reset_scope(mut c, scope) }
+  if is_using(head) { add_disposable(mut c, head, value) }
   store_target(mut c, node(c, item(c, head.a, 0)).a, value, true)?
 }
 
@@ -539,8 +558,11 @@ priv fn for_of(mut c: Compiler, id: u32, s: ichor.syntax.Node) fails { CompileEr
     emit(mut c, .IteratorNext, value, iterator, done)
   }
   let end = jump(mut c, .JumpTrue, done)
+  let head = node(c, s.a)
+  let disposal = if is_using(head) { Option<Disposal>.Some(open_disposal(mut c, head.op == .AwaitUsing)) } else { Option<Disposal>.None }
   bind_loop(mut c, id, s, value)?
   statement(mut c, s.c)?
+  if disposal is .Some(disposal) { close_disposal(mut c, disposal) }
   patch_continues(mut c)
   jump_back(mut c, .Jump, 0, start)
   let finish = here(c)
@@ -615,6 +637,10 @@ priv fn try_statement(mut c: Compiler, s: ichor.syntax.Node) fails { CompileErro
   reset_completion(mut c)
   statement(mut c, s.c)?
   if completion != 0 { emit_move(mut c, completion, saved) }
+  resolve_exits(mut c, control, register)
+}
+
+priv fn resolve_exits(mut c: Compiler, control: Control, register: u16) {
   let check = allocate(mut c)
   for i in 0..control.exits.len() {
     load_constant(mut c, check, Value.integer(i.to_i32() + 2))

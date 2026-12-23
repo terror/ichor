@@ -37,15 +37,15 @@ priv enum Step { Finish, Call, Next, Await, Again }
 
 priv fn is_step(native: Native) -> bool {
   match native {
-    .ArrayEach | .ArraySort | .Walk | .Algebra | .Replace | .Combine | .PromiseTry | .PromiseFinally | .AsyncFromSync | .FromAsync | .HelperNext | .WrapperMethod | .TypedFrom | .TypedSort | .ModuleRun | .ModuleSettled | .Upsert => true
+    .ArrayEach | .ArraySort | .Walk | .Algebra | .Replace | .Combine | .PromiseTry | .PromiseFinally | .AsyncFromSync | .FromAsync | .HelperNext | .WrapperMethod | .TypedFrom | .TypedSort | .ModuleRun | .ModuleSettled | .Upsert | .Dispose | .DisposeAsync => true
     _ => false
   }
 }
 
 priv fn step_code(native: Native) -> u32 {
   match native {
-    .Combine | .PromiseTry | .AsyncFromSync | .HelperNext | .ModuleRun | .ModuleSettled => CATCH_CODE
-    .FromAsync => AWAIT_CODE
+    .Combine | .PromiseTry | .AsyncFromSync | .HelperNext | .ModuleRun | .ModuleSettled | .Dispose => CATCH_CODE
+    .FromAsync | .DisposeAsync => AWAIT_CODE
     _ => STEP_CODE
   }
 }
@@ -89,7 +89,7 @@ priv fn enter_step(mut vm: Vm, call: Call, landing: Landing) -> bool fails { Thr
   if native == .PromiseTry {
     for i in 0..call.count { extra.push(vm.stack[call.start + i]) }
   }
-  let coroutine: u32 = if native == .FromAsync {
+  let coroutine: u32 = if native == .FromAsync || native == .DisposeAsync {
     let promise = new_promise(mut vm)
     add_coroutine(mut vm, Coroutine { state: .Running, promise })
   } else {
@@ -105,6 +105,7 @@ priv fn step(mut vm: Vm, base: u64) -> Step fails { Throw } {
   let thrown = vm.stack[base + THROWN]
   if thrown != HOLE {
     vm.stack[base + THROWN] = HOLE
+    if native.id == .Dispose || native.id == .DisposeAsync { return recover_dispose(mut vm, base, native.magic, thrown)? }
     return recover(mut vm, base, native.id, thrown)?
   }
   match native.id {
@@ -116,6 +117,7 @@ priv fn step(mut vm: Vm, base: u64) -> Step fails { Throw } {
     .ModuleSettled => module_settled(mut vm, base)
     .Walk => walk(mut vm, base, native.magic)?
     .Upsert => upsert(mut vm, base, native.magic)?
+    .Dispose | .DisposeAsync => dispose(mut vm, base, native.magic)?
     .Algebra => algebra(mut vm, base, native.magic)?
     .Replace => replace(mut vm, base, native.magic)?
     .Combine => combine(mut vm, base, native.magic)?

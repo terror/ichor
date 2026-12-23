@@ -2,7 +2,7 @@ namespace ichor
 
 priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Throw } {
   match native {
-    .FunctionCall | .FunctionApply | .ReflectApply | .GeneratorNext | .GeneratorReturn | .GeneratorThrow | .Nothing | .ArrayEach | .ArraySort | .Walk | .Algebra | .Replace | .Combine | .PromiseTry | .PromiseFinally | .AsyncFromSync | .FromAsync | .HelperNext | .WrapperMethod | .TypedFrom | .TypedSort | .ModuleRun | .ModuleSettled | .Upsert => UNDEFINED
+    .FunctionCall | .FunctionApply | .ReflectApply | .GeneratorNext | .GeneratorReturn | .GeneratorThrow | .Nothing | .ArrayEach | .ArraySort | .Walk | .Algebra | .Replace | .Combine | .PromiseTry | .PromiseFinally | .AsyncFromSync | .FromAsync | .HelperNext | .WrapperMethod | .TypedFrom | .TypedSort | .ModuleRun | .ModuleSettled | .Upsert | .Dispose | .DisposeAsync => UNDEFINED
     .FunctionBind => function_bind(mut vm, call)?
     .FunctionText => function_text(mut vm, call)?
     .FunctionHasInstance => Value.boolean(ordinary_instance_of(mut vm, argument(vm, call, 0), call.receiver)?)
@@ -99,6 +99,9 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
     .JsonParse => json_parse(mut vm, call)?
     .JsonStringify => json_stringify(mut vm, call)?
     .JsonRaw => json_raw(mut vm, call)?
+    .DisposableConstructor => disposable_constructor(mut vm, call)?
+    .Disposable => disposable_method(mut vm, call)?
+    .IteratorDispose => close_iterator_method(mut vm, call)?
     .DecodeText => decode_text(mut vm, call)?
     .EncodeText => encode_text(mut vm, call)?
     .RegExpConstructor => regexp_constructor(mut vm, call)?
@@ -548,10 +551,15 @@ priv fn error_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let kind = call.magic.to_u64()
   let target = if call.target == UNDEFINED { call.callee } else { call.target }
   let prototype = prototype_from(mut vm, target, vm.realm.errors[kind])?
-  let at: u64 = if kind == 7 { 1 } else { 0 }
+  let at: u64 = if kind == 7 { 1 } else if kind == 8 { 2 } else { 0 }
   let message = argument(vm, call, at)
   let message = if message == UNDEFINED { UNDEFINED } else { to_text(mut vm, message)? }
   let error = new_error(mut vm, prototype, message)
+  if kind == 8 {
+    vm.heap.define(error.id(), vm.heap.name("error"), argument(vm, call, 0), HIDDEN_FLAGS)
+    vm.heap.define(error.id(), vm.heap.name("suppressed"), argument(vm, call, 1), HIDDEN_FLAGS)
+    return error
+  }
   let options = argument(vm, call, at + 1)
   if options.is_object() && has(mut vm, options, vm.names.cause)? {
     let cause = get(mut vm, options, vm.names.cause)?

@@ -1,0 +1,329 @@
+namespace ichor
+
+priv const RESOURCE_SYNC: i32 = 0
+priv const RESOURCE_ASYNC: i32 = 1
+priv const RESOURCE_WRAPPED: i32 = 2
+priv const RESOURCE_EMPTY: i32 = 3
+priv const RESOURCE_ADOPTED: i32 = 8
+
+@derive(Copy)
+priv struct Resource {
+  action: i32
+  method: Value = UNDEFINED
+  receiver: Value = UNDEFINED
+  argument: Option<Value> = Option<Value>.None
+}
+
+@derive(Copy)
+priv struct Disposal {
+  register: u16
+  previous: u16
+  start: u64
+  asynchronous: bool
+}
+
+priv fn disposal_mode(c: Compiler, list: u32) -> u8 {
+  let mode: u8 = 0
+  for i in 0..count(c, list) {
+    let statement = node(c, item(c, list, i))
+    if statement.kind != .VariableDeclaration { continue }
+    if statement.op == .AwaitUsing { return 2 }
+    if statement.op == .Using { mode = 1 }
+  }
+  mode
+}
+
+priv fn is_using(s: ichor.syntax.Node) -> bool { s.kind == .VariableDeclaration && (s.op == .Using || s.op == .AwaitUsing) }
+
+priv fn open_disposal(mut c: Compiler, asynchronous: bool) -> Disposal {
+  let register = allocate_many(mut c, 3)
+  let at = state(c)
+  let previous = c.states[at].resources
+  c.states[at].resources = register + 2
+  let _ = emit_full(mut c, .Dispose, 0, register + 2, 0, 0)
+  open_control(mut c, Control { kind: .Finally, labels: [], register })
+  Disposal { register, previous, start: here(c), asynchronous }
+}
+
+priv fn add_disposable(mut c: Compiler, s: ichor.syntax.Node, value: u16) {
+  let list = c.states[state(c)].resources
+  let _ = emit_full(mut c, .AddResource, if s.op == .AwaitUsing { 1 } else { 0 }, list, value, 0)
+}
+
+priv fn jump_unless(mut c: Compiler, register: u16, value: i32, check: u16) -> u64 {
+  load_constant(mut c, check, Value.integer(value))
+  emit(mut c, .StrictEqual, check, check, register)
+  jump(mut c, .JumpFalse, check)
+}
+
+priv fn close_disposal(mut c: Compiler, disposal: Disposal) {
+  let register = disposal.register
+  let list = register + 2
+  load_constant(mut c, register, Value.integer(0))
+  let finish = here(c)
+  let normal = jump(mut c, .Jump, 0)
+  let control = close_control(mut c)
+  let at = state(c)
+  c.states[at].resources = disposal.previous
+  add_handler(mut c, disposal.start, finish, register + 1)
+  load_constant(mut c, register, Value.integer(1))
+  patch(mut c, normal)
+  patch_here(mut c, control.breaks)
+  let base = allocate_many(mut c, 2)
+  let action = allocate(mut c)
+  let check = allocate(mut c)
+  let next = here(c)
+  let _ = emit_full(mut c, .Dispose, 1, base, list, action)
+  let end = jump(mut c, .JumpFalse, action)
+  let start = here(c)
+  let skip = jump_unless(mut c, action, 4, check)
+  if disposal.asynchronous { emit_one(mut c, .Await, base) }
+  jump_back(mut c, .Jump, 0, next)
+  patch(mut c, skip)
+  emit(mut c, .Call, base, base, 0)
+  if disposal.asynchronous {
+    let skip = jump_unless(mut c, action, 3, check)
+    emit_one(mut c, .Undefined, base)
+    load_constant(mut c, action, Value.integer(2))
+    patch(mut c, skip)
+    let skip = jump_unless(mut c, action, 2, check)
+    let _ = emit_full(mut c, .Dispose, 2, list, 0, 0)
+    emit_one(mut c, .Await, base)
+    patch(mut c, skip)
+  }
+  jump_back(mut c, .Jump, 0, next)
+  add_handler(mut c, start, here(c), base)
+  if disposal.asynchronous {
+    let skip = jump_unless(mut c, action, 3, check)
+    let _ = emit_full(mut c, .Dispose, 2, list, 0, 0)
+    emit_one(mut c, .Undefined, base + 1)
+    emit_one(mut c, .Await, base + 1)
+    patch(mut c, skip)
+  }
+  let _ = emit_full(mut c, .Dispose, 3, register, base, 0)
+  jump_back(mut c, .Jump, 0, next)
+  patch(mut c, end)
+  resolve_exits(mut c, control, register)
+}
+
+priv fn new_resources(mut vm: Vm) -> Value { new_array(mut vm, [FALSE, FALSE]) }
+
+priv fn push_resource(mut vm: Vm, list: Value, value: Value, method: Value, kind: i32) {
+  let id = list.id().to_u64()
+  vm.heap.allocated += 24
+  vm.heap.objects[id].elements.push(value)
+  vm.heap.objects[id].elements.push(method)
+  vm.heap.objects[id].elements.push(Value.integer(kind))
+}
+
+priv fn method_of(mut vm: Vm, value: Value, symbol: u32) -> Value fails { Throw } {
+  let method = get(mut vm, value, Key.symbol(symbol))?
+  if method.is_nullish() { return UNDEFINED }
+  check_callable(mut vm, method)?
+  method
+}
+
+priv fn add_resource(mut vm: Vm, list: Value, value: Value, asynchronous: bool) fails { Throw } {
+  if value.is_nullish() {
+    if asynchronous { push_resource(mut vm, list, UNDEFINED, UNDEFINED, RESOURCE_EMPTY) }
+    return
+  }
+  if !value.is_object() {
+    let text = display(mut vm, value)
+    fail type_error(mut vm, "$text is not an object and cannot be disposed")
+  }
+  let method = if asynchronous { method_of(mut vm, value, SYMBOL_ASYNC_DISPOSE)? } else { UNDEFINED }
+  if method != UNDEFINED {
+    push_resource(mut vm, list, value, method, RESOURCE_ASYNC)
+    return
+  }
+  let method = method_of(mut vm, value, SYMBOL_DISPOSE)?
+  if method == UNDEFINED {
+    let text = display(mut vm, value)
+    fail type_error(mut vm, "$text is not disposable")
+  }
+  push_resource(mut vm, list, value, method, if asynchronous { RESOURCE_WRAPPED } else { RESOURCE_SYNC })
+}
+
+priv fn next_resource(mut vm: Vm, list: Value) -> Resource {
+  let id = list.id().to_u64()
+  while true {
+    let count = vm.heap.objects[id].elements.len()
+    let kind = if count == 2 { RESOURCE_SYNC } else { vm.heap.objects[id].elements[count - 1].to_integer() }
+    if kind & 7 == RESOURCE_SYNC && vm.heap.objects[id].elements[0] == TRUE && vm.heap.objects[id].elements[1] == FALSE {
+      vm.heap.objects[id].elements[0] = FALSE
+      return Resource { action: 4 }
+    }
+    if count == 2 { break }
+    let value = vm.heap.objects[id].elements[count - 3]
+    let method = vm.heap.objects[id].elements[count - 2]
+    vm.heap.objects[id].elements.truncate(count - 3)
+    if kind == RESOURCE_EMPTY {
+      vm.heap.objects[id].elements[0] = TRUE
+      continue
+    }
+    let adopted = kind & RESOURCE_ADOPTED != 0
+    return Resource { action: (kind & 7) + 1, method, receiver: if adopted { UNDEFINED } else { value }, argument: if adopted { .Some(value) } else { .None } }
+  }
+  Resource { action: 0 }
+}
+
+priv fn note_wait(mut vm: Vm, list: Value) { vm.heap.objects[list.id().to_u64()].elements[1] = TRUE }
+
+priv fn suppress(mut vm: Vm, error: Value, suppressed: Value) -> Value {
+  let prototype = vm.realm.errors[error_index(.SuppressedError)]
+  let result = new_error(mut vm, prototype, UNDEFINED)
+  vm.heap.define(result.id(), vm.heap.name("error"), error, HIDDEN_FLAGS)
+  vm.heap.define(result.id(), vm.heap.name("suppressed"), suppressed, HIDDEN_FLAGS)
+  result
+}
+
+priv fn disposable_kind(asynchronous: bool) -> ObjectKind { if asynchronous { .AsyncDisposableStack } else { .DisposableStack } }
+
+priv fn disposable_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let asynchronous = call.magic == 1
+  if call.target == UNDEFINED { fail type_error(mut vm, if asynchronous { "Constructor AsyncDisposableStack requires 'new'" } else { "Constructor DisposableStack requires 'new'" }) }
+  let fallback = vm.realm.disposables[call.magic.to_u64()]
+  let prototype = prototype_from(mut vm, call.target, fallback)?
+  let inner = new_resources(mut vm)
+  Value.object(vm.heap.add_object(Object { kind: disposable_kind(asynchronous), prototype, inner }))
+}
+
+priv fn disposable_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let asynchronous = call.magic >= 8
+  let names: [str; 5] = ["use", "adopt", "defer", "move", "disposed"]
+  let operation = (call.magic & 7).to_u64()
+  if kind_of(vm, call.receiver) != disposable_kind(asynchronous) { fail incompatible(mut vm, names[operation], call.receiver) }
+  let id = call.receiver.id().to_u64()
+  let disposed = vm.heap.objects[id].data == 1
+  if operation == 4 { return Value.boolean(disposed) }
+  if disposed { fail throw_error(mut vm, .ReferenceError, "Cannot use a stack that has already been disposed") }
+  let list = vm.heap.objects[id].inner
+  let value = argument(vm, call, 0)
+  let kind = if asynchronous { RESOURCE_ASYNC } else { RESOURCE_SYNC }
+  match operation {
+    0 => {
+      add_resource(mut vm, list, value, asynchronous)?
+      value
+    }
+    1 => {
+      let callback = argument(vm, call, 1)
+      check_callable(mut vm, callback)?
+      push_resource(mut vm, list, value, callback, kind | RESOURCE_ADOPTED)
+      value
+    }
+    2 => {
+      check_callable(mut vm, value)?
+      push_resource(mut vm, list, UNDEFINED, value, kind)
+      UNDEFINED
+    }
+    _ => {
+      let prototype = vm.realm.disposables[if asynchronous { 1 } else { 0 }]
+      vm.heap.objects[id].inner = UNDEFINED
+      vm.heap.objects[id].data = 1
+      Value.object(vm.heap.add_object(Object { kind: disposable_kind(asynchronous), prototype, inner: list }))
+    }
+  }
+}
+
+priv fn dispose(mut vm: Vm, base: u64, magic: u8) -> Step fails { Throw } {
+  let asynchronous = magic == 1
+  let receiver = vm.stack[base + SELF]
+  if magic == 2 { return dispose_iterator(mut vm, base)? }
+  match vm.stack[base + STAGE].to_integer() {
+    0 => {
+      if kind_of(vm, receiver) != disposable_kind(asynchronous) { fail incompatible(mut vm, if asynchronous { "disposeAsync" } else { "dispose" }, receiver) }
+      let id = receiver.id().to_u64()
+      if vm.heap.objects[id].data == 1 { return finish(mut vm, UNDEFINED) }
+      vm.stack[base + LIST] = vm.heap.objects[id].inner
+      vm.stack[base + CURRENT] = HOLE
+      vm.heap.objects[id].inner = UNDEFINED
+      vm.heap.objects[id].data = 1
+    }
+    2 => {
+      note_wait(mut vm, vm.stack[base + LIST])
+      vm.stack[base + STAGE] = Value.integer(1)
+      return finish_waiting(mut vm, vm.stack[base + RESULT])
+    }
+    3 => {
+      note_wait(mut vm, vm.stack[base + LIST])
+      vm.stack[base + STAGE] = Value.integer(1)
+      return finish_waiting(mut vm, UNDEFINED)
+    }
+    _ => {}
+  }
+  let resource = next_resource(mut vm, vm.stack[base + LIST])
+  if resource.action == 0 {
+    let error = vm.stack[base + CURRENT]
+    if error == HOLE { return finish(mut vm, UNDEFINED) }
+    fail fail_step(mut vm, error)
+  }
+  vm.stack[base + STAGE] = Value.integer(if resource.action == 4 { 1 } else { resource.action })
+  if resource.action == 4 { return finish_waiting(mut vm, UNDEFINED) }
+  if resource.argument is .Some(value) { stage(mut vm, resource.method, resource.receiver, [value]) } else { stage(mut vm, resource.method, resource.receiver, []) }
+}
+
+priv fn fail_step(mut vm: Vm, error: Value) -> Throw {
+  let frame = vm.frames.len() - 1
+  vm.frames[frame].code = if vm.frames[frame].coroutine == 0 { STEP_CODE } else { AWAIT_CODE + 1 }
+  throw_value(mut vm, error)
+}
+
+priv fn recover_dispose(mut vm: Vm, base: u64, magic: u8, thrown: Value) -> Step fails { Throw } {
+  let stage = vm.stack[base + STAGE].to_integer()
+  if magic == 2 || stage == 0 { fail fail_step(mut vm, thrown) }
+  let current = vm.stack[base + CURRENT]
+  vm.stack[base + CURRENT] = if current == HOLE { thrown } else { suppress(mut vm, thrown, current) }
+  if stage == 2 { vm.stack[base + STAGE] = Value.integer(1) }
+  dispose(mut vm, base, magic)?
+}
+
+priv fn dispose_iterator(mut vm: Vm, base: u64) -> Step fails { Throw } {
+  let receiver = vm.stack[base + SELF]
+  match vm.stack[base + STAGE].to_integer() {
+    0 => {
+      let method = get(mut vm, receiver, vm.names.return_key)?
+      if method.is_nullish() { return finish(mut vm, UNDEFINED) }
+      check_callable(mut vm, method)?
+      vm.stack[base + STAGE] = Value.integer(1)
+      stage(mut vm, method, receiver, [])
+    }
+    1 => {
+      vm.stack[base + STAGE] = Value.integer(2)
+      finish_waiting(mut vm, vm.stack[base + RESULT])
+    }
+    _ => finish(mut vm, UNDEFINED)
+  }
+}
+
+priv fn close_iterator_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let method = get(mut vm, call.receiver, vm.names.return_key)?
+  if method.is_nullish() { return UNDEFINED }
+  let _ = invoke(mut vm, method, call.receiver, [])?
+  UNDEFINED
+}
+
+priv fn build_disposal(mut vm: Vm) {
+  let object = vm.realm.object
+  let names: [str; 2] = ["DisposableStack", "AsyncDisposableStack"]
+  for i in 0..names.len() {
+    let prototype = new_object(mut vm, object)
+    vm.realm.disposables.push(prototype)
+    let _ = constructor(mut vm, names[i], 0, .DisposableConstructor, i.to_u8(), prototype)
+    let offset = i.to_u8() * 8
+    method(mut vm, prototype, "use", 1, .Disposable, offset)
+    method(mut vm, prototype, "adopt", 2, .Disposable, offset + 1)
+    method(mut vm, prototype, "defer", 1, .Disposable, offset + 2)
+    method(mut vm, prototype, "move", 0, .Disposable, offset + 3)
+    getter(mut vm, prototype, "disposed", .Disposable, offset + 4)
+    let name = if i == 0 { "dispose" } else { "disposeAsync" }
+    let function = native(mut vm, name, 0, if i == 0 { .Dispose } else { .DisposeAsync }, i.to_u8(), false)
+    hidden(mut vm, prototype, name, function)
+    vm.heap.define(prototype.id(), Key.symbol(if i == 0 { SYMBOL_DISPOSE } else { SYMBOL_ASYNC_DISPOSE }), function, HIDDEN_FLAGS)
+    tag(mut vm, prototype, names[i])
+  }
+  let iterator = vm.realm.iterator
+  let _ = symbol_method(mut vm, iterator, SYMBOL_DISPOSE, "[Symbol.dispose]", 0, .IteratorDispose, 0)
+  let iterator = vm.realm.async_iterator
+  let _ = symbol_method(mut vm, iterator, SYMBOL_ASYNC_DISPOSE, "[Symbol.asyncDispose]", 0, .DisposeAsync, 2)
+}

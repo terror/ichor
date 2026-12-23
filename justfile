@@ -27,6 +27,7 @@ conformance-update: fetch-test262
   blood build ichor.test262.main -o vendor/ichor-test262
   -./vendor/ichor-test262 run vendor/test262 /dev/null language built-ins annexB > vendor/failures.txt
   sed -n 's/^\([^:]*\.js\): .*/\1/p' vendor/failures.txt > test262/failures.txt
+  node tools/score.mjs vendor/failures.txt test262/score.json
 
 [group: 'test']
 estree: build fetch-packages

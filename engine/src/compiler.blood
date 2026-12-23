@@ -62,6 +62,7 @@ priv struct FunctionState {
   completion: u16
   initializer: bool = false
   tail: bool = false
+  resources: u16 = 0
 }
 
 priv struct PrivateNames { names: Map<u32, u32> }
