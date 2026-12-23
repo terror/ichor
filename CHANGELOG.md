@@ -21,6 +21,6 @@ functions included.
 
 - Linux builds only interpret, so they are several times slower than the Mac
   build on long computations
-- There is no `fetch`, file access or timers; the global object has the
-  standard library, `console` and little else
+- Programs get the standard library, `console`, timers and `queueMicrotask`,
+  but no `fetch`, file access or other host APIs yet
 - Embedding Ichor in other programs has no stable interface yet
