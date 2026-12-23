@@ -18,11 +18,18 @@ pub struct Assembler {
   pub words: Vec<u32> = []
   priv labels: Vec<u32> = []
   priv fixups: Vec<Fixup> = []
+  pub platform: Platform = .Arm64
+  pub registers: Vec<Place> = []
+  pub origin: u64 = 0
+  priv operands: Vec<u64> = []
+  priv data: u32 = UNBOUND
+  priv lowered: Lowered = Lowered { bytes: [], starts: [] }
 }
 
 priv const UNBOUND: u32 = 0xffff_ffff
 
 pub const ZERO: u32 = 31
+pub const NOTHING: u32 = 0xd503_201f
 
 pub fn Condition.inverse(condition: Condition) -> Condition {
   match condition {
@@ -62,7 +69,7 @@ priv fn Condition.code(condition: Condition) -> u32 {
   }
 }
 
-pub fn Assembler.new() -> Assembler { Assembler {} }
+pub fn Assembler.new(platform: Platform, registers: Vec<Place>) -> Assembler { Assembler { platform, registers: if platform == .Arm64 { [] } else { registers.clone() } } }
 
 pub fn Assembler.emit(mut a: Assembler, word: u32) { a.words.push(word) }
 
@@ -108,7 +115,93 @@ priv fn Assembler.conditional(mut a: Assembler, word: u32, label: Label) {
   a.emit(word)
 }
 
+priv fn Assembler.mark(mut a: Assembler, word: u32, operands: [u64]) {
+  a.words.push(word)
+  for operand in operands { a.operands.push(operand) }
+}
+
+pub fn Assembler.enter(mut a: Assembler, count: u32) {
+  if a.platform != .Arm64 {
+    a.mark(ENTER, [count.to_u64()])
+    return
+  }
+  for word in [0xa9ba_7bfdu32, 0xa901_53f3, 0xa902_5bf5, 0xa903_63f7, 0xa904_6bf9, 0xa905_73fb] { a.emit(word) }
+}
+
+pub fn Assembler.leave(mut a: Assembler) {
+  if a.platform != .Arm64 {
+    a.mark(LEAVE, [])
+    return
+  }
+  for word in [0xa941_53f3u32, 0xa942_5bf5, 0xa943_63f7, 0xa944_6bf9, 0xa945_73fb, 0xa8c6_7bfd, 0xd65f_03c0] { a.emit(word) }
+}
+
+pub fn Assembler.wrap(mut a: Assembler, count: u32) { if a.platform != .Arm64 { a.mark(WRAP, [count.to_u64()]) } }
+
+pub fn Assembler.argument(mut a: Assembler, d: u32, index: u32) { if a.platform != .Arm64 { a.mark(ARGUMENT, [d.to_u64(), index.to_u64()]) } else { a.three(0xaa00_0000, d, ZERO, index) } }
+
+pub fn Assembler.invoke(mut a: Assembler, target: u32, context: u32, back: u32) {
+  if a.platform != .Arm64 {
+    a.mark(INVOKE, [target.to_u64()])
+    return
+  }
+  let after = a.label()
+  a.address(17, after)
+  a.immediate(0xf900_0000, 17, context, back)
+  a.two(0xd63f_0000, 0, target)
+  a.bind(after)
+}
+
+pub fn Assembler.compute(mut a: Assembler, magic: u32, address: u64) {
+  if a.platform != .Arm64 {
+    a.mark(COMPUTE, [magic.to_u64(), address])
+    return
+  }
+  let pairs: [(u32, u32); 8] = [(0, 2), (3, 4), (5, 6), (7, 9), (10, 11), (12, 13), (14, 15), (30, 31)]
+  a.emit(0xd102_03ff)
+  for i in 0..pairs.len() { a.emit(0xa900_0000 | (i * 2).to_u32() << 15 | pairs[i].1 << 10 | 31 << 5 | pairs[i].0) }
+  a.load(0, magic.to_u64())
+  a.load(16, address)
+  a.two(0xd63f_0000, 0, 16)
+  for i in 0..pairs.len() { a.emit(0xa940_0000 | (i * 2).to_u32() << 15 | pairs[i].1 << 10 | 31 << 5 | pairs[i].0) }
+  a.emit(0x9102_03ff)
+}
+
+pub fn Assembler.arm(mut a: Assembler, words: [u32], next: Label) {
+  if a.platform != .Arm64 { a.mark(OPEN_ARM, []) }
+  for word in words { a.emit(word) }
+  a.jump(next)
+  if a.platform != .Arm64 {
+    a.mark(CLOSE_ARM, [])
+  } else {
+    for _ in words.len() + 1..8 { a.emit(NOTHING) }
+  }
+}
+
+pub fn Assembler.away(mut a: Assembler, address: u64) { if a.platform != .Arm64 { a.mark(AWAY, [address]) } else { a.emit(branch_word(a.origin + a.words.len() * 4, address)) } }
+
+pub fn Assembler.begin_data(mut a: Assembler) { a.data = a.words.len().to_u32() }
+
+priv fn branch_word(from: u64, to: u64) -> u32 { 0x1400_0000 | (to.wrapping_sub(from) >> 2 & 0x3ff_ffff).to_u32() }
+
+priv fn word_bytes(word: u32) -> Vec<u8> { [(word & 0xff).to_u8(), (word >> 8 & 0xff).to_u8(), (word >> 16 & 0xff).to_u8(), (word >> 24).to_u8()] }
+
+pub fn nothing(platform: Platform) -> Vec<u8> { if platform == .Arm64 { word_bytes(NOTHING) } else { [0x0f, 0x1f, 0x44, 0x00, 0x00] } }
+
+pub fn detour(platform: Platform, from: u64, to: u64) -> Vec<u8> {
+  if platform == .Arm64 { return word_bytes(branch_word(from, to)) }
+  let distance = to.wrapping_sub(from).wrapping_sub(5)
+  [0xe9, (distance & 0xff).to_u8(), (distance >> 8 & 0xff).to_u8(), (distance >> 16 & 0xff).to_u8(), (distance >> 24 & 0xff).to_u8()]
+}
+
+pub fn Assembler.place(a: Assembler, word: u64) -> u64 { if a.platform == .Arm64 { word * 4 } else { a.lowered.starts[word].to_u64() } }
+
 pub fn Assembler.finish(mut a: Assembler) -> bool {
+  if a.platform != .Arm64 {
+    let .Some(lowered) = lower(a) else { return false }
+    a.lowered = lowered
+    return true
+  }
   for fixup in a.fixups {
     let distance = a.labels[fixup.label.to_u64()].to_i64() - fixup.at.to_i64()
     if fixup.wide {
@@ -122,6 +215,7 @@ pub fn Assembler.finish(mut a: Assembler) -> bool {
 }
 
 pub fn Assembler.bytes(a: Assembler) -> Vec<u8> {
+  if a.platform != .Arm64 { return a.lowered.bytes.clone() }
   let bytes = Vec.with_capacity<u8>(a.words.len() * 4)
   for word in a.words {
     for i in 0u32..4 { bytes.push((word >> (i * 8) & 0xff).to_u8()) }

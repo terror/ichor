@@ -143,11 +143,9 @@ priv fn strike(mut vm: Vm, code: u64) needs { Machine } {
   if vm.tiers[code].attempts < MOST_ATTEMPTS { watch(mut vm, code) }
 }
 
-priv fn word_bytes(word: u32) -> [u8; 4] { [(word & 0xff).to_u8(), (word >> 8 & 0xff).to_u8(), (word >> 16 & 0xff).to_u8(), (word >> 24).to_u8()] }
-
 priv fn discard(mut vm: Vm, code: u64) needs { Machine } {
   for patch in vm.tiers[code].patches {
-    if patch.branch { Machine.install(patch.original, word_bytes(NOTHING)) } else { vm.addresses[patch.pc] = patch.original }
+    if patch.branch { Machine.install(patch.original, ichor.jit.nothing(Machine.platform())) } else { vm.addresses[patch.pc] = patch.original }
   }
   vm.tiers[code].patches.clear()
   vm.tiers[code].optimized = false
@@ -160,7 +158,7 @@ priv fn promote(mut vm: Vm, code: u64) needs { Machine } {
   vm.tiers[code].strikes = 0
   let start = vm.code_start + vm.code_used
   let first = vm.program.codes[code].entry.to_u64()
-  if optimize(vm, code, start) is .Some(optimized) {
+  if optimize(vm, code, start, Machine.platform()) is .Some(optimized) {
     if vm.code_used + optimized.code.len() > CODE_BYTES { return }
     Machine.install(start, optimized.code)
     vm.code_used += optimized.code.len()
@@ -172,7 +170,7 @@ priv fn promote(mut vm: Vm, code: u64) needs { Machine } {
     }
     for head in optimized.heads {
       let original = vm.originals[code][head.pc - first]
-      Machine.install(original, word_bytes(0x1400_0000 | ((start + head.offset).wrapping_sub(original) >> 2 & 0x3ff_ffff).to_u32()))
+      Machine.install(original, ichor.jit.detour(Machine.platform(), original, start + head.offset))
       patches.push(Patch { pc: head.pc, original, branch: true })
     }
     vm.tiers[code].patches = patches

@@ -1,0 +1,71 @@
+namespace ichor.jit
+
+@repr(u8)
+@derive(Copy, Eq)
+pub enum Platform { Arm64, Unix, Windows }
+
+pub struct Convention {
+  arguments: [u32; 6]
+  registers: u32
+  saved: [u32; 8]
+  saves: u32
+  vectors: u32
+  shadow: i32
+  homes: u32
+}
+
+priv const SLOT_BYTES: i32 = 128
+priv const ARGUMENT_BYTES: i32 = 64
+priv const FIRST_SAVED_VECTOR: u32 = 6
+priv const COMPUTE_FRAME: i32 = 56
+
+priv fn convention(platform: Platform) -> Convention {
+  if platform == .Windows {
+    Convention { arguments: [RCX, RDX, 8, 9, 0, 0], registers: 4, saved: [RBX, RBP, 12, 13, 14, 15, RSI, RDI], saves: 8, vectors: 10, shadow: 32, homes: 0 }
+  } else {
+    Convention { arguments: [RDI, RSI, RDX, RCX, 8, 9], registers: 6, saved: [RBX, RBP, 12, 13, 14, 15, 0, 0], saves: 6, vectors: 0, shadow: 0, homes: 6 }
+  }
+}
+
+pub fn Convention.frame(c: Convention) -> i32 {
+  let bytes = SLOT_BYTES + ARGUMENT_BYTES + c.vectors.to_i32() * 16
+  if (bytes + c.saves.to_i32() * 8 + 8) % 16 == 0 { bytes } else { bytes + 8 }
+}
+
+pub fn Convention.source(c: Convention, index: u32) -> Operand {
+  if index < c.registers { return Operand.at(RSP, SLOT_BYTES + index.to_i32() * 8) }
+  Operand.at(RSP, c.frame() + c.saves.to_i32() * 8 + 8 + (index - c.homes).to_i32() * 8)
+}
+
+pub fn Encoder.save_vectors(mut e: Encoder, c: Convention, restores: bool) {
+  for k in 0..c.vectors { e.vector(if restores { 0x110 } else { 0x111 }, false, FIRST_SAVED_VECTOR + k, 0, Operand.at(RSP, SLOT_BYTES + ARGUMENT_BYTES + k.to_i32() * 16)) }
+}
+
+pub fn Encoder.prologue(mut e: Encoder, c: Convention, count: u32) {
+  for k in 0..c.saves { e.push(c.saved[k.to_u64()]) }
+  e.arithmetic(SUBTRACT_GROUP, true, Operand.of(RSP), c.frame())
+  e.save_vectors(c, false)
+  for k in 0..std.num.min(count, c.registers) { e.instruction(MOVE_INTO, true, c.arguments[k.to_u64()], c.source(k)) }
+}
+
+pub fn Encoder.epilogue(mut e: Encoder, c: Convention) {
+  e.save_vectors(c, true)
+  e.arithmetic(ADD_GROUP, true, Operand.of(RSP), c.frame())
+  for back in 0..c.saves { e.pop(c.saved[(c.saves - 1 - back).to_u64()]) }
+  e.byte(0xc3)
+}
+
+pub fn Encoder.compute(mut e: Encoder, c: Convention, magic: u64, address: u64) {
+  let kept: [u32; 3] = [RSI, 10, 11]
+  e.arithmetic(SUBTRACT_GROUP, true, Operand.of(RSP), COMPUTE_FRAME)
+  for k in 0..kept.len() { e.instruction(MOVE_INTO, true, kept[k], Operand.at(RSP, 32 + k.to_i32() * 8)) }
+  if c.shadow > 0 {
+    e.vector(COPY_VECTOR, false, 2, 0, Operand.of(1))
+    e.vector(COPY_VECTOR, false, 1, 0, Operand.of(0))
+  }
+  e.constant(c.arguments[0], magic)
+  e.constant(RAX, address)
+  e.instruction(GROUP_INDIRECT, false, 2, Operand.of(RAX))
+  for k in 0..kept.len() { e.instruction(MOVE_FROM, true, kept[k], Operand.at(RSP, 32 + k.to_i32() * 8)) }
+  e.arithmetic(ADD_GROUP, true, Operand.of(RSP), COMPUTE_FRAME)
+}

@@ -1,0 +1,152 @@
+namespace ichor.jit
+
+priv fn places() -> Vec<Place> {
+  let places: Vec<Place> = Vec.filled(31, Place.Unused)
+  let held: [(u64, u32); 4] = [(0, 3), (1, 1), (3, 6), (8, 7)]
+  for (register, physical) in held { places[register] = .Register(physical) }
+  places[2] = .Fixed { slot: 0, value: 0xfffa_0000_0000_0000 }
+  places[7] = .Constant(0xfff9)
+  places[10] = .Slot(2)
+  places
+}
+
+test "words become x86-64 instructions" {
+  {
+    let a = Assembler.new(.Unix, places())
+    let start = a.label()
+    a.bind(start)
+    a.immediate(0xf940_0000, 8, 0, 2)
+    assert a.finish()
+    assert a.bytes() == [0x48, 0x8b, 0x7b, 0x10]
+  }
+  {
+    let a = Assembler.new(.Unix, places())
+    let start = a.label()
+    a.bind(start)
+    a.three(0x8b00_0c00, 8, 10, 1)
+    assert a.finish()
+    assert a.bytes() == [0x48, 0x8b, 0x44, 0x24, 0x18, 0x48, 0x8d, 0x3c, 0xc8]
+  }
+  {
+    let a = Assembler.new(.Unix, places())
+    let start = a.label()
+    a.bind(start)
+    a.three(0xaa00_0000, 8, 1, 2)
+    assert a.finish()
+    assert a.bytes() == [0x48, 0x89, 0xcf, 0x48, 0x0b, 0x7c, 0x24, 0x08]
+  }
+  {
+    let a = Assembler.new(.Unix, places())
+    let start = a.label()
+    a.bind(start)
+    a.two(0xd370_fc00, 8, 10)
+    assert a.finish()
+    assert a.bytes() == [0x0f, 0xb7, 0x7c, 0x24, 0x1e]
+  }
+  {
+    let a = Assembler.new(.Unix, places())
+    let start = a.label()
+    a.bind(start)
+    a.immediate(0x9100_0000, 8, 2, 3)
+    assert a.finish()
+    assert a.bytes() == [0x48, 0xbf, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfa, 0xff]
+  }
+  {
+    let a = Assembler.new(.Unix, places())
+    let start = a.label()
+    a.bind(start)
+    a.immediate(0xd100_0000, 10, 10, 1)
+    assert a.finish()
+    assert a.bytes() == [0x48, 0x83, 0x6c, 0x24, 0x18, 0x01]
+  }
+  {
+    let a = Assembler.new(.Unix, places())
+    let start = a.label()
+    a.bind(start)
+    a.load(8, 0xfffe_0000_0000_0002)
+    assert a.finish()
+    assert a.bytes() == [0x48, 0xbf, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfe, 0xff]
+  }
+  {
+    let a = Assembler.new(.Unix, places())
+    let start = a.label()
+    a.bind(start)
+    a.three(0xf820_7800, 10, 0, 1)
+    assert a.finish()
+    assert a.bytes() == [0x48, 0x8b, 0x54, 0x24, 0x18, 0x48, 0x89, 0x14, 0xcb]
+  }
+  {
+    let a = Assembler.new(.Unix, places())
+    let start = a.label()
+    a.bind(start)
+    a.three(0x1ac0_0800, 8, 1, 3)
+    assert a.finish()
+    assert a.bytes() == [0xb8, 0x00, 0x00, 0x00, 0x00, 0x83, 0xfe, 0x00, 0x74, 0x07, 0x48, 0x89, 0xc8, 0x33, 0xd2, 0xf7, 0xf6, 0x89, 0xc7]
+  }
+  {
+    let a = Assembler.new(.Unix, places())
+    let start = a.label()
+    a.bind(start)
+    a.three(0x6b00_001f, 0, 1, 7)
+    a.branch(.Lower, start)
+    assert a.finish()
+    assert a.bytes() == [0x81, 0xf9, 0xf9, 0xff, 0x00, 0x00, 0x72, 0xf8]
+  }
+  {
+    let a = Assembler.new(.Unix, places())
+    let start = a.label()
+    a.bind(start)
+    a.three(0x1e60_2000, 0, 0, 1)
+    a.branch(.Equal, start)
+    assert a.finish()
+    assert a.bytes() == [0xc5, 0xf9, 0x2e, 0xc1, 0x7a, 0x02, 0x74, 0xf8]
+  }
+  {
+    let a = Assembler.new(.Unix, places())
+    let start = a.label()
+    a.bind(start)
+    a.three(0x1e60_2000, 0, 0, 1)
+    a.branch(.NotEqual, start)
+    assert a.finish()
+    assert a.bytes() == [0xc5, 0xf9, 0x2e, 0xc1, 0x7a, 0xfa, 0x75, 0xf8]
+  }
+  {
+    let a = Assembler.new(.Unix, places())
+    let start = a.label()
+    a.bind(start)
+    a.three(0x1e60_2000, 0, 0, 1)
+    a.branch(.Minus, start)
+    assert a.finish()
+    assert a.bytes() == [0xc5, 0xf9, 0x2e, 0xc8, 0x77, 0xfa]
+  }
+  {
+    let a = Assembler.new(.Unix, places())
+    let start = a.label()
+    a.bind(start)
+    a.branch_zero(10, start)
+    assert a.finish()
+    assert a.bytes() == [0x48, 0x83, 0x7c, 0x24, 0x18, 0x00, 0x74, 0xf8]
+  }
+  {
+    let a = Assembler.new(.Unix, places())
+    let start = a.label()
+    a.bind(start)
+    a.emit(NOTHING)
+    assert a.finish()
+    assert a.bytes() == [0x0f, 0x1f, 0x44, 0x00, 0x00]
+  }
+  {
+    let a = Assembler.new(.Unix, places())
+    let start = a.label()
+    a.bind(start)
+    a.emit(0xd65f_03c0)
+    assert a.finish()
+    assert a.bytes() == [0xc3]
+  }
+}
+
+test "unknown words are refused" {
+  let a = Assembler.new(.Unix, places())
+  a.emit(0xffff_ffff)
+  assert !a.finish()
+}

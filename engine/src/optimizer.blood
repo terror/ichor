@@ -98,7 +98,6 @@ priv struct Optimizer {
   outs: Vec<u64> = []
   epoch: u64 = 0
   end: u64
-  origin: u64
   instructions: Vec<Instruction>
   sights: Vec<Sight>
   variants: Vec<Vec<Cache>>
@@ -335,8 +334,8 @@ pub fn Optimizer.assign_homes(mut o: Optimizer) {
       if sight.result & SAW_DOUBLE != 0 { real[i.a.to_u64()] += weight }
     }
   }
-  o.m.homes = o.color(whole, [21, 22, 23, 24, 25, 29, 30])
-  o.m.reals = o.color(real, [4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31])
+  o.m.homes = o.color(whole, homes_of(o.m.a.platform))
+  o.m.reals = o.color(real, reals_of(o.m.a.platform))
 }
 
 pub fn Optimizer.color(o: Optimizer, weights: Vec<u64>, homes: [u32]) -> Vec<u32> {
@@ -392,8 +391,10 @@ pub fn Builder.spill(mut m: Builder, place: u64, state: u8, box: ichor.jit.Label
   if state & UNSAVED == 0 { return }
   if state & KIND_BITS == IN_INTEGER { m.a.three(COMBINE, 8, m.homes[place], INTEGER_BITS) } else {
     m.a.two(COPY_DOUBLE, 0, m.reals[place])
-    m.a.emit(0x1000_0043)
+    let after = m.a.label()
+    m.a.address(3, after)
     m.a.jump(box)
+    m.a.bind(after)
   }
   m.write(8, place.to_u16())
 }
@@ -431,11 +432,10 @@ pub fn Optimizer.settle(mut o: Optimizer, place: u16, state: u8) {
 }
 
 pub fn Optimizer.restore_fixed(mut o: Optimizer) {
-  o.m.a.immediate(LOAD, TARGETS, CONTEXT, TABLE_TARGETS)
-  o.m.a.immediate(LOAD, ADDRESSES, CONTEXT, TABLE_ADDRESSES)
-  o.m.a.immediate(LOAD, STACK_START, CONTEXT, CONTEXT_STACK_START)
-  o.m.a.immediate(LOAD, STACK_LIMIT, CONTEXT, CONTEXT_STACK_LIMIT)
-  o.m.a.immediate(LOAD, RECORD_LIMIT, CONTEXT, CONTEXT_RECORD_LIMIT)
+  let homes = homes_of(o.m.a.platform)
+  for (register, slot) in [(TARGETS, TABLE_TARGETS), (ADDRESSES, TABLE_ADDRESSES), (STACK_START, CONTEXT_STACK_START), (STACK_LIMIT, CONTEXT_STACK_LIMIT), (RECORD_LIMIT, CONTEXT_RECORD_LIMIT)] {
+    if homes.contains(register) { o.m.a.immediate(LOAD, register, CONTEXT, slot) }
+  }
 }
 
 pub fn Optimizer.unbox(mut o: Optimizer, place: u16, kind: u8, exit: ichor.jit.Label) {
@@ -1224,7 +1224,7 @@ pub fn Optimizer.special(mut o: Optimizer, program: Program, i: Instruction) -> 
   }
 }
 
-pub fn Optimizer.land(mut o: Optimizer) { o.landings.push(Entry { pc: o.m.pc + 1, offset: o.m.a.words.len() * 4 }) }
+pub fn Optimizer.land(mut o: Optimizer) { o.landings.push(Entry { pc: o.m.pc + 1, offset: o.m.a.words.len() }) }
 
 pub fn Optimizer.general(mut o: Optimizer, program: Program, i: Instruction) {
   if reads(program, o.m.code.to_u64(), i) is .Some(places) {
@@ -1484,11 +1484,6 @@ pub fn Optimizer.build_frames(mut o: Optimizer, scope: u64) {
   o.m.offset(FRAME, FRAME, o.scopes[scope].offset.to_u32() * 8)
 }
 
-pub fn Optimizer.jump_away(mut o: Optimizer, address: u64) {
-  let here = o.origin + o.m.a.words.len() * 4
-  o.m.a.emit(0x1400_0000 | (address.wrapping_sub(here) >> 2 & 0x3ff_ffff).to_u32())
-}
-
 pub fn Optimizer.leave_scope(mut o: Optimizer, scope: u64) {
   o.flush_live()
   o.build_frames(scope)
@@ -1497,7 +1492,7 @@ pub fn Optimizer.leave_scope(mut o: Optimizer, scope: u64) {
   if at < o.scopes[scope].addresses.len() {
     let address = o.scopes[scope].addresses[at]
     o.restore_fixed()
-    o.jump_away(address)
+    o.m.a.away(address)
   } else {
     o.m.leave(place.to_u32())
   }
@@ -1577,7 +1572,9 @@ pub fn Optimizer.settle_pending(mut o: Optimizer, next: u64) {
 }
 
 pub fn Optimizer.generate(mut o: Optimizer, program: Program) {
-  o.m.a = ichor.jit.Assembler.new()
+  let origin = o.m.a.origin
+  o.m.a = ichor.jit.Assembler.new(o.m.a.platform, value_registers())
+  o.m.a.origin = origin
   o.m.labels.clear()
   o.m.exits.clear()
   o.m.snapshots.clear()
@@ -1626,7 +1623,7 @@ pub fn Optimizer.generate(mut o: Optimizer, program: Program) {
     let start = o.blocks[b].start
     if start >= o.end { continue }
     let refusal = o.m.a.label()
-    o.heads.push(Entry { pc: start, offset: o.m.a.words.len() * 4 })
+    o.heads.push(Entry { pc: start, offset: o.m.a.words.len() })
     o.forget()
     o.refusal = .Some(refusal)
     o.convert(start)
@@ -1634,8 +1631,8 @@ pub fn Optimizer.generate(mut o: Optimizer, program: Program) {
     o.m.a.jump(o.m.at(start))
     o.m.a.bind(refusal)
     o.restore_fixed()
-    let away = o.addresses[start - o.m.first] + 4
-    o.jump_away(away)
+    let away = o.addresses[start - o.m.first] + ichor.jit.nothing(o.m.a.platform).len()
+    o.m.a.away(away)
   }
   let outs = o.outs.clone()
   for call in outs {
@@ -1643,7 +1640,7 @@ pub fn Optimizer.generate(mut o: Optimizer, program: Program) {
     o.forget()
     let block = o.block_of[call + 1 - o.m.first].to_u64()
     if !o.blocks[block].reached { o.join(call + 1) }
-    o.landings.push(Entry { pc: call + 1, offset: o.m.a.words.len() * 4 })
+    o.landings.push(Entry { pc: call + 1, offset: o.m.a.words.len() })
     o.convert(call + 1)
     o.m.a.jump(o.m.at(call + 1))
   }
@@ -1668,12 +1665,16 @@ pub fn Optimizer.generate(mut o: Optimizer, program: Program) {
   }
 }
 
-priv fn optimize(vm: Vm, code: u64, origin: u64) -> Option<Optimized> {
+priv fn placed(a: ichor.jit.Assembler, entries: Vec<Entry>) -> Vec<Entry> { Vec.from_fn(entries.len(), |i| Entry { pc: entries[i].pc, offset: a.place(entries[i].offset) }) }
+
+priv fn optimize(vm: Vm, code: u64, origin: u64, platform: ichor.jit.Platform) -> Option<Optimized> {
   let source: view Code = vm.program.codes[code]
   let first = source.entry.to_u64()
   let end = first + source.size.to_u64()
   if source.size == 0 || source.size > LARGEST_OPTIMIZED || source.registers > MOST_REGISTERS || source.generator || source.asynchronous { return .None }
-  let m = Builder { first, code: code.to_u32(), registers: source.registers, keys: source.keys.to_u64(), length: vm.names.length, call: vm.names.call, apply: vm.names.apply, plain: source.simple, optimizing: true }
+  let a = ichor.jit.Assembler.new(platform, value_registers())
+  a.origin = origin
+  let m = Builder { a, first, code: code.to_u32(), registers: source.registers, keys: source.keys.to_u64(), length: vm.names.length, call: vm.names.call, apply: vm.names.apply, plain: source.simple, optimizing: true }
   let box = m.a.label()
   let host = Scope { code, keys: source.keys.to_u64(), start: first, entry: first, registers: source.registers.to_u64() }
   let count = end - first
@@ -1685,7 +1686,6 @@ priv fn optimize(vm: Vm, code: u64, origin: u64) -> Option<Optimized> {
     entered: Vec.filled(count, NOWHERE),
     epoch: vm.heap.epoch,
     end,
-    origin,
     instructions: vm.program.instructions[first..end].to_vec(),
     sights: vm.sights[first..end].to_vec(),
     variants: Vec.from_fn(count, |at| variants_at(vm, first + at)),
@@ -1714,7 +1714,7 @@ priv fn optimize(vm: Vm, code: u64, origin: u64) -> Option<Optimized> {
     o.generate(vm.program)
     if !o.changed {
       if !o.m.a.finish() { return .None }
-      return .Some(Optimized { code: o.m.a.bytes(), heads: o.heads.clone(), landings: o.landings.clone() })
+      return .Some(Optimized { code: o.m.a.bytes(), heads: placed(o.m.a, o.heads), landings: placed(o.m.a, o.landings) })
     }
   }
   .None

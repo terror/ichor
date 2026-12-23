@@ -1,0 +1,62 @@
+namespace ichor
+
+priv const ALL_HOMES: [u32; 7] = [21, 22, 23, 24, 25, 29, 30]
+priv const ALL_REALS: [u32; 20] = [4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+priv const FEW_HOMES: [u32; 5] = [29, 30, 18, 25, 24]
+priv const FEW_REALS: [u32; 11] = [4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22]
+
+priv fn homes_of(platform: ichor.jit.Platform) -> Vec<u32> { if platform == .Arm64 { ALL_HOMES[..].to_vec() } else { FEW_HOMES[..].to_vec() } }
+
+priv fn reals_of(platform: ichor.jit.Platform) -> Vec<u32> { if platform == .Arm64 { ALL_REALS[..].to_vec() } else { FEW_REALS[..].to_vec() } }
+
+priv fn value_registers() -> Vec<ichor.jit.Place> {
+  [
+    .Register(3),
+    .Register(1),
+    .Fixed { slot: 0, value: UNDEFINED.bits },
+    .Register(6),
+    .Register(11),
+    .Fixed { slot: 1, value: HOLE.bits },
+    .Register(14),
+    .Constant(TAG_CELL),
+    .Register(7),
+    .Register(5),
+    .Slot(2),
+    .Slot(3),
+    .Constant(TAG_INTEGER),
+    .Fixed { slot: 4, value: TAG_INTEGER << 48 },
+    .Constant(TAG_OBJECT),
+    .Constant(OBJECT_SIZE),
+    .Register(8),
+    .Register(9),
+    .Slot(5),
+    .Register(15),
+    .Slot(6),
+    .Slot(7),
+    .Slot(8),
+    .Slot(9),
+    .Slot(10),
+    .Slot(11),
+    .Slot(12),
+    .Slot(13),
+    .Register(10),
+    .Register(12),
+    .Register(13),
+  ]
+}
+
+priv fn entry_registers() -> Vec<ichor.jit.Place> {
+  let places = value_registers()
+  places[SPECIAL_BITS.to_u64()] = .Slot(0)
+  places[HOLES.to_u64()] = .Slot(1)
+  places
+}
+
+priv fn search_registers() -> Vec<ichor.jit.Place> {
+  let places: Vec<ichor.jit.Place> = Vec.filled(31, ichor.jit.Place.Unused)
+  let held: [(u64, u32); 13] = [(1, 3), (3, 12), (5, 7), (6, 14), (7, 6), (8, 1), (9, 8), (10, 9), (11, 5), (14, 13), (15, 10), (16, 11), (17, 15)]
+  for (register, physical) in held { places[register] = .Register(physical) }
+  let spilled: [u64; 3] = [0, 4, 12]
+  for k in 0..spilled.len() { places[spilled[k]] = .Slot(k.to_u32()) }
+  places
+}

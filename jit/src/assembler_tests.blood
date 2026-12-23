@@ -1,7 +1,7 @@
 namespace ichor.jit
 
 test "words and branches are encoded" {
-  let a = Assembler {}
+  let a = Assembler.new(.Arm64, [])
   let start = a.label()
   let end = a.label()
   a.bind(start)
