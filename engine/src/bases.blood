@@ -153,6 +153,7 @@ priv fn decode_text(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let hex = call.magic & 1 == 1
   let writes = call.magic & 2 == 2
   if writes { check_bytes(mut vm, call, if hex { "Uint8Array.prototype.setFromHex" } else { "Uint8Array.prototype.setFromBase64" })? }
+  if writes { check_mutable(mut vm, call.receiver)? }
   let source = argument(vm, call, 0)
   if !source.is_string() { fail type_error(mut vm, "Input must be a string") }
   let options = argument(vm, call, 1)

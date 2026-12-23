@@ -48,7 +48,7 @@ priv struct Outcome {
 
 priv struct Suite {
   harness: Map<str, str>
-  fixtures: Map<str, str>
+  fixtures: Map<str, Vec<u8>>
 }
 
 priv fn load_modules(mut vm: ichor.Vm, suite: Suite) {
@@ -128,8 +128,8 @@ pub fn check_execution(path: str, source: str, suite: Suite) -> Verdict {
 }
 
 test "execution verdicts" {
-  let fixtures = Map<str, str>.new()
-  fixtures.insert("foo/baz.js", "export default 'bar'")
+  let fixtures = Map<str, Vec<u8>>.new()
+  fixtures.insert("foo/baz.js", std.bytes.of_str("export default 'bar'"))
   let suite = Suite { harness: Map.new(), fixtures }
   assert check_execution("foo/bar.js", "foo", suite) is .Fail(_)
   assert check_execution("foo/bar.js", "var foo", suite) is .Pass

@@ -279,9 +279,12 @@ priv fn iterator_accessor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   if call.magic % 2 == 0 { return if tagged { vm.heap.string("Iterator") } else { vm.realm.iterator_constructor } }
   let this = call.receiver
   require_object(mut vm, this, "Iterator.prototype setter")?
-  if this == vm.realm.iterator { fail type_error(mut vm, "Cannot assign to this property") }
-  let key = if tagged { Key.symbol(SYMBOL_TO_STRING_TAG) } else { vm.names.constructor }
-  let value = argument(vm, call, 0)
-  if has_own(mut vm, this, key)? { set(mut vm, this, key, value, true)? } else { define_value(mut vm, this, key, value)? }
+  let home = vm.realm.iterator
+  set_beneath(mut vm, this, home, if tagged { Key.symbol(SYMBOL_TO_STRING_TAG) } else { vm.names.constructor }, argument(vm, call, 0))?
   UNDEFINED
+}
+
+priv fn set_beneath(mut vm: Vm, this: Value, home: Value, key: Key, value: Value) fails { Throw } {
+  if this == home { fail type_error(mut vm, "Cannot assign to this property") }
+  if has_own(mut vm, this, key)? { set(mut vm, this, key, value, true)? } else { define_value(mut vm, this, key, value)? }
 }

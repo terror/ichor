@@ -137,6 +137,7 @@ priv fn escape_pattern(mut vm: Vm, call: Call) -> Value fails { Throw } {
 priv fn recompile(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let this = call.receiver
   if kind_of(vm, this) != .RegExp { fail incompatible(mut vm, "RegExp.prototype.compile", this) }
+  if vm.heap.objects[this.id().to_u64()].inner != vm.realm.regexp { fail type_error(mut vm, "RegExp.prototype.compile called on a regular expression from a subclass or another realm") }
   let pattern = argument(vm, call, 0)
   let flags = argument(vm, call, 1)
   let copied = kind_of(vm, pattern) == .RegExp

@@ -275,9 +275,13 @@ pub struct Import {
   pub whole: bool
 }
 
+@repr(u8)
+@derive(Copy, Eq)
+pub enum ModuleType { Script, Json, Text, Bytes }
+
 pub struct ImportRequest {
   pub specifier: Vec<u8>
-  pub json: bool
+  pub kind: ModuleType
   pub unknown: str
 }
 

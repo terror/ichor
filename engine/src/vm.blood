@@ -176,6 +176,7 @@ pub struct Vm {
   priv realm: Realm
   priv names: Names
   priv realms: Vec<Realm>
+  priv matches: Vec<LegacyMatch>
   priv current: u32 = 0
   priv undetectable: Value = HOLE
   priv registry: Map<u32, u32>

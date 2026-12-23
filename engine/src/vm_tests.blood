@@ -31,7 +31,7 @@ priv fn text_of(lines: Vec<Line>) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 92] = [
+  let cases: [(str, str); 98] = [
     ("console.log('foo', 1 + 2, [1, 'bar'], { baz: null })", "foo 3 [ 1, 'bar' ] { baz: null }"),
     ("let n = 0; for (let i = 0; i < 5; i++) { if (i === 3) continue; n += i } console.log(n)", "7"),
     ("const f = []; for (let i = 0; i < 3; i++) f.push(() => i); console.log(f.map((g) => g()))", "[ 0, 1, 2 ]"),
@@ -123,19 +123,26 @@ test "programs" {
     ("const foo = new Set([1, 2]), bar = []; foo.difference({ size: 3, has(v) { foo.clear(); bar.push(v) }, keys() {} }); console.log(bar)", "[ 1, 2 ]"),
     ("console.log('\\u0277'.toUpperCase() === '\\u0277', 'ÿ'.toUpperCase())", "true Ÿ"),
     ("for (const foo of ['for (a => 0 in 1;;) b', 'async aw\\\\u0061it => 1']) { try { new Function(foo) } catch (error) { console.log(error.name) } }", "SyntaxError\nSyntaxError"),
+    ("Promise.allKeyed({ foo: 1, bar: Promise.resolve(2) }).then((v) => console.log(v.foo, v.bar, Object.getPrototypeOf(v))); Promise.allSettledKeyed({ foo: Promise.reject(1) }).then((v) => console.log(v.foo)); Promise.allKeyed(1).catch((e) => console.log(e.message))", "Promise.allKeyed requires an object\n1 2 null\n{ status: 'rejected', reason: 1 }"),
+    ("console.log(['foo', null, 'bar'].values().join('-'))", "foo--bar"),
+    ("const foo = new TypeError('foo'); console.log(Object.hasOwn(foo, 'stack'), foo.stack); foo.stack = 'bar'; console.log(foo.stack); try { foo.stack = 1; Error.prototype.stack = 'baz' } catch (error) { console.log(error.message) }", "false     at 1:13\nbar\nCannot assign to this property"),
+    ("/(f)(o)o/.exec('foo bar'); console.log(RegExp.$$1, RegExp.lastMatch, RegExp.lastParen, RegExp.leftContext, RegExp.rightContext, RegExp.input); class Foo extends RegExp {} new Foo('o').exec('foo'); try { RegExp.$$1 } catch (error) { console.log(error.message) }", "f foo o   bar foo bar\nRegExp legacy properties do not cover the last match"),
+    ("const foo = new Uint8Array([1, 2]).buffer.transferToImmutable(), bar = new Uint8Array(foo); bar[0] = 3; console.log(bar, foo.immutable, Object.isFrozen(Object.freeze(bar)), foo.sliceToImmutable(1).byteLength); for (const f of [() => bar.fill(1), () => foo.transfer(), () => new DataView(foo).setInt8(0, 1)]) { try { f() } catch (error) { console.log(error.message) } }", "Uint8Array(2) [ 1, 2 ] true true 1\nCannot modify an immutable ArrayBuffer\nCannot transfer an immutable ArrayBuffer\nCannot modify an immutable ArrayBuffer"),
+    ("console.log(/\\Ab/mu.test('a\\nb'), /a\\z/mu.test('a\\nb'), /a\\Z/u.test('a\\r\\n'), /a\\Z/u.test('a\\nb'))", "false false true false"),
     ("let x; let x", "SyntaxError: `x` has already been declared"),
   ]
   for case in cases { assert printed(case.0) == case.1 }
 }
 
 test "modules" {
-  let cases: [([str; 3], str); 6] = [
+  let cases: [([str; 3], str); 7] = [
     (["import foo, { bar as baz, set } from '1'; import * as ns from '1'; console.log(foo, baz, ns); set(2); console.log(baz, Reflect.deleteProperty(ns, 'bar'), Reflect.set(ns, 'bar', 1))", "export let bar = 1; export default () => bar; export function set(x) { bar = x }", ""], "[Function: default] 1 [Module: null prototype] {\n  bar: 1,\n  default: [Function: default],\n  set: [Function: set]\n}\n2 false false"),
     (["console.log(foo(), typeof bar); import { foo } from '1'; import { bar } from '2'; export { foo as f }", "import { f } from '0'; export function foo() { return 'foo' } console.log(f === foo)", "await null; console.log('bar'); export const bar = 1"], "true\nbar\nfoo number"),
     (["import { foo } from '1'", "export * from '0'", ""], "Uncaught SyntaxError: The requested module '1' does not provide an export named 'foo'"),
     (["import('1').then((x) => console.log(x.default, import.meta.url)); import('3').catch((e) => console.log(e.message)); import('2').catch((e) => console.log(e))", "export default class {}", "import '1'; throw 'foo'"], "foo\n[class default] 0\nfoo"),
     (["import { foo } from '1'; console.log(foo)", "import '0'; export let foo = bar; import { bar } from '2'", "import { foo } from '1'; export const bar = 'bar'; try { foo } catch (e) { console.log(e.message) }"], "Cannot access 'foo' before initialization\nbar"),
     (["import foo from '1' with { type: 'json' }; import { bar } from '2'; try { bar = 1 } catch (e) { console.log(foo, e.message) }", "{ \"foo\": [1] }", "export * from '0'; export var bar"], "{ foo: [ 1 ] } Assignment to constant variable."),
+    (["import foo from '1' with { type: 'text' }; import bar from '1' with { type: 'bytes' }; console.log(foo, bar, bar.buffer.immutable)", "foo", ""], "foo Uint8Array(3) [ 102, 111, 111 ] true"),
   ]
   for case in cases { assert ran(case.0[0], case.0) == case.1 }
 }

@@ -14,25 +14,16 @@ pub struct Metadata {
 
 pub fn Metadata.has(metadata: Metadata, flag: str) -> bool { metadata.flags.contains(flag) }
 
-priv const PROPOSALS: [str; 18] = [
+priv const PROPOSALS: [str; 9] = [
   "Intl.Era-monthcode",
   "Intl.Locale-info",
   "Intl.NumberFormat-v3",
-  "legacy-regexp",
   "ShadowRealm",
   "decorators",
   "source-phase-imports",
   "source-phase-imports-module-source",
   "import-defer",
   "export-defer",
-  "import-text",
-  "immutable-arraybuffer",
-  "import-bytes",
-  "nonextensible-applies-to-private",
-  "await-dictionary",
-  "error-stack-accessor",
-  "Iterator.prototype.join",
-  "regexp-buffer-boundaries",
 ]
 
 pub fn Metadata.is_proposal(metadata: Metadata) -> bool {

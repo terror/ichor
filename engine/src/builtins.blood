@@ -39,6 +39,8 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
       }
       UNDEFINED
     }
+    .ErrorStack => stack_accessor(mut vm, call)?
+    .LegacyMatch => legacy_match(mut vm, call)?
     .ArrayConstructor => array_constructor(mut vm, call)?
     .ArrayIsArray => Value.boolean(is_array(mut vm, argument(vm, call, 0))?)
     .Array => array_method(mut vm, call)?
@@ -220,6 +222,7 @@ priv fn function_text(mut vm: Vm, call: Call) -> Value fails { Throw } {
     }
   }
   let name = if vm.heap.objects[id].kind == .Bound { "" } else { function_name(mut vm, call.receiver) }
+  let name = if name.contains("&") || name.contains("+") || name.contains("`") || name.contains("'") { "" } else { name }
   vm.heap.string("function $name() { [native code] }")
 }
 
@@ -403,7 +406,7 @@ priv fn object_function(mut vm: Vm, call: Call) -> Value fails { Throw } {
     14 | 15 | 16 => {
       if target.is_object() {
         if !is_lockable(vm, target) { fail type_error(mut vm, "Cannot prevent extensions of a variable-length typed array") }
-        if call.magic != 14 && kind_of(vm, target) == .TypedArray && typed_length(vm, target) > 0 {
+        if call.magic != 14 && kind_of(vm, target) == .TypedArray && typed_length(vm, target) > 0 && !is_immutable(vm, target) {
           let _ = prevent_extensions(mut vm, target)?
           fail type_error(mut vm, if call.magic == 15 { "Cannot freeze array buffer views with elements" } else { "Cannot seal array buffer views with elements" })
         }

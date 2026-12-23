@@ -535,6 +535,10 @@ priv fn parse_escape(mut r: PatternParser) -> u32 fails { PatternError } {
     r.position += 1
     return single(mut r, if value == 'b' { .Boundary } else { .NotBoundary })
   }
+  if r.unicode && (value == 'A' || value == 'z' || value == 'Z') {
+    r.position += 2
+    return add_regex(mut r, RegexNode { kind: if value == 'A' { .Start } else { .End }, a: if value == 'Z' { 2 } else { 1 } })
+  }
   if value == 'k' && r.named {
     r.position += 2
     let name = parse_group_name(mut r)?

@@ -37,7 +37,7 @@ priv fn kind_of(vm: Vm, value: Value) -> ObjectKind {
 priv fn raw_slot(mut vm: Vm, object: u32, key: Key) -> Option<Slot> {
   let id = object.to_u64()
   if typed_key(mut vm, object, key) is .Some(index) {
-    return if index is .Some(index) { .Some(Slot { value: typed_get(mut vm, Value.object(object), index), flags: DEFAULT_FLAGS }) } else { .None }
+    return if index is .Some(index) { .Some(Slot { value: typed_get(mut vm, Value.object(object), index), flags: if is_immutable(vm, Value.object(object)) { ENUMERABLE } else { DEFAULT_FLAGS } }) } else { .None }
   }
   if vm.heap.own_property(object, key) is .Some(slot) { return .Some(slot) }
   match vm.heap.objects[id].kind {
@@ -208,6 +208,7 @@ priv fn set_on(mut vm: Vm, object: Value, key: Key, value: Value, receiver: Valu
     if traps(vm, id, key) { return proxy_set(mut vm, id, key, value, receiver)? }
     if vm.heap.objects[id.to_u64()].kind == .Namespace { return false }
     if typed_key(mut vm, id, key) is .Some(index) {
+      if is_immutable(vm, current) { return false }
       if current == receiver {
         let number = typed_value(mut vm, current, value)?
         let index = if key.is_index() { Option<u64>.Some(key.id().to_u64()) } else { index }

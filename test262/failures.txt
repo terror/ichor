@@ -476,4 +476,3 @@ intl402/supportedLocalesOf-taint-Array.js
 intl402/supportedLocalesOf-test-option-localeMatcher.js
 intl402/supportedLocalesOf-throws-if-element-not-string-or-object.js
 intl402/supportedLocalesOf-unicode-extensions-ignored.js
-staging/sm/statements/regress-642975.js

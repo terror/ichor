@@ -354,7 +354,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
               vm.heap.objects[id].elements.push(value)
               continue
             }
-            if vm.heap.objects[id].kind == .TypedArray && value.is_number() && !holds_big(view_of(vm, object).element) {
+            if vm.heap.objects[id].kind == .TypedArray && value.is_number() && !holds_big(view_of(vm, object).element) && !is_immutable(vm, object) {
               typed_put(mut vm, object, at, value)
               continue
             }
@@ -803,6 +803,7 @@ priv fn set_private(mut vm: Vm, object: Value, name: Value, value: Value) fails 
 priv fn define_private(mut vm: Vm, object: Value, name: Value, value: Value, kind: u8) fails { Throw } {
   let key = Key.symbol(name.id())
   let known = own_slot(mut vm, object.id(), key)?
+  if known is .None && !vm.heap.objects[object.id().to_u64()].extensible { fail type_error(mut vm, "Cannot add a private member to a non-extensible object") }
   if kind >= 2 {
     let getter = if kind == 2 { value } else { UNDEFINED }
     let setter = if kind == 3 { value } else { UNDEFINED }

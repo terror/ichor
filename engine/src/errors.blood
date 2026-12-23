@@ -22,9 +22,26 @@ priv fn new_error(mut vm: Vm, prototype: Value, message: Value) -> Value {
   let id = vm.heap.add_object(Object { kind: .Error, prototype })
   let stack = stack_trace(mut vm, 0)
   let stack = vm.heap.string(stack)
-  vm.heap.define(id, vm.names.stack, stack, HIDDEN_FLAGS)
+  vm.heap.objects[id.to_u64()].inner = stack
   if message != UNDEFINED { vm.heap.define(id, vm.names.message, message, HIDDEN_FLAGS) }
   Value.object(id)
+}
+
+priv fn error_stack(mut vm: Vm, value: Value) -> str {
+  let own = plain_text(mut vm, value, vm.names.stack)
+  if !own.is_empty() || kind_of(vm, value) != .Error { return own }
+  std.text.from_utf8_lossy(vm.heap.text(vm.heap.objects[value.id().to_u64()].inner))
+}
+
+priv fn stack_accessor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let this = call.receiver
+  if !this.is_object() { fail incompatible(mut vm, "Error.prototype.stack", this) }
+  if call.magic == 0 { return if kind_of(vm, this) == .Error { vm.heap.objects[this.id().to_u64()].inner } else { UNDEFINED } }
+  let value = argument(vm, call, 0)
+  if !value.is_string() { fail type_error(mut vm, "The stack of an error must be a string") }
+  let home = vm.realm.errors[0]
+  set_beneath(mut vm, this, home, vm.names.stack, value)?
+  UNDEFINED
 }
 
 priv fn throw_error(mut vm: Vm, kind: ErrorKind, message: str) -> Throw {

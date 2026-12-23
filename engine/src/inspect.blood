@@ -134,7 +134,7 @@ priv fn inspect_error(mut vm: Vm, value: Value) -> Shown {
   let message = plain_text(mut vm, value, vm.names.message)
   let head = if message.is_empty() { name } else { "$name: $message" }
   shown.add(.Error, if head.is_empty() { "Error" } else { head })
-  let stack = plain_text(mut vm, value, vm.names.stack)
+  let stack = error_stack(mut vm, value)
   if !stack.is_empty() { shown.add(.Muted, "\n$stack") }
   shown
 }

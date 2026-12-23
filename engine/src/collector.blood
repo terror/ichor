@@ -90,6 +90,10 @@ priv fn mark_roots(mut vm: Vm, mut m: Marker) {
   for i in 0..vm.heap.symbols.len() { trace(mut vm, mut m, vm.heap.symbols[i].description) }
   for binding in vm.realm.lexicals.values() { trace(mut vm, mut m, Value.cell(binding.cell)) }
   for key in vm.realm.lexicals.keys() { mark_key(mut vm, mut m, key) }
+  for i in 0..vm.matches.len() {
+    trace(mut vm, mut m, vm.matches[i].text)
+    trace(mut vm, mut m, vm.matches[i].input)
+  }
   for id in vm.registry.keys() { trace(mut vm, mut m, Value.string(id)) }
   let jobs: Vec<Job> = []
   while vm.jobs.pop_front() is .Some(job) { jobs.push(job) }

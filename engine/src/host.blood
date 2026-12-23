@@ -108,7 +108,7 @@ priv fn report(mut vm: Vm) {
 
 priv fn thrown_position(mut vm: Vm, error: Value) -> i64 {
   if !error.is_object() { return -1 }
-  let stack = plain_text(mut vm, error, vm.names.stack)
+  let stack = error_stack(mut vm, error)
   let digits: Vec<u8> = []
   let line: u64 = 0
   let column: u64 = 0

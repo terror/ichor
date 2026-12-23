@@ -1,6 +1,6 @@
 namespace ichor
 
-priv const COMBINATORS: [(str, u32); 4] = [("all", 1), ("allSettled", 1), ("any", 1), ("race", 1)]
+priv const COMBINATORS: [(str, u32); 6] = [("all", 1), ("allSettled", 1), ("any", 1), ("race", 1), ("allKeyed", 1), ("allSettledKeyed", 1)]
 
 priv fn full_capability(mut vm: Vm, constructor: Value) -> Capability fails { Throw } {
   let capability = new_capability(mut vm, constructor)?
@@ -26,7 +26,26 @@ priv fn call_method(mut vm: Vm, object: Value, key: Key, arguments: [Value]) -> 
   invoke(mut vm, method, object, arguments)?
 }
 
-priv fn combine(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
+priv fn next_entry(mut vm: Vm, base: u64) fails { Throw } {
+  let source = vm.stack[base + FIRST]
+  let keys = vm.stack[base + ITERATOR].id().to_u64()
+  for i in counter(vm, base + CURRENT)..vm.heap.objects[keys].elements.len() {
+    let name = vm.heap.objects[keys].elements[i]
+    let key = to_key(mut vm, name)?
+    if own_slot(mut vm, source.id(), key)? is .Some(slot) && slot.flags & ENUMERABLE != 0 {
+      vm.stack[base + RESULT] = get(mut vm, source, key)?
+      vm.stack[base + CURRENT] = Value.count(i + 1)
+      let found = vm.heap.objects[vm.stack[base + LIST].id().to_u64()].elements[4]
+      push_element(mut vm, found, name)
+      return
+    }
+  }
+  vm.stack[base + DONE] = TRUE
+}
+
+priv fn combine(mut vm: Vm, base: u64, magic: u8) -> Step fails { Throw } {
+  let keyed = magic >= 4
+  let kind = magic % 4
   let this = vm.stack[base + SELF]
   if vm.stack[base + STAGE] == Value.integer(0) {
     hold_capability(mut vm, base, this)?
@@ -35,7 +54,18 @@ priv fn combine(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
     vm.stack[base + CALLBACK] = resolve
     let values = new_array(mut vm, [])
     vm.stack[base + LIST] = new_array(mut vm, [values, Value.integer(1), vm.stack[base + LEFT], vm.stack[base + RIGHT]])
-    open_iterable(mut vm, base, vm.stack[base + FIRST])?
+    if keyed {
+      let source = vm.stack[base + FIRST]
+      if !source.is_object() { fail type_error(mut vm, "Promise.${COMBINATORS[magic.to_u64()].0} requires an object") }
+      let keys: Vec<Value> = []
+      for key in own_keys(mut vm, source.id())? { keys.push(key_value(mut vm, key)) }
+      vm.stack[base + ITERATOR] = new_array(mut vm, move keys)
+      vm.stack[base + CURRENT] = Value.integer(0)
+      let found = new_array(mut vm, [])
+      push_element(mut vm, vm.stack[base + LIST], found)
+    } else {
+      open_iterable(mut vm, base, vm.stack[base + FIRST])?
+    }
     vm.stack[base + INDEX] = Value.integer(0)
     vm.stack[base + STAGE] = Value.integer(1)
   }
@@ -47,13 +77,13 @@ priv fn combine(mut vm: Vm, base: u64, kind: u8) -> Step fails { Throw } {
       patience -= 1
       vm.stack[base + OPEN] = UNDEFINED
       vm.stack[base + STAGE] = Value.integer(2)
-      if !next_natively(mut vm, base)? { return .Next }
+      if keyed { next_entry(mut vm, base)? } else if !next_natively(mut vm, base)? { return .Next }
     }
     if vm.stack[base + DONE] == TRUE {
       if kind < 3 { count_down(mut vm, state, kind == 2)? }
       return finish(mut vm, vm.stack[base + OUTPUT])
     }
-    vm.stack[base + OPEN] = vm.stack[base + ITERATOR]
+    if !keyed { vm.stack[base + OPEN] = vm.stack[base + ITERATOR] }
     let index = counter(vm, base + INDEX)
     vm.stack[base + INDEX] = Value.count(index + 1)
     let next = invoke(mut vm, vm.stack[base + CALLBACK], this, [vm.stack[base + RESULT]])?
@@ -87,8 +117,18 @@ priv fn count_down(mut vm: Vm, state: Value, rejects: bool) fails { Throw } {
     vm.heap.define(error.id(), vm.names.errors, values, HIDDEN_FLAGS)
     let _ = invoke(mut vm, reject, UNDEFINED, [error])?
   } else {
-    let _ = invoke(mut vm, resolve, UNDEFINED, [values])?
+    let result = if vm.heap.objects[id].elements.len() > 4 { keyed_result(mut vm, values, vm.heap.objects[id].elements[4])? } else { values }
+    let _ = invoke(mut vm, resolve, UNDEFINED, [result])?
   }
+}
+
+priv fn keyed_result(mut vm: Vm, values: Value, keys: Value) -> Value fails { Throw } {
+  let result = new_object(mut vm, NULL)
+  for i in 0..vm.heap.objects[keys.id().to_u64()].elements.len() {
+    let key = to_key(mut vm, vm.heap.objects[keys.id().to_u64()].elements[i])?
+    vm.heap.define(result.id(), key, vm.heap.objects[values.id().to_u64()].elements[i], DEFAULT_FLAGS)
+  }
+  result
 }
 
 priv fn settle_element(mut vm: Vm, call: Call) -> Value fails { Throw } {

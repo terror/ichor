@@ -18,6 +18,7 @@ priv fn create_realm(mut vm: Vm) -> u32 {
   let previous = vm.current
   let id = vm.realms.len().to_u32()
   vm.realms.push(Realm { types: vm.realm.types.clone(), function_shape: vm.realm.function_shape, constructor_shape: vm.realm.constructor_shape })
+  vm.matches.push(LegacyMatch {})
   enter_realm(mut vm, id)
   build_globals(mut vm)
   let values = view_realm(vm.realm)

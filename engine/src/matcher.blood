@@ -12,6 +12,7 @@ priv enum RegexOp {
   End
   Boundary
   NotBoundary
+  LastLine
   Split
   Jump
   Save
@@ -137,8 +138,8 @@ priv fn regex_node(mut c: RegexCompiler, id: u32, options: u32) {
     return
   }
   match node.kind {
-    .Start => { let _ = regex_step(mut c, RegexStep { op: .Start, d: options }) }
-    .End => { let _ = regex_step(mut c, RegexStep { op: .End, d: options }) }
+    .Start => { let _ = regex_step(mut c, RegexStep { op: .Start, d: if node.a == 0 { options } else { options & ~STEP_MULTILINE } }) }
+    .End => { let _ = regex_step(mut c, RegexStep { op: if node.a == 2 { .LastLine } else { .End }, d: if node.a == 0 { options } else { options & ~STEP_MULTILINE } }) }
     .Boundary => { let _ = regex_step(mut c, RegexStep { op: .Boundary, d: options }) }
     .NotBoundary => { let _ = regex_step(mut c, RegexStep { op: .NotBoundary, d: options }) }
     .Sequence => {
@@ -388,6 +389,7 @@ priv fn run_regex(regex: Regex, text: Text, mut m: Matcher, entry: u64) -> bool 
       .End => m.position == length || step.d & STEP_MULTILINE != 0 && is_newline(text.unit(m.position))
       .Boundary => at_boundary(regex, text, m.position, step.d)
       .NotBoundary => !at_boundary(regex, text, m.position, step.d)
+      .LastLine => m.position == length || is_newline(text.unit(m.position)) && (m.position + 1 == length || m.position + 2 == length && text.unit(m.position) == '\r' && text.unit(m.position + 1) == '\n')
       .Split => {
         m.branches.push(Backtrack { pc: step.a, position: m.position, trail: m.trail.len(), low: m.position })
         true

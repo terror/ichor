@@ -7,18 +7,19 @@ priv fn key_of_node(mut c: Compiler, id: u32) -> Key {
 
 priv fn add_request(mut c: Compiler, source: u32, attributes: u32) -> u32 {
   let specifier = c.tree.text(node(c, source).a).to_vec()
-  let json = false
+  let kind: ModuleType = .Script
   let unknown = ""
   for i in 0..count(c, attributes) {
     let attribute = node(c, item(c, attributes, i))
     let name = std.text.from_utf8_lossy(c.tree.text(node(c, attribute.a).a))
     let value = std.text.from_utf8_lossy(c.tree.text(node(c, attribute.b).a))
-    if name == "type" && value == "json" { json = true } else { unknown = if name == "type" { value } else { name } }
+    if name == "type" { kind = module_type(value) }
+    if name != "type" { unknown = name } else if kind == .Script { unknown = value }
   }
   for i in 0..c.module.requests.len() {
-    if c.module.requests[i].specifier == specifier && c.module.requests[i].json == json && c.module.requests[i].unknown == unknown { return i.to_u32() }
+    if c.module.requests[i].specifier == specifier && c.module.requests[i].kind == kind && c.module.requests[i].unknown == unknown { return i.to_u32() }
   }
-  c.module.requests.push(ImportRequest { specifier, json, unknown })
+  c.module.requests.push(ImportRequest { specifier, kind, unknown })
   (c.module.requests.len() - 1).to_u32()
 }
 

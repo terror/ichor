@@ -137,6 +137,7 @@ priv fn array_sort(mut vm: Vm, base: u64, copies: bool, typed: bool) -> Step fai
     let list = if typed { vm.stack[base + SELF] } else { to_object(mut vm, vm.stack[base + SELF])? }
     vm.stack[base + LIST] = list
     let length = if typed { check_typed(mut vm, list)? } else { length_of(mut vm, list)? }
+    if typed && !copies { check_mutable(mut vm, list)? }
     if copies && length > 4294967295 { fail range_error(mut vm, "Invalid array length") }
     if !copies && length < 2 { return finish(mut vm, list) }
     vm.stack[base + LENGTH] = Value.count(length)

@@ -5,6 +5,7 @@ priv struct Buffer {
   limit: u64 = 0
   resizable: bool = false
   detached: bool = false
+  immutable: bool = false
 }
 
 @repr(u8)
@@ -103,6 +104,15 @@ priv fn view_length(vm: Vm, value: Value) -> Option<u64> {
   if view_bytes(vm, view) is .Some(bytes) { .Some(bytes / view.element.size()) } else { .None }
 }
 
+priv fn is_immutable(vm: Vm, value: Value) -> bool {
+  let kind = kind_of(vm, value)
+  (kind == .TypedArray || kind == .DataView) && vm.buffers[view_of(vm, value).buffer.to_u64()].immutable
+}
+
+priv fn check_mutable(mut vm: Vm, value: Value) fails { Throw } {
+  if is_immutable(vm, value) { fail type_error(mut vm, "Cannot modify an immutable ArrayBuffer") }
+}
+
 priv fn typed_length(vm: Vm, value: Value) -> u64 { view_length(vm, value) ?? 0 }
 
 priv fn check_typed(mut vm: Vm, value: Value) -> u64 fails { Throw } {
@@ -198,6 +208,13 @@ priv fn typed_key(mut vm: Vm, object: u32, key: Key) -> Option<Option<u64>> {
 }
 
 priv fn typed_define(mut vm: Vm, object: u32, index: Option<u64>, descriptor: Descriptor) -> bool fails { Throw } {
+  let this = Value.object(object)
+  if is_immutable(vm, this) {
+    let at = index ?? return false
+    if descriptor.getter is .Some(_) || descriptor.setter is .Some(_) || (descriptor.flags ^ ENUMERABLE) & descriptor.mask & DEFAULT_FLAGS != 0 { return false }
+    let current = typed_get(mut vm, this, at)
+    return if descriptor.value is .Some(value) { same_value(mut vm, value, current) } else { true }
+  }
   if descriptor.getter is .Some(_) || descriptor.setter is .Some(_) || descriptor.mask & ~descriptor.flags & DEFAULT_FLAGS != 0 { return false }
   if index is .Some(index) {
     if descriptor.value is .Some(value) {
@@ -243,23 +260,25 @@ priv fn check_attached(mut vm: Vm, buffer: u64) fails { Throw } {
 }
 
 priv fn buffer_getter(mut vm: Vm, call: Call) -> Value fails { Throw } {
-  let names: [str; 4] = ["byteLength", "maxByteLength", "resizable", "detached"]
+  let names: [str; 5] = ["byteLength", "maxByteLength", "resizable", "detached", "immutable"]
   let buffer = check_buffer(mut vm, call.receiver, names[call.magic.to_u64()])?
   let size = vm.buffers[buffer].bytes.len()
   match call.magic {
     0 => Value.count(size)
     1 => Value.count(if vm.buffers[buffer].resizable && !vm.buffers[buffer].detached { vm.buffers[buffer].limit } else { size })
     2 => Value.boolean(vm.buffers[buffer].resizable)
+    4 => Value.boolean(vm.buffers[buffer].immutable)
     _ => Value.boolean(vm.buffers[buffer].detached)
   }
 }
 
 priv fn buffer_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
-  let names: [str; 4] = ["slice", "resize", "transfer", "transferToFixedLength"]
+  let names: [str; 6] = ["slice", "resize", "transfer", "transferToFixedLength", "sliceToImmutable", "transferToImmutable"]
   let buffer = check_buffer(mut vm, call.receiver, names[call.magic.to_u64()])?
   let first = argument(vm, call, 0)
   match call.magic {
     0 => buffer_slice(mut vm, call, buffer)?
+    4 => buffer_freeze(mut vm, call, buffer)?
     1 => {
       if !vm.buffers[buffer].resizable { fail type_error(mut vm, "ArrayBuffer.prototype.resize called on a fixed-length ArrayBuffer") }
       let size = to_index(mut vm, first)?
@@ -271,6 +290,7 @@ priv fn buffer_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
     _ => {
       let size = if first == UNDEFINED { vm.buffers[buffer].bytes.len() } else { to_index(mut vm, first)? }
       check_attached(mut vm, buffer)?
+      if vm.buffers[buffer].immutable { fail type_error(mut vm, "Cannot transfer an immutable ArrayBuffer") }
       let resizable = call.magic == 2 && vm.buffers[buffer].resizable
       let limit = vm.buffers[buffer].limit
       if resizable && size > limit || size > MAX_BUFFER { fail range_error(mut vm, "Array buffer allocation failed") }
@@ -284,6 +304,7 @@ priv fn buffer_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
         vm.buffers[index].limit = limit
         vm.buffers[index].resizable = true
       }
+      vm.buffers[index].immutable = call.magic == 5
       result
     }
   }
@@ -300,6 +321,21 @@ priv fn resize_bytes(mut vm: Vm, buffer: u64, size: u64) {
   for _ in current..size { vm.buffers[buffer].bytes.push(0) }
 }
 
+priv fn buffer_freeze(mut vm: Vm, call: Call, buffer: u64) -> Value fails { Throw } {
+  check_attached(mut vm, buffer)?
+  let length = vm.buffers[buffer].bytes.len()
+  let start = relative(mut vm, argument(vm, call, 0), length, 0)?
+  let end = relative(mut vm, argument(vm, call, 1), length, length)?
+  check_attached(mut vm, buffer)?
+  if vm.buffers[buffer].bytes.len() < end { fail range_error(mut vm, "ArrayBuffer.prototype.sliceToImmutable: the buffer shrank") }
+  let bytes = if end > start { vm.buffers[buffer].bytes[start..end].to_vec() } else { [] }
+  let prototype = vm.realm.array_buffer
+  let result = new_buffer(mut vm, prototype, move bytes)
+  let index = buffer_of(vm, result)
+  vm.buffers[index].immutable = true
+  result
+}
+
 priv fn buffer_slice(mut vm: Vm, call: Call, buffer: u64) -> Value fails { Throw } {
   check_attached(mut vm, buffer)?
   let length = vm.buffers[buffer].bytes.len()
@@ -311,6 +347,7 @@ priv fn buffer_slice(mut vm: Vm, call: Call, buffer: u64) -> Value fails { Throw
   let result = construct_with(mut vm, constructor, constructor, [Value.count(count)])?
   let target = check_buffer(mut vm, result, "slice")?
   check_attached(mut vm, target)?
+  if vm.buffers[target].immutable { fail type_error(mut vm, "Species constructor returned an immutable ArrayBuffer") }
   if target == buffer { fail type_error(mut vm, "ArrayBuffer subclass returned this from species constructor") }
   if vm.buffers[target].bytes.len() < count { fail type_error(mut vm, "Species constructor returned a too small ArrayBuffer") }
   check_attached(mut vm, buffer)?
@@ -410,6 +447,7 @@ priv fn copy_typed(mut vm: Vm, source: Value, from: u64, target: Value, to: u64,
 priv fn typed_create(mut vm: Vm, constructor: Value, arguments: [Value], length: Option<u64>) -> Value fails { Throw } {
   let result = construct_with(mut vm, constructor, constructor, arguments)?
   let actual = check_typed(mut vm, result)?
+  if length is .Some(_) { check_mutable(mut vm, result)? }
   if length is .Some(length) && actual < length { fail type_error(mut vm, "Derived typed array constructor created an array which was too small") }
   result
 }
@@ -480,6 +518,7 @@ priv fn typed_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
   if call.magic == 8 { return typed_set(mut vm, call)? }
   if call.magic == 10 { return typed_subarray(mut vm, call)? }
   let length = check_typed(mut vm, this)?
+  if call.magic == 1 || call.magic == 2 || call.magic == 7 { check_mutable(mut vm, this)? }
   match call.magic {
     0 => {
       let position = to_integer_or_infinity(mut vm, first)?
@@ -597,6 +636,7 @@ priv fn typed_join(mut vm: Vm, call: Call, length: u64) -> Value fails { Throw }
 priv fn typed_set(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let this = call.receiver
   if kind_of(vm, this) != .TypedArray { fail incompatible(mut vm, "TypedArray.prototype.set", this) }
+  check_mutable(mut vm, this)?
   let offset = to_integer_or_infinity(mut vm, argument(vm, call, 1))?
   if offset < 0.0 { fail range_error(mut vm, "offset is out of bounds") }
   let length = check_typed(mut vm, this)?
@@ -715,6 +755,7 @@ priv fn data_view_access(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let element = ELEMENT_TYPES[(call.magic % 16).to_u64()]
   let writes = call.magic >= 16
   if kind_of(vm, this) != .DataView { fail incompatible(mut vm, if writes { "DataView.prototype setter" } else { "DataView.prototype getter" }, this) }
+  if writes { check_mutable(mut vm, this)? }
   let position = to_index(mut vm, argument(vm, call, 0))?
   let number = if writes { element_value(mut vm, element, argument(vm, call, 1))? } else { UNDEFINED }
   let little = to_boolean(vm, argument(vm, call, if writes { 2 } else { 1 }))
@@ -735,8 +776,8 @@ priv fn build_buffers(mut vm: Vm) {
   let function = constructor(mut vm, "ArrayBuffer", 1, .BufferConstructor, 0, prototype)
   method(mut vm, function, "isView", 1, .BufferIsView, 0)
   species_getter(mut vm, function)
-  methods(mut vm, prototype, [("slice", 2), ("resize", 1), ("transfer", 0), ("transferToFixedLength", 0)], .Buffer)
-  let names: [str; 4] = ["byteLength", "maxByteLength", "resizable", "detached"]
+  methods(mut vm, prototype, [("slice", 2), ("resize", 1), ("transfer", 0), ("transferToFixedLength", 0), ("sliceToImmutable", 2), ("transferToImmutable", 0)], .Buffer)
+  let names: [str; 5] = ["byteLength", "maxByteLength", "resizable", "detached", "immutable"]
   for i in 0..names.len() { getter(mut vm, prototype, names[i], .BufferGetter, i.to_u8()) }
   tag(mut vm, prototype, "ArrayBuffer")
   vm.realm.typed_array = new_object(mut vm, object)

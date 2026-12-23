@@ -24,6 +24,7 @@ priv enum Native {
   ErrorConstructor
   ErrorText
   ErrorCapture
+  ErrorStack
   ArrayConstructor
   ArrayIsArray
   Array
@@ -128,6 +129,7 @@ priv enum Native {
   RegExpExec
   RegExpSource
   RegExpFlag
+  LegacyMatch
   DateConstructor
   DateNow
   DateParse
@@ -170,6 +172,7 @@ priv struct Realm {
   async_function: Value = UNDEFINED
   promise: Value = UNDEFINED
   regexp: Value = UNDEFINED
+  regexp_constructor: Value = UNDEFINED
   match_iterator: Value = UNDEFINED
   date: Value = UNDEFINED
   weak_ref: Value = UNDEFINED
@@ -325,6 +328,7 @@ pub fn Vm.new() -> Vm {
     natives: [],
     realm: Realm {},
     realms: [Realm {}],
+    matches: [LegacyMatch {}],
     names,
     registry: Map.new(),
     modules: [blank_module("")],
@@ -401,6 +405,14 @@ priv fn methods(mut vm: Vm, target: Value, list: [(str, u32)], id: Native) {
 priv fn getter(mut vm: Vm, target: Value, name: str, id: Native, magic: u8) {
   let function = native(mut vm, "get $name", 0, id, magic, false)
   let pair = accessor_pair(mut vm, function, UNDEFINED)
+  let key = vm.heap.name(name)
+  vm.heap.define(target.id(), key, pair, CONFIGURABLE | ACCESSOR)
+}
+
+priv fn accessor(mut vm: Vm, target: Value, name: str, id: Native, magic: u8) {
+  let reader = native(mut vm, "get $name", 0, id, magic, false)
+  let writer = native(mut vm, "set $name", 1, id, magic + 1, false)
+  let pair = accessor_pair(mut vm, reader, writer)
   let key = vm.heap.name(name)
   vm.heap.define(target.id(), key, pair, CONFIGURABLE | ACCESSOR)
 }
@@ -504,6 +516,7 @@ priv fn build_walks(mut vm: Vm) {
   let iterator = vm.realm.iterator
   for i in 0..ITERATOR_WALKS.len() { method(mut vm, iterator, ITERATOR_WALKS[i].0, ITERATOR_WALKS[i].1, .Walk, i.to_u8() + 4) }
   method(mut vm, iterator, "includes", 1, .Walk, 13)
+  method(mut vm, iterator, "join", 1, .Walk, 14)
 }
 
 priv fn build_texts(mut vm: Vm) {
@@ -641,6 +654,7 @@ priv fn view_realm(realm: Realm) -> Vec<Value> {
     realm.array_constructor,
     realm.thrower,
     realm.promise_constructor,
+    realm.regexp_constructor,
     realm.promise_settle,
     realm.promise_executor,
     realm.async_generator_settle,
@@ -717,6 +731,7 @@ priv fn build_objects(mut vm: Vm) {
       base_constructor = function
       method(mut vm, prototype, "toString", 0, .ErrorText, 0)
       method(mut vm, function, "captureStackTrace", 2, .ErrorCapture, 0)
+      accessor(mut vm, prototype, "stack", .ErrorStack, 0)
     } else {
       vm.heap.objects[function.id().to_u64()].prototype = base_constructor
     }
@@ -920,6 +935,8 @@ priv fn build_library(mut vm: Vm) {
   vm.realm.regexp = new_object(mut vm, object)
   let prototype = vm.realm.regexp
   let function = constructor(mut vm, "RegExp", 2, .RegExpConstructor, 0, prototype)
+  vm.realm.regexp_constructor = function
+  build_legacy_matches(mut vm)
   species_getter(mut vm, function)
   method(mut vm, prototype, "exec", 1, .RegExpExec, 0)
   getter(mut vm, prototype, "source", .RegExpSource, 0)

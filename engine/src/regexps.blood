@@ -11,6 +11,57 @@ priv const REGEXP_FLAGS: [(str, str); 8] = [
   ("sticky", "y"),
 ]
 
+priv struct LegacyMatch {
+  text: Value = Value.string(EMPTY_STRING)
+  input: Value = Value.string(EMPTY_STRING)
+  slots: Vec<i64> = []
+  valid: bool = true
+}
+
+priv const LEGACY_MATCHES: [(str, str); 4] = [("lastMatch", "$$&"), ("lastParen", "$$+"), ("leftContext", "$$`"), ("rightContext", "$$'")]
+
+priv fn remember_match(mut vm: Vm, regexp: Value, text: Value, slots: Vec<i64>) {
+  let owner = vm.heap.objects[regexp.id().to_u64()].inner
+  let realm = vm.current.to_u64()
+  if owner == vm.realm.regexp { vm.matches[realm] = LegacyMatch { text, input: text, slots: slots.clone() } } else if owner == UNDEFINED { vm.matches[realm] = LegacyMatch { input: HOLE, valid: false } }
+}
+
+priv fn legacy_match(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  if call.receiver != vm.realm.regexp_constructor { fail incompatible(mut vm, "RegExp legacy property", call.receiver) }
+  let realm = vm.current.to_u64()
+  if call.magic == 1 {
+    let text = to_text(mut vm, argument(vm, call, 0))?
+    vm.matches[realm].input = text
+    return UNDEFINED
+  }
+  let input = vm.matches[realm].input
+  if if call.magic == 0 { input == HOLE } else { !vm.matches[realm].valid } { fail type_error(mut vm, "RegExp legacy properties do not cover the last match") }
+  if call.magic == 0 { return input }
+  let text = vm.matches[realm].text
+  let slots = vm.matches[realm].slots.clone()
+  if slots.is_empty() { return text }
+  let groups = slots.len() / 2
+  let (start, end) = match call.magic {
+    4 => (0i64, slots[0])
+    5 => (slots[1], vm.heap.length_of(text).to_i64())
+    _ => {
+      let group = if call.magic == 2 { 0 } else if call.magic == 3 { groups - 1 } else { call.magic.to_u64() - 5 }
+      if group >= groups || group == 0 && call.magic != 2 { (0i64, 0i64) } else { (slots[group * 2], slots[group * 2 + 1]) }
+    }
+  }
+  if start < 0 || end <= start { Value.string(EMPTY_STRING) } else { vm.heap.substring(text, start.to_u64(), end.to_u64()) }
+}
+
+priv fn build_legacy_matches(mut vm: Vm) {
+  let function = vm.realm.regexp_constructor
+  for name in ["input", "$$_"] { accessor(mut vm, function, name, .LegacyMatch, 0) }
+  for i in 0..LEGACY_MATCHES.len() {
+    getter(mut vm, function, LEGACY_MATCHES[i].0, .LegacyMatch, i.to_u8() + 2)
+    getter(mut vm, function, LEGACY_MATCHES[i].1, .LegacyMatch, i.to_u8() + 2)
+  }
+  for i in 1u8..10u8 { getter(mut vm, function, "$$${i}", .LegacyMatch, i + 5) }
+}
+
 priv fn compile_pattern(mut vm: Vm, source: Value, flags: Value) -> u64 fails { Throw } {
   let source = Value.string(vm.heap.intern(source))
   let flags = Value.string(vm.heap.intern(flags))
@@ -44,7 +95,8 @@ priv fn compile_pattern(mut vm: Vm, source: Value, flags: Value) -> u64 fails { 
 
 priv fn new_regexp(mut vm: Vm, prototype: Value, source: Value, flags: Value) -> Value fails { Throw } {
   let data = compile_pattern(mut vm, source, flags)?
-  let id = vm.heap.add_object(Object { kind: .RegExp, prototype, data })
+  let inner = vm.realm.regexp
+  let id = vm.heap.add_object(Object { kind: .RegExp, prototype, inner, data })
   vm.heap.define(id, vm.names.last_index, Value.integer(0), WRITABLE)
   Value.object(id)
 }
@@ -65,7 +117,9 @@ priv fn regexp_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let prototype = prototype_from(mut vm, target, fallback)?
   let source = if source == UNDEFINED { Value.string(EMPTY_STRING) } else { to_text(mut vm, source)? }
   let flags = if flags == UNDEFINED { Value.string(EMPTY_STRING) } else { to_text(mut vm, flags)? }
-  new_regexp(mut vm, prototype, source, flags)?
+  let regexp = new_regexp(mut vm, prototype, source, flags)?
+  if target != vm.realm.regexp_constructor { vm.heap.objects[regexp.id().to_u64()].inner = UNDEFINED }
+  regexp
 }
 
 priv fn is_regexp(mut vm: Vm, value: Value) -> bool fails { Throw } {
@@ -112,6 +166,7 @@ priv fn exec_regexp(mut vm: Vm, regexp: Value, text: Value) -> Value fails { Thr
   }
   if complex { fail throw_error(mut vm, .Error, "Regular expression took too many steps") }
   if found is .Some(slots) {
+    remember_match(mut vm, regexp, text, slots)
     if moves { set(mut vm, regexp, vm.names.last_index, Value.count(slots[1].to_u64()), true)? }
     return match_result(mut vm, index, text, slots, indices)
   }

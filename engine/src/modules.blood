@@ -32,7 +32,7 @@ pub struct ModuleRequest {
   pub id: u32
   pub specifier: str
   pub referrer: str
-  pub json: bool
+  pub kind: ModuleType
 }
 
 @derive(Copy)
@@ -40,7 +40,7 @@ priv struct Wanted {
   id: u32
   module: u32
   slot: u32
-  json: bool
+  kind: ModuleType
 }
 
 @derive(Copy)
@@ -91,21 +91,36 @@ priv fn broken_module(mut vm: Vm, error: Value) -> u32 {
   (vm.modules.len() - 1).to_u32()
 }
 
-priv fn add_module(mut vm: Vm, name: str, source: [u8], json: bool) -> u32 {
+priv fn module_value(mut vm: Vm, source: [u8], kind: ModuleType) -> Value fails { Throw } {
+  if kind == .Bytes {
+    let parent = vm.realm.array_buffer
+    let buffer = new_buffer(mut vm, parent, source.to_vec())
+    let index = buffer_of(vm, buffer)
+    vm.buffers[index].immutable = true
+    let prototype = vm.realm.typed_arrays[element_index(.Uint8)]
+    return new_view(mut vm, .TypedArray, prototype, buffer, .Uint8, 0, .Some(source.len()))
+  }
+  if kind == .Text {
+    let marked = source.len() >= 3 && source[0] == 0xef && source[1] == 0xbb && source[2] == 0xbf
+    return vm.heap.string(if marked { source[3..] } else { source })
+  }
+  let text = vm.heap.string(source)
+  let reader = JsonReader { text: vm.heap.units(text) }
+  let value = json_value(mut vm, mut reader)?
+  if reader.at < reader.text.len() { fail json_error(mut vm, reader) }
+  value
+}
+
+priv fn add_module(mut vm: Vm, name: str, source: [u8], kind: ModuleType) -> u32 {
   let id = vm.modules.len().to_u32()
   vm.modules.push(blank_module(name))
   let index = id.to_u64()
   let threw = try {
-    if json {
-      let text = vm.heap.string(source)
-      let reader = JsonReader { text: vm.heap.units(text) }
-      let value = json_value(mut vm, mut reader)?
-      if reader.at < reader.text.len() { fail json_error(mut vm, reader) }
+    if kind == .Script { vm.modules[index].code = build(mut vm, name, source, id, .Module(id))? } else {
+      let value = module_value(mut vm, source, kind)?
       vm.modules[index].synthetic = true
       vm.modules[index].cells.push(vm.heap.add_cell(value))
       vm.modules[index].code.exports.push(Export { name: vm.heap.name("default"), target: .Cell(0) })
-    } else {
-      vm.modules[index].code = build(mut vm, name, source, id, .Module(id))?
     }
     false
   } catch {
@@ -121,11 +136,11 @@ priv fn add_module(mut vm: Vm, name: str, source: [u8], json: bool) -> u32 {
   id
 }
 
-priv fn request_module(mut vm: Vm, module: u32, slot: u32, specifier: [u8], referrer: str, json: bool) -> u32 {
+priv fn request_module(mut vm: Vm, module: u32, slot: u32, specifier: [u8], referrer: str, kind: ModuleType) -> u32 {
   vm.next_request += 1
   let id = vm.next_request
-  vm.wanted.push(Wanted { id, module, slot, json })
-  vm.requests.push(ModuleRequest { id, specifier: std.text.from_utf8_lossy(specifier), referrer: referrer.clone(), json })
+  vm.wanted.push(Wanted { id, module, slot, kind })
+  vm.requests.push(ModuleRequest { id, specifier: std.text.from_utf8_lossy(specifier), referrer: referrer.clone(), kind })
   id
 }
 
@@ -144,15 +159,34 @@ pub fn resolve_path(referrer: str, specifier: str) -> Option<str> {
   .Some(std.path.normalize(std.path.join(std.path.parent(referrer) ?? ".", specifier)))
 }
 
-priv fn module_key(name: str, json: bool) -> str { if json { "json:$name" } else { name.clone() } }
+priv fn module_type(name: str) -> ModuleType {
+  match name {
+    "json" => .Json
+    "text" => .Text
+    "bytes" => .Bytes
+    _ => .Script
+  }
+}
+
+priv fn module_key(name: str, kind: ModuleType) -> str {
+  match kind {
+    .Script => name.clone()
+    .Json => "json:$name"
+    .Text => "text:$name"
+    .Bytes => "bytes:$name"
+  }
+}
+
+priv fn wanted_type(vm: Vm, id: u32) -> ModuleType {
+  for wanted in vm.wanted {
+    if wanted.id == id { return wanted.kind }
+  }
+  .Script
+}
 
 pub fn Vm.reuse(mut vm: Vm, id: u32, name: str) -> bool {
-  let json = for wanted in vm.wanted {
-    if wanted.id == id { break wanted.json }
-  } else {
-    false
-  }
-  if vm.module_names.lookup(module_key(name, json)) is .Some(module) {
+  let kind = wanted_type(vm, id)
+  if vm.module_names.lookup(module_key(name, kind)) is .Some(module) {
     supply(mut vm, id, module)
     return true
   }
@@ -161,13 +195,9 @@ pub fn Vm.reuse(mut vm: Vm, id: u32, name: str) -> bool {
 
 pub fn Vm.provide(mut vm: Vm, id: u32, name: str, source: [u8]) {
   if vm.reuse(id, name) { return }
-  let json = for wanted in vm.wanted {
-    if wanted.id == id { break wanted.json }
-  } else {
-    false
-  }
-  let module = add_module(mut vm, name, source, json)
-  vm.module_names.insert(module_key(name, json), module)
+  let kind = wanted_type(vm, id)
+  let module = add_module(mut vm, name, source, kind)
+  vm.module_names.insert(module_key(name, kind), module)
   supply(mut vm, id, module)
 }
 
@@ -240,8 +270,8 @@ priv fn load_graph(mut vm: Vm, root: u32) -> GraphState {
       }
       let specifier = vm.modules[index].code.requests[slot].specifier.clone()
       let referrer = vm.modules[index].name.clone()
-      let json = vm.modules[index].code.requests[slot].json
-      request_module(mut vm, id, slot.to_u32(), specifier, referrer, json)
+      let kind = vm.modules[index].code.requests[slot].kind
+      request_module(mut vm, id, slot.to_u32(), specifier, referrer, kind)
     }
   }
   if loading { .Loading } else { .Ready }
@@ -249,7 +279,7 @@ priv fn load_graph(mut vm: Vm, root: u32) -> GraphState {
 
 priv fn start_module(mut vm: Vm, name: str, source: [u8]) -> Option<Failure> {
   vm.failure = .None
-  let module = add_module(mut vm, name, source, false)
+  let module = add_module(mut vm, name, source, .Script)
   if vm.failure is .Some(_) { return std.mem.replace(mut vm.failure, Option<Failure>.None) }
   vm.module_names.insert(name.clone(), module)
   let promise = new_promise(mut vm)
@@ -260,13 +290,13 @@ priv fn start_module(mut vm: Vm, name: str, source: [u8]) -> Option<Failure> {
   .None
 }
 
-priv fn import_options(mut vm: Vm, options: Value) -> bool fails { Throw } {
-  if options == UNDEFINED { return false }
+priv fn import_options(mut vm: Vm, options: Value) -> ModuleType fails { Throw } {
+  if options == UNDEFINED { return .Script }
   if !options.is_object() { fail type_error(mut vm, "The second argument of import() must be an object") }
   let attributes = get(mut vm, options, vm.heap.name("with"))?
-  if attributes == UNDEFINED { return false }
+  if attributes == UNDEFINED { return .Script }
   if !attributes.is_object() { fail type_error(mut vm, "The 'with' option of import() must be an object") }
-  let json = false
+  let kind: ModuleType = .Script
   let unknown = ""
   for key in own_keys(mut vm, attributes.id())? {
     if key.is_symbol() { continue }
@@ -276,20 +306,21 @@ priv fn import_options(mut vm: Vm, options: Value) -> bool fails { Throw } {
       if !value.is_string() { fail type_error(mut vm, "Import attribute values must be strings") }
       let name = key_display(mut vm, key)
       let text = std.text.from_utf8_lossy(vm.heap.text(value))
-      if name == "type" && text == "json" { json = true } else { unknown = if name == "type" { text } else { name } }
+      if name == "type" { kind = module_type(text) }
+      if name != "type" { unknown = name } else if kind == .Script { unknown = text }
     }
   }
   if !unknown.is_empty() { fail type_error(mut vm, "Import attribute '$unknown' is not supported") }
-  json
+  kind
 }
 
 priv fn import_call(mut vm: Vm, specifier: Value, options: Value, source: u64) -> Value fails { Throw } {
   let target = new_promise(mut vm)
   let threw = try {
     let specifier = to_utf8(mut vm, specifier)?
-    let json = import_options(mut vm, options)?
+    let kind = import_options(mut vm, options)?
     let referrer = vm.program.sources[source].name.clone()
-    let id = request_module(mut vm, 0, 0, specifier, referrer, json)
+    let id = request_module(mut vm, 0, 0, specifier, referrer, kind)
     let promise = new_promise(mut vm)
     vm.loads.push(ModuleLoad { id, module: 0, promise, target, wants: true })
     false
