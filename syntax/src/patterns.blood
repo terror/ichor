@@ -1,7 +1,7 @@
 namespace ichor.syntax
 
 @derive(Copy, Eq)
-priv enum Binding { Var, Lexical, Function, Catch, Parameter }
+priv enum Binding { Var, Lexical, Function, Catch, CatchPattern, Parameter }
 
 priv const BOUND_LEXICAL: u8 = 1
 priv const BOUND_VAR: u8 = 2
@@ -33,7 +33,7 @@ priv fn declare(mut p: Parser, atom: u32, binding: Binding, span: Span) {
   let scope = p.scopes[depth - 1]
   let bits = bound_in(p, scope.id, atom)
   let conflict = match binding {
-    .Lexical => {
+    .Lexical | .CatchPattern => {
       bind_in(mut p, scope.id, atom, bits | BOUND_LEXICAL)
       bits != 0
     }

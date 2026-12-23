@@ -476,7 +476,7 @@ priv fn parse_catch(mut p: Parser) -> u32 fails { Bail } {
   enter_scope(mut p, false)
   let a = if eat(mut p, .LeftParen)? {
     let id = parse_binding_target(mut p)?
-    declare_pattern(mut p, id, if node_at(p, id).kind == .Identifier { .Catch } else { .Lexical })
+    declare_pattern(mut p, id, if node_at(p, id).kind == .Identifier { .Catch } else { .CatchPattern })
     expect(mut p, .RightParen)?
     id
   } else {
