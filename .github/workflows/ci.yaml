@@ -86,6 +86,7 @@ jobs:
         os:
         - macos-latest
         - ubuntu-24.04-arm
+        - ubuntu-latest
 
     runs-on: ${{ matrix.os }}
 
