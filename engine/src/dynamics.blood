@@ -381,12 +381,13 @@ priv fn direct_eval(mut vm: Vm, source: Value, code: u32, site: u32, index: u64,
   let name = vm.program.sources[vm.program.codes[code.to_u64()].source.to_u64()].name.clone()
   build(mut vm, name, text, 0, .Direct { code, site })?
   let function = (vm.program.codes.len() - 1).to_u32()
-  let captures: Vec<Value> = []
-  let closure = vm.heap.objects[vm.frames[index].callee.id().to_u64()].data
+  let result = make_closure(mut vm, function)
+  let start = vm.closures[vm.heap.objects[result.id().to_u64()].data].start.to_u64()
+  let closure = vm.heap.objects[vm.frames.list[index].callee.id().to_u64()].data
   for i in 0..vm.program.codes[function.to_u64()].captures.len() {
     let slot = vm.program.codes[function.to_u64()].captures[i].index.to_u64()
     let capture = vm.program.codes[code.to_u64()].sites[site.to_u64()].slots[slot]
-    captures.push(if capture.local { vm.stack[base + capture.index.to_u64()] } else { vm.closures[closure].captures[capture.index.to_u64()] })
+    vm.heap.slots[start + i] = if capture.local { vm.stack[base + capture.index.to_u64()] } else { capture_of(vm, closure, capture.index.to_u64()) }
   }
-  make_closure(mut vm, function, move captures)
+  result
 }

@@ -50,7 +50,8 @@ priv fn build(mut vm: Vm, name: str, source: [u8], module: u32, unit: Unit) -> M
   vm.program = program
   for i in first..vm.program.codes.len() {
     vm.program.codes[i].realm = vm.current
-    vm.program.codes[i].simple = vm.program.codes[i].kind == .Normal && !vm.program.codes[i].generator && !vm.program.codes[i].asynchronous
+    let kind = vm.program.codes[i].kind
+    vm.program.codes[i].simple = (kind == .Normal || kind == .Arrow || kind == .Method) && !vm.program.codes[i].generator && !vm.program.codes[i].asynchronous
   }
   while vm.caches.len() < vm.program.instructions.len() { vm.caches.push(Cache {}) }
   match outcome {
@@ -65,13 +66,13 @@ priv fn build(mut vm: Vm, name: str, source: [u8], module: u32, unit: Unit) -> M
 priv fn load(mut vm: Vm, name: str, source: [u8], unit: Unit) -> Value fails { Throw } {
   let _ = build(mut vm, name, source, 0, unit)?
   let code = (vm.program.codes.len() - 1).to_u32()
-  let data = add_closure(mut vm, code, [])
+  let data = add_closure(mut vm, code, 0)
   let prototype = vm.realm.function
   Value.object(vm.heap.add_object(Object { kind: .Closure, prototype, data }))
 }
 
 priv fn evaluate(mut vm: Vm, source: [u8]) -> Value fails { Throw } {
-  let name = if vm.frames.is_empty() { "" } else { vm.program.sources[vm.program.codes[vm.frames[vm.frames.len() - 1].code.to_u64()].source.to_u64()].name.clone() }
+  let name = if vm.frames.is_empty() { "" } else { vm.program.sources[vm.program.codes[vm.frames.list[vm.frames.len() - 1].code.to_u64()].source.to_u64()].name.clone() }
   let function = load(mut vm, name, source, .Eval)?
   let global = vm.realm.global
   invoke(mut vm, function, global, [])?

@@ -264,7 +264,7 @@ priv fn dispose(mut vm: Vm, base: u64, magic: u8) -> Step fails { Throw } {
 
 priv fn fail_step(mut vm: Vm, error: Value) -> Throw {
   let frame = vm.frames.len() - 1
-  vm.frames[frame].code = if vm.frames[frame].coroutine == 0 { STEP_CODE } else { AWAIT_CODE + 1 }
+  vm.frames.list[frame].code = if vm.frames.list[frame].coroutine == 0 { STEP_CODE } else { AWAIT_CODE + 1 }
   throw_value(mut vm, error)
 }
 

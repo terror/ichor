@@ -115,12 +115,12 @@ priv fn is_restricted(vm: Vm, slot: Slot, receiver: Value) -> bool {
 priv fn calling_function(mut vm: Vm, function: Value, key: Key) -> Value {
   for i in 1..vm.frames.len() {
     let at = vm.frames.len() - i
-    if vm.frames[at].callee != function { continue }
+    if vm.frames.list[at].callee != function { continue }
     if key != vm.heap.name("caller") { return arguments_object(mut vm, at, false) }
     let below = at - 1
-    while below > 0 && vm.program.codes[vm.frames[below].code.to_u64()].direct { below -= 1 }
-    let caller = vm.frames[below].callee
-    let code = vm.frames[below].code.to_u64()
+    while below > 0 && vm.program.codes[vm.frames.list[below].code.to_u64()].direct { below -= 1 }
+    let caller = vm.frames.list[below].callee
+    let code = vm.frames.list[below].code.to_u64()
     let hidden = vm.program.codes[code].strict || vm.program.codes[code].kind == .Script || vm.program.codes[code].generator || vm.program.codes[code].asynchronous
     return if kind_of(vm, caller) == .Closure && !hidden { caller } else { NULL }
   }
@@ -569,23 +569,49 @@ priv fn name_function(mut vm: Vm, function: Value, key: Value, prefix: u8) {
   vm.heap.define(function.id(), vm.names.name, name, CONFIGURABLE)
 }
 
-priv fn add_closure(mut vm: Vm, code: u32, move captures: Vec<Value>) -> u64 {
-  vm.heap.allocated += 48 + captures.len() * 8
+priv const CLOSURE_SIZE: u64 = 24
+
+@inline(always)
+priv fn capture_of(vm: Vm, closure: u64, index: u64) -> Value { vm.heap.slots[vm.closures[closure].start.to_u64() + index] }
+
+priv fn add_closure(mut vm: Vm, code: u32, count: u64) -> u64 {
+  vm.heap.allocated += CLOSURE_SIZE
+  let room: u8 = if count == 0 { 0 } else { room_for(count) }
+  let start = if room == 0 { 0 } else { vm.heap.take_slots(room) }
+  let closure = Closure { code, start, count: count.to_u32(), room: room.to_u32() }
   if vm.free_closures.try_pop() is .Some(id) {
-    vm.closures[id.to_u64()] = Closure { code, captures }
+    vm.closures[id.to_u64()] = closure
     return id.to_u64()
   }
-  vm.closures.push(Closure { code, captures })
+  vm.closures.push(closure)
   vm.closures.len() - 1
 }
 
-priv fn make_closure(mut vm: Vm, code: u32, move captures: Vec<Value>) -> Value {
+priv fn wrap_captures(mut vm: Vm, code: u32, captures: [Value]) -> u64 {
+  let data = add_closure(mut vm, code, captures.len())
+  let start = vm.closures[data].start.to_u64()
+  for i in 0..captures.len() { vm.heap.slots[start + i] = captures[i] }
+  data
+}
+
+priv fn fill_captures(mut vm: Vm, function: Value, index: u64, base: u64) {
+  let closure = vm.heap.objects[function.id().to_u64()].data
+  let start = vm.closures[closure].start.to_u64()
+  let code = vm.closures[closure].code.to_u64()
+  let parent = vm.heap.objects[vm.frames.list[index].callee.id().to_u64()].data
+  for i in 0..vm.program.codes[code].captures.len() {
+    let capture = vm.program.codes[code].captures[i]
+    vm.heap.slots[start + i] = if capture.local { vm.stack[base + capture.index.to_u64()] } else { capture_of(vm, parent, capture.index.to_u64()) }
+  }
+}
+
+priv fn make_closure(mut vm: Vm, code: u32) -> Value {
   let index = code.to_u64()
   let kind = vm.program.codes[index].kind
   let generator = vm.program.codes[index].generator
   let asynchronous = vm.program.codes[index].asynchronous
   let prototype = if generator && asynchronous { vm.realm.async_generator_function } else if generator { vm.realm.generator_function } else if asynchronous { vm.realm.async_function } else { vm.realm.function }
-  let data = add_closure(mut vm, code, move captures)
+  let data = add_closure(mut vm, code, vm.program.codes[index].captures.len())
   let length = Value.count(vm.program.codes[index].length.to_u64())
   let name = vm.program.codes[index].name
   let constructs = generator || kind == .Normal && !asynchronous
@@ -601,7 +627,7 @@ priv fn make_closure(mut vm: Vm, code: u32, move captures: Vec<Value>) -> Value 
   function
 }
 
-priv fn define_class(mut vm: Vm, parent: Value, code: u32, move captures: Vec<Value>) -> (Value, Value) fails { Throw } {
+priv fn define_class(mut vm: Vm, parent: Value, code: u32) -> (Value, Value) fails { Throw } {
   let constructor_parent = if parent == HOLE || parent == NULL { vm.realm.function } else { parent }
   let prototype_parent = if parent == HOLE { vm.realm.object } else if parent == NULL { NULL } else {
     if !is_constructor(vm, parent) {
@@ -616,7 +642,7 @@ priv fn define_class(mut vm: Vm, parent: Value, code: u32, move captures: Vec<Va
     prototype
   }
   let prototype = new_object(mut vm, prototype_parent)
-  let constructor = make_closure(mut vm, code, move captures)
+  let constructor = make_closure(mut vm, code)
   vm.heap.record(constructor.id().to_u64())
   vm.heap.objects[constructor.id().to_u64()].prototype = constructor_parent
   vm.heap.define(constructor.id(), vm.names.prototype, prototype, 0)

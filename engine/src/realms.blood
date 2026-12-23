@@ -10,7 +10,7 @@ priv fn enter_realm(mut vm: Vm, id: u32) {
 
 priv fn restore_realm(mut vm: Vm) {
   if vm.realms.len() == 1 { return }
-  let id = if vm.frames.is_empty() { 0 } else { vm.frames[vm.frames.len() - 1].realm }
+  let id = if vm.frames.is_empty() { 0 } else { vm.frames.list[vm.frames.len() - 1].realm }
   enter_realm(mut vm, id)
 }
 
@@ -34,7 +34,7 @@ priv fn function_realm(mut vm: Vm, function: Value) -> u32 fails { Throw } {
     current = match kind_of(vm, current) {
       .Closure => return vm.program.codes[vm.closures[data].code.to_u64()].realm
       .Native => return vm.natives[data].realm
-      .Bound => vm.closures[data].captures[0]
+      .Bound => capture_of(vm, data, 0)
       .Proxy => proxy_parts(mut vm, current.id(), "construct")?.0
       _ => return vm.current
     }

@@ -10,7 +10,7 @@ pub shareable extern service Memory {
 
 pub shareable extern service Code {
   @indirect
-  fn enter(address: u64, mut context: [u64], mut stack: [ichor.Value], objects: [ichor.Object], mut slots: [ichor.Value], caches: [ichor.Cache], cells: [ichor.Value]);
+  fn enter(address: u64, mut context: ichor.Context, mut stack: [ichor.Value], objects: [ichor.Object], mut slots: [ichor.Value], caches: [ichor.Cache], mut cells: [ichor.Value], ages: [u8], closures: [ichor.Closure], targets: [ichor.Target], addresses: [u64], mut frames: [ichor.Frame]);
 }
 
 priv const PROTECTION: i32 = 7
@@ -36,7 +36,7 @@ pub layer Native: ichor.Machine needs { Code, Memory } {
       Memory.invalidate(address, code.len())
     }
   }
-  fn run(address: u64, mut context: [u64], mut stack: [ichor.Value], objects: [ichor.Object], mut slots: [ichor.Value], caches: [ichor.Cache], cells: [ichor.Value]) {
-    Code.enter(address, mut context, mut stack, objects, mut slots, caches, cells)
+  fn run(address: u64, mut context: ichor.Context, mut stack: [ichor.Value], objects: [ichor.Object], mut slots: [ichor.Value], caches: [ichor.Cache], mut cells: [ichor.Value], ages: [u8], closures: [ichor.Closure], targets: [ichor.Target], addresses: [u64], mut frames: [ichor.Frame]) {
+    Code.enter(address, mut context, mut stack, objects, mut slots, caches, mut cells, ages, closures, targets, addresses, mut frames)
   }
 }

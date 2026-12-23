@@ -21,16 +21,16 @@ priv fn record_coroutine(mut vm: Vm, id: u64) {
 
 priv fn create_generator(mut vm: Vm) -> bool fails { Throw } {
   let index = vm.frames.len() - 1
-  let callee = vm.frames[index].callee
-  let asynchronous = vm.program.codes[vm.frames[index].code.to_u64()].asynchronous
+  let callee = vm.frames.list[index].callee
+  let asynchronous = vm.program.codes[vm.frames.list[index].code.to_u64()].asynchronous
   let fallback = if asynchronous { vm.realm.async_generator } else { vm.realm.generator }
   let prototype = prototype_from(mut vm, callee, fallback)?
   let id = add_coroutine(mut vm, Coroutine { kind: if asynchronous { 2 } else { 1 } })
   let kind: ObjectKind = if asynchronous { .AsyncGenerator } else { .Generator }
   let object = Value.object(vm.heap.add_object(Object { kind, prototype, data: id.to_u64() }))
   vm.coroutines[id.to_u64()].object = object
-  vm.frames[index].coroutine = id
-  let landing = vm.frames[index].landing
+  vm.frames.list[index].coroutine = id
+  let landing = vm.frames.list[index].route.landing()
   park(mut vm, id, NO_REGISTER, NO_REGISTER)
   vm.coroutines[id.to_u64()].state = .Fresh
   deliver(mut vm, landing, object)?
@@ -55,7 +55,7 @@ priv fn park(mut vm: Vm, coroutine: u32, value: u16, mode: u16) {
     vm.coroutines[id].mode = mode
     vm.top = base
     let caller = vm.frames.len()
-    if caller > 0 { vm.pc = vm.frames[caller - 1].pc.to_u64() - 1 }
+    if caller > 0 { vm.pc = vm.frames.list[caller - 1].pc.to_u64() - 1 }
     restore_realm(mut vm)
   }
 }
@@ -74,7 +74,9 @@ priv fn unpark(mut vm: Vm, coroutine: u32, landing: Landing, wrap: bool) fails {
     let extras = vm.extras.len().to_u32()
     let restored = std.mem.take(mut vm.coroutines[id].extras)
     vm.extras.append_copy(restored)
-    vm.frames.push(Frame { code: frame.code, pc: frame.pc, base: base.to_u32(), landing, wrap, callee: frame.callee, target: frame.target, coroutine, extras, amount: frame.amount, realm: frame.realm })
+    let route = landing.route()
+    route.wrap = if wrap { 1 } else { 0 }
+    vm.frames.push(Frame { code: frame.code, pc: frame.pc, base: base.to_u32(), route, callee: frame.callee, target: frame.target, coroutine, extras, amount: frame.amount, realm: frame.realm })
     enter_realm(mut vm, frame.realm)
     vm.pc = frame.pc.to_u64() - 1
   }
@@ -120,9 +122,9 @@ priv fn continue_coroutine(mut vm: Vm, coroutine: u32, mode: u8, value: Value, l
 
 priv fn suspend(mut vm: Vm, value_register: u16, mode_register: u16, raw: u8, value: Value) -> bool fails { Throw } {
   let index = vm.frames.len() - 1
-  let coroutine = vm.frames[index].coroutine
-  let landing = vm.frames[index].landing
-  let wrap = vm.frames[index].wrap
+  let coroutine = vm.frames.list[index].coroutine
+  let landing = vm.frames.list[index].route.landing()
+  let wrap = vm.frames.list[index].route.wrap == 1
   park(mut vm, coroutine, value_register, mode_register)
   vm.coroutines[coroutine.to_u64()].raw = raw
   if vm.coroutines[coroutine.to_u64()].kind == 2 {
@@ -143,9 +145,9 @@ priv fn suspend(mut vm: Vm, value_register: u16, mode_register: u16, raw: u8, va
 priv fn await_value(mut vm: Vm, register: u16, value: Value) -> bool fails { Throw } {
   let promise = to_promise(mut vm, value)?
   let index = vm.frames.len() - 1
-  let coroutine = vm.frames[index].coroutine
+  let coroutine = vm.frames.list[index].coroutine
   let id = coroutine.to_u64()
-  let landing = vm.frames[index].landing
+  let landing = vm.frames.list[index].route.landing()
   let first = !vm.coroutines[id].detached && vm.coroutines[id].kind == 0
   park(mut vm, coroutine, register, NO_REGISTER)
   vm.coroutines[id].raw = 0

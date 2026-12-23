@@ -4,14 +4,14 @@ pub shareable service Machine {
   fn reserve(bytes: u64) -> u64
   fn release(address: u64, bytes: u64)
   fn install(address: u64, code: [u8])
-  fn run(address: u64, mut context: [u64], mut stack: [Value], objects: [Object], mut slots: [Value], caches: [Cache], cells: [Value])
+  fn run(address: u64, mut context: Context, mut stack: [Value], objects: [Object], mut slots: [Value], caches: [Cache], mut cells: [Value], ages: [u8], closures: [Closure], targets: [Target], addresses: [u64], mut frames: [Frame])
 }
 
 pub layer Interpreted: Machine {
   fn reserve(bytes: u64) -> u64 { 0 }
   fn release(address: u64, bytes: u64) {}
   fn install(address: u64, code: [u8]) {}
-  fn run(address: u64, mut context: [u64], mut stack: [Value], objects: [Object], mut slots: [Value], caches: [Cache], cells: [Value]) {}
+  fn run(address: u64, mut context: Context, mut stack: [Value], objects: [Object], mut slots: [Value], caches: [Cache], mut cells: [Value], ages: [u8], closures: [Closure], targets: [Target], addresses: [u64], mut frames: [Frame]) {}
 }
 
 priv const CODE_BYTES: u64 = 67_108_864
@@ -37,22 +37,33 @@ priv fn drive(mut vm: Vm, pending: bool) -> Signal needs { Machine } fails { Thr
 
 priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
   let index = vm.frames.len() - 1
-  let pc = vm.frames[index].pc.to_u64()
+  let pc = vm.frames.list[index].pc.to_u64()
   if pc >= vm.addresses.len() || vm.addresses[pc] == 0 {
-    let code = vm.frames[index].code.to_u64()
+    let code = vm.frames.list[index].code.to_u64()
     vm.program.codes[code].heat += 1
     if vm.program.codes[code].heat == (if vm.eager { 1 } else { HOT }) { install_machine_code(mut vm, code) }
     return if vm.eager { 1 } else { COLD_STEPS }
   }
-  vm.context[CONTEXT_BASE.to_u64()] = vm.frames[index].base.to_u64()
-  vm.context[CONTEXT_FUEL.to_u64()] = vm.fuel
-  vm.context[CONTEXT_EPOCH.to_u64()] = vm.heap.epoch
-  vm.context[CONTEXT_COLOR.to_u64()] = vm.heap.color.to_u64()
-  vm.context[CONTEXT_UNDETECTABLE.to_u64()] = vm.undetectable.bits
-  vm.context[CONTEXT_TARGET.to_u64()] = vm.addresses[pc]
-  Machine.run(vm.code_start, mut vm.context, mut vm.stack, vm.heap.objects, mut vm.heap.slots, vm.caches, vm.heap.cells)
-  vm.frames[index].pc = vm.context[CONTEXT_PC.to_u64()].to_u32()
-  vm.fuel = vm.context[CONTEXT_FUEL.to_u64()]
+  while vm.addresses.len() < vm.program.instructions.len() { vm.addresses.push(0) }
+  while vm.targets.len() < vm.program.codes.len() { vm.targets.push(Target {}) }
+  if vm.frames.list.len() < MAX_FRAMES && vm.frames.list.len() < index + 32 {
+    for _ in 0..std.num.min(vm.frames.list.len(), MAX_FRAMES - vm.frames.list.len()) { vm.frames.list.push(Frame {}) }
+  }
+  vm.context.base = vm.frames.list[index].base.to_u64()
+  vm.context.fuel = vm.fuel
+  vm.context.epoch = vm.heap.epoch
+  vm.context.color = vm.heap.color.to_u64()
+  vm.context.undetectable = vm.undetectable
+  vm.context.target = vm.addresses[pc]
+  vm.context.record = index
+  vm.context.landing = vm.current.to_u64()
+  vm.context.global = vm.realm.global
+  vm.context.extras = vm.extras.len()
+  Machine.run(vm.code_start, mut vm.context, mut vm.stack, vm.heap.objects, mut vm.heap.slots, vm.caches, mut vm.heap.cells, vm.heap.cell_ages, vm.closures, vm.targets, vm.addresses, mut vm.frames.list)
+  let index = vm.context.record
+  vm.frames.count = index + 1
+  vm.frames.list[index].pc = vm.context.pc.to_u32()
+  vm.fuel = vm.context.fuel
   1
 }
 
@@ -73,8 +84,19 @@ priv fn install_machine_code(mut vm: Vm, code: u64) needs { Machine } {
     Machine.install(start, translation.code)
     vm.code_used += translation.code.len()
     while vm.addresses.len() < vm.program.instructions.len() { vm.addresses.push(0) }
+    while vm.targets.len() < vm.program.codes.len() { vm.targets.push(Target {}) }
     let entry = vm.program.codes[code].entry.to_u64()
     for i in 0..translation.entries.len() { vm.addresses[entry + i] = start + translation.entries[i].to_u64() }
+    let source: view Code = vm.program.codes[code]
+    vm.targets[code] = Target {
+      address: if is_plain(source) { start } else { 0 },
+      registers: source.registers,
+      parameters: source.parameters,
+      room: source.room,
+      realm: source.realm,
+      raw: if source.strict || source.kind == .Arrow { 1 } else { 0 },
+      entry: source.entry,
+    }
   }
 }
 
@@ -83,6 +105,7 @@ pub fn Vm.release_code(mut vm: Vm) needs { Machine } {
   Machine.release(vm.code_start, CODE_BYTES)
   vm.code_start = 0
   vm.addresses.clear()
+  vm.targets.clear()
 }
 
 pub fn Vm.advance(mut vm: Vm, budget: u64) -> Status { provide { Machine = Interpreted } { vm.advance_compiled(budget) } }

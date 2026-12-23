@@ -234,7 +234,7 @@ priv fn function_bind(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let name = if name.is_string() { name } else { Value.string(EMPTY_STRING) }
   let prefix = vm.heap.string("bound ")
   let name = vm.heap.concat(prefix, name)
-  let data = add_closure(mut vm, 0, move captures)
+  let data = wrap_captures(mut vm, 0, captures)
   let prototype = prototype_of(mut vm, target)?
   let function = vm.heap.add_object(Object { kind: .Bound, prototype, data })
   vm.heap.define(function, vm.names.length, Value.number(length), CONFIGURABLE)

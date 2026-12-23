@@ -24,7 +24,7 @@ priv fn is_constructor(vm: Vm, value: Value) -> bool {
       kind == .Class || kind == .DerivedClass || kind == .Normal && !vm.program.codes[code].generator && !vm.program.codes[code].asynchronous
     }
     .Native => vm.natives[data].constructor
-    .Bound => is_constructor(vm, vm.closures[data].captures[0])
+    .Bound => is_constructor(vm, capture_of(vm, data, 0))
     .Proxy => data & 2 != 0
     _ => false
   }
@@ -361,7 +361,7 @@ priv fn ordinary_instance_of(mut vm: Vm, value: Value, target: Value) -> bool fa
   if !is_callable(vm, target) { return false }
   let id = target.id().to_u64()
   if vm.heap.objects[id].kind == .Bound {
-    let inner = vm.closures[vm.heap.objects[id].data].captures[0]
+    let inner = capture_of(vm, vm.heap.objects[id].data, 0)
     return instance_of(mut vm, value, inner)?
   }
   if !value.is_object() { return false }

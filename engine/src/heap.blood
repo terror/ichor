@@ -241,7 +241,7 @@ pub fn Heap.drop_slots(mut heap: Heap, id: u64) {
   if room > 0 { heap.release_slots(room, heap.objects[id].start) }
 }
 
-priv fn Heap.release_slots(mut heap: Heap, room: u8, start: u32) {
+pub fn Heap.release_slots(mut heap: Heap, room: u8, start: u32) {
   heap.allocated -= std.num.min(heap.allocated, 8u64 << room)
   heap.slots[start.to_u64()] = Value.cell(heap.free_slots[room.to_u64()])
   heap.free_slots[room.to_u64()] = start

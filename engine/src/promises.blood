@@ -98,7 +98,7 @@ priv fn to_promise(mut vm: Vm, value: Value) -> Value fails { Throw } {
 priv fn bound_native(mut vm: Vm, native: Value, move captures: Vec<Value>) -> Value {
   let all: Vec<Value> = [native]
   for value in captures { all.push(value) }
-  let data = add_closure(mut vm, 0, move all)
+  let data = wrap_captures(mut vm, 0, all)
   let prototype = vm.realm.function
   let function = vm.heap.add_object(Object { kind: .Bound, prototype, data })
   vm.heap.define(function, vm.names.length, Value.integer(1), CONFIGURABLE)

@@ -659,7 +659,8 @@ priv fn link_error(mut vm: Vm, module: u32, request: u32, name: Key, ambiguous: 
 }
 
 priv fn module_function(mut vm: Vm, module: u32, code: u32) -> Value {
-  let data = add_closure(mut vm, code, vm.modules[module.to_u64()].cells.clone())
+  let cells = vm.modules[module.to_u64()].cells.clone()
+  let data = wrap_captures(mut vm, code, cells)
   let prototype = vm.realm.function
   Value.object(vm.heap.add_object(Object { kind: .Closure, prototype, data }))
 }

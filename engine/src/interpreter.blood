@@ -9,15 +9,15 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
   let steps = steps
   while true {
     let index = vm.frames.len() - 1
-    let base = vm.frames[index].base.to_u64()
-    let code = vm.frames[index].code.to_u64()
-    let pc = vm.frames[index].pc.to_u64()
+    let base = vm.frames.list[index].base.to_u64()
+    let code = vm.frames.list[index].code.to_u64()
+    let pc = vm.frames.list[index].pc.to_u64()
     let keys = vm.program.codes[code].keys.to_u64()
     let strict = vm.program.codes[code].strict
     vm.top = base + vm.program.codes[code].registers.to_u64()
     while true {
       if steps == 0 {
-        vm.frames[index].pc = pc.to_u32()
+        vm.frames.list[index].pc = pc.to_u32()
         return .Stepped
       }
       steps -= 1
@@ -41,12 +41,12 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
         .LoadCell => { vm.stack[a] = vm.heap.cells[vm.stack[b].id().to_u64()] }
         .StoreCell => vm.heap.set_cell(vm.stack[a], vm.stack[b])
         .LoadCapture => {
-          let closure = vm.heap.objects[vm.frames[index].callee.id().to_u64()].data
-          vm.stack[a] = vm.heap.cells[vm.closures[closure].captures[i.b.to_u64()].id().to_u64()]
+          let closure = vm.heap.objects[vm.frames.list[index].callee.id().to_u64()].data
+          vm.stack[a] = vm.heap.cells[capture_of(vm, closure, i.b.to_u64()).id().to_u64()]
         }
         .StoreCapture => {
-          let closure = vm.heap.objects[vm.frames[index].callee.id().to_u64()].data
-          vm.heap.set_cell(vm.closures[closure].captures[i.a.to_u64()], vm.stack[b])
+          let closure = vm.heap.objects[vm.frames.list[index].callee.id().to_u64()].data
+          vm.heap.set_cell(capture_of(vm, closure, i.a.to_u64()), vm.stack[b])
         }
         .CheckHole => {
           if vm.stack[a] == HOLE {
@@ -135,7 +135,7 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
           if vm.stack[a] != vm.realm.eval { pc = i.target() }
         }
         .DirectEval => {
-          vm.frames[index].pc = pc.to_u32()
+          vm.frames.list[index].pc = pc.to_u32()
           let source = match i.x {
             0 => UNDEFINED
             1 => vm.stack[b + 2]
@@ -428,7 +428,7 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
             vm.fuel = if vm.fuel == 0 { 0 } else { vm.fuel - 1 }
             if vm.fuel == 0 || vm.heap.allocated >= vm.heap.threshold {
               if checkpoint(mut vm)? {
-                vm.frames[index].pc = target.to_u32()
+                vm.frames.list[index].pc = target.to_u32()
                 return .Paused
               }
             }
@@ -591,15 +591,15 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
         }
         .TailCall => {
           if !can_replace_frame(vm, index, vm.stack[b]) { continue }
-          vm.frames[index].pc = pc.to_u32()
+          vm.frames.list[index].pc = pc.to_u32()
           vm.fuel = if vm.fuel == 0 { 0 } else { vm.fuel - 1 }
           if vm.fuel == 0 || vm.heap.allocated >= vm.heap.threshold {
             if checkpoint(mut vm)? {
-              vm.frames[index].pc = (pc - 1).to_u32()
+              vm.frames.list[index].pc = (pc - 1).to_u32()
               return .Paused
             }
           }
-          let landing = vm.frames[index].landing
+          let landing = vm.frames.list[index].route.landing()
           let _ = pop_frame(mut vm)
           restore_realm(mut vm)
           vm.top = base
@@ -668,13 +668,14 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
         }
         .Closure => {
           let function = vm.program.codes[code].functions[i.b.to_u64()]
-          let captures = capture_cells(vm, function, index, base)
-          vm.stack[a] = make_closure(mut vm, function, move captures)
+          let closure = make_closure(mut vm, function)
+          fill_captures(mut vm, closure, index, base)
+          vm.stack[a] = closure
         }
         .NewClass => {
           let function = vm.program.codes[code].functions[i.b.to_u64()]
-          let captures = capture_cells(vm, function, index, base)
-          let (constructor, prototype) = define_class(mut vm, vm.stack[a], function, move captures)?
+          let (constructor, prototype) = define_class(mut vm, vm.stack[a], function)?
+          fill_captures(mut vm, constructor, index, base)
           vm.stack[a] = constructor
           vm.stack[a + 1] = prototype
         }
@@ -685,18 +686,18 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
         .InitializeFields => {
           let fields = vm.closures[vm.heap.objects[vm.stack[a].id().to_u64()].data].fields
           if fields != UNDEFINED {
-            vm.frames[index].pc = pc.to_u32()
+            vm.frames.list[index].pc = pc.to_u32()
             let start = vm.top
             begin_call(mut vm, Call { callee: fields, receiver: vm.stack[b], start, count: 0 }, Landing { delivery: .Discard })?
             break
           }
         }
         .Call => {
-          vm.frames[index].pc = pc.to_u32()
+          vm.frames.list[index].pc = pc.to_u32()
           vm.fuel = if vm.fuel == 0 { 0 } else { vm.fuel - 1 }
           if vm.fuel == 0 || vm.heap.allocated >= vm.heap.threshold {
             if checkpoint(mut vm)? {
-              vm.frames[index].pc = (pc - 1).to_u32()
+              vm.frames.list[index].pc = (pc - 1).to_u32()
               return .Paused
             }
           }
@@ -707,14 +708,14 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
           vm.top = top
         }
         .CallSpread => {
-          vm.frames[index].pc = pc.to_u32()
+          vm.frames.list[index].pc = pc.to_u32()
           let top = vm.top
           let call = spread_call(mut vm, vm.stack[b], vm.stack[b + 1], vm.stack[b + 2], UNDEFINED)?
           if begin_call(mut vm, call, Landing { delivery: .Register, dst: i.a })? { break }
           vm.top = top
         }
         .New | .NewSpread | .SuperCall | .SuperCallSpread => {
-          vm.frames[index].pc = pc.to_u32()
+          vm.frames.list[index].pc = pc.to_u32()
           if i.op == .New && construct_simple(mut vm, vm.stack[b], b + 2, i.c.to_u64(), i.a) { break }
           let top = vm.top
           let inherited = i.op == .SuperCall || i.op == .SuperCallSpread
@@ -730,12 +731,12 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
           vm.top = top
         }
         .Return => {
-          let landing = vm.frames[index].landing
-          if i.x == 0 && (landing.delivery == .Register || landing.delivery == .Construct) && vm.frames[index].coroutine == 0 {
+          let landing = vm.frames.list[index].route.landing()
+          if i.x == 0 && (landing.delivery == .Register || landing.delivery == .Construct) && vm.frames.list[index].coroutine == 0 {
             let value = if landing.delivery == .Construct { constructed(mut vm, code, vm.stack[a], vm.stack[base]) } else { vm.stack[a] }
             let _ = pop_frame(mut vm)
             restore_realm(mut vm)
-            vm.stack[vm.frames[index - 1].base.to_u64() + landing.dst.to_u64()] = value
+            vm.stack[vm.frames.list[index - 1].base.to_u64() + landing.dst.to_u64()] = value
             break
           }
           let value = if i.x == 1 { derived_result(mut vm, vm.stack[a], vm.stack[b])? } else { vm.stack[a] }
@@ -751,7 +752,7 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
         .GetIterator => get_iterator(mut vm, vm.stack[b], a)?
         .GetAsyncIterator => get_async_iterator(mut vm, vm.stack[b], a)?
         .IteratorNext => {
-          vm.frames[index].pc = pc.to_u32()
+          vm.frames.list[index].pc = pc.to_u32()
           let iterator = vm.stack[b]
           let next = vm.stack[b + 1]
           let landing = Landing { delivery: .Step, dst: i.a, second: i.c }
@@ -824,12 +825,12 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
           vm.stack[a] = new_regexp(mut vm, prototype, pattern, flags)?
         }
         .CreateGenerator => {
-          vm.frames[index].pc = pc.to_u32()
+          vm.frames.list[index].pc = pc.to_u32()
           if create_generator(mut vm)? { return .Done }
           break
         }
         .Yield => {
-          vm.frames[index].pc = pc.to_u32()
+          vm.frames.list[index].pc = pc.to_u32()
           let value = vm.stack[a]
           if suspend(mut vm, i.a, i.b, i.x, value)? { return .Done }
           break
@@ -840,7 +841,7 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
           if result != HOLE { vm.stack[a + 4] = result }
         }
         .Await => {
-          vm.frames[index].pc = pc.to_u32()
+          vm.frames.list[index].pc = pc.to_u32()
           if await_value(mut vm, i.a, vm.stack[a])? { return .Done }
           break
         }
@@ -851,8 +852,8 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
           vm.stack[a] = new_array(mut vm, move rest)
         }
         .Arguments => { vm.stack[a] = arguments_object(mut vm, index, i.b == 0) }
-        .NewTarget => { vm.stack[a] = vm.frames[index].target }
-        .Callee => { vm.stack[a] = vm.frames[index].callee }
+        .NewTarget => { vm.stack[a] = vm.frames.list[index].target }
+        .Callee => { vm.stack[a] = vm.frames.list[index].callee }
         .RequireObject => {
           if vm.stack[a].is_nullish() {
             let text = display(mut vm, vm.stack[a])
@@ -860,7 +861,7 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
           }
         }
         .Step => {
-          vm.frames[index].pc = pc.to_u32()
+          vm.frames.list[index].pc = pc.to_u32()
           let top = vm.top
           match step(mut vm, base)? {
             .Finish => {
@@ -900,19 +901,6 @@ priv fn type_index(vm: Vm, value: Value) -> u64 {
   if value.is_bigint() { return 7 }
   if value == vm.undetectable { return 0 }
   if is_callable(vm, value) { 5 } else { 6 }
-}
-
-priv fn capture_cells(vm: Vm, function: u32, index: u64, base: u64) -> Vec<Value> {
-  let id = function.to_u64()
-  let captures = Vec.with_capacity<Value>(vm.program.codes[id].captures.len())
-  for i in 0..vm.program.codes[id].captures.len() {
-    let capture = vm.program.codes[id].captures[i]
-    if capture.local { captures.push(vm.stack[base + capture.index.to_u64()]) } else {
-      let closure = vm.heap.objects[vm.frames[index].callee.id().to_u64()].data
-      captures.push(vm.closures[closure].captures[capture.index.to_u64()])
-    }
-  }
-  captures
 }
 
 priv fn check_lexical(mut vm: Vm, key: Key) fails { Throw } {
@@ -962,7 +950,10 @@ priv fn constructed(mut vm: Vm, code: u64, value: Value, receiver: Value) -> Val
   let value = if value.is_object() { value } else { receiver }
   if value.is_object() {
     let room = std.num.min(vm.heap.objects[value.id().to_u64()].count, 64)
-    if room > vm.program.codes[code].room { vm.program.codes[code].room = room }
+    if room > vm.program.codes[code].room {
+      vm.program.codes[code].room = room
+      if code < vm.targets.len() { vm.targets[code].room = room }
+    }
   }
   value
 }
@@ -974,7 +965,7 @@ priv fn enter_simple(mut vm: Vm, callee: Value, receiver: Value, start: u64, cou
   let code = vm.closures[vm.heap.objects[id].data].code.to_u64()
   let realm = vm.program.codes[code].realm
   if !vm.program.codes[code].simple || realm != vm.current || vm.frames.len() >= MAX_FRAMES { return false }
-  let receiver = if receiver.is_object() || vm.program.codes[code].strict {
+  let receiver = if receiver.is_object() || vm.program.codes[code].strict || vm.program.codes[code].kind == .Arrow {
     receiver
   } else if receiver.is_nullish() {
     vm.realm.global
@@ -993,7 +984,7 @@ priv fn push_simple(mut vm: Vm, code: u64, base: u64, start: u64, count: u64, ca
   for i in 0..vm.program.codes[code].parameters.to_u64() { vm.stack[base + 1 + i] = if i < count { vm.stack[start + i] } else { UNDEFINED } }
   let extras = vm.extras.len().to_u32()
   let amount = if vm.program.codes[code].variadic { save_extras(mut vm, start, count) } else { 0 }
-  vm.frames.push(Frame { code: code.to_u32(), pc: vm.program.codes[code].entry, base: base.to_u32(), landing, callee, target, extras, amount, realm: vm.current })
+  vm.frames.push(Frame { code: code.to_u32(), pc: vm.program.codes[code].entry, base: base.to_u32(), route: landing.route(), callee, target, extras, amount, realm: vm.current })
 }
 
 priv fn construct_simple(mut vm: Vm, callee: Value, start: u64, count: u64, dst: u16) -> bool {
@@ -1210,7 +1201,7 @@ priv fn derived_result(mut vm: Vm, value: Value, receiver: Value) -> Value fails
   if value.is_object() { return value }
   if value == UNDEFINED && receiver != HOLE { return receiver }
   if vm.frames.len() > 1 {
-    let realm = vm.frames[vm.frames.len() - 2].realm
+    let realm = vm.frames.list[vm.frames.len() - 2].realm
     enter_realm(mut vm, realm)
   }
   if value != UNDEFINED { fail type_error(mut vm, "Derived constructors may only return object or undefined") }
@@ -1225,8 +1216,8 @@ priv fn has_plain_prototype(vm: Vm, id: u64) -> bool {
 }
 
 priv fn can_replace_frame(vm: Vm, index: u64, callee: Value) -> bool {
-  let landing = vm.frames[index].landing.delivery
-  if landing == .Construct || vm.frames[index].wrap || vm.frames[index].coroutine != 0 || kind_of(vm, callee) != .Closure { return false }
+  let landing = vm.frames.list[index].route.landing().delivery
+  if landing == .Construct || vm.frames.list[index].route.wrap == 1 || vm.frames.list[index].coroutine != 0 || kind_of(vm, callee) != .Closure { return false }
   let code = vm.closures[vm.heap.objects[callee.id().to_u64()].data].code.to_u64()
   let kind = vm.program.codes[code].kind
   !vm.program.codes[code].generator && !vm.program.codes[code].asynchronous && kind != .Class && kind != .DerivedClass
@@ -1243,7 +1234,7 @@ priv fn arguments_object(mut vm: Vm, index: u64, strict: bool) -> Value {
   let prototype = vm.realm.object
   if !strict && vm.arguments_shape != 0 {
     let values = vm.realm.array_values
-    let callee = vm.frames[index].callee
+    let callee = vm.frames.list[index].callee
     let id = vm.heap.add_filled(Object { kind: .Arguments, prototype, shape: vm.arguments_shape }, [length, values, callee])
     if !elements.is_empty() { vm.heap.append_elements(id.to_u64(), elements) }
     return Value.object(id)
@@ -1257,7 +1248,7 @@ priv fn arguments_object(mut vm: Vm, index: u64, strict: bool) -> Value {
     let pair = accessor_pair(mut vm, thrower, thrower)
     vm.heap.define(id, vm.names.callee, pair, ACCESSOR)
   } else {
-    let callee = vm.frames[index].callee
+    let callee = vm.frames.list[index].callee
     vm.heap.define(id, vm.names.callee, callee, HIDDEN_FLAGS)
     vm.arguments_shape = vm.heap.objects[id.to_u64()].shape
   }

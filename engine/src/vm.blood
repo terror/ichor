@@ -5,10 +5,10 @@ pub struct Throw {}
 
 @repr(u8)
 @derive(Copy, Eq)
-priv enum Delivery { Register, Construct, Step, Discard, Exit, Settle }
+pub enum Delivery { Register, Construct, Step, Discard, Exit, Settle }
 
 @derive(Copy)
-priv struct Landing {
+pub struct Landing {
   delivery: Delivery
   dst: u16 = 0
   second: u16 = 0
@@ -24,24 +24,86 @@ priv struct Call {
   magic: u8 = 0
 }
 
+@repr(C)
 @derive(Copy)
-priv struct Frame {
-  code: u32
-  pc: u32
-  base: u32
-  landing: Landing
-  wrap: bool = false
-  callee: Value
-  target: Value
+pub struct Route {
+  delivery: u8 = 4
+  wrap: u8 = 0
+  dst: u16 = 0
+  second: u16 = 0
+}
+
+@inline(always)
+pub fn Landing.route(landing: Landing) -> Route {
+  let delivery: u8 = match landing.delivery {
+    .Register => 0
+    .Construct => 1
+    .Step => 2
+    .Discard => 3
+    .Exit => 4
+    .Settle => 5
+  }
+  Route { delivery, dst: landing.dst, second: landing.second }
+}
+
+@inline(always)
+pub fn Route.landing(route: Route) -> Landing {
+  let delivery: Delivery = match route.delivery {
+    0 => .Register
+    1 => .Construct
+    2 => .Step
+    3 => .Discard
+    4 => .Exit
+    _ => .Settle
+  }
+  Landing { delivery, dst: route.dst, second: route.second }
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Frame {
+  code: u32 = 0
+  pc: u32 = 0
+  base: u32 = 0
   coroutine: u32 = 0
   extras: u32 = 0
   amount: u32 = 0
-  realm: u32
+  realm: u32 = 0
+  route: Route = Route {}
+  callee: Value = UNDEFINED
+  target: Value = UNDEFINED
 }
 
-priv struct Closure {
-  code: u32
-  captures: Vec<Value>
+pub struct Frames {
+  list: Vec<Frame> = []
+  count: u64 = 0
+}
+
+@inline(always)
+pub fn Frames.len(frames: Frames) -> u64 { frames.count }
+
+@inline(always)
+pub fn Frames.is_empty(frames: Frames) -> bool { frames.count == 0 }
+
+@inline(always)
+pub fn Frames.push(mut frames: Frames, frame: Frame) {
+  if frames.count < frames.list.len() { frames.list[frames.count] = frame } else { frames.list.push(frame) }
+  frames.count += 1
+}
+
+pub fn Frames.try_pop(mut frames: Frames) -> Option<Frame> {
+  if frames.count == 0 { return .None }
+  frames.count -= 1
+  .Some(frames.list[frames.count])
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Closure {
+  code: u32 = 0
+  start: u32 = 0
+  count: u32 = 0
+  room: u32 = 0
   fields: Value = UNDEFINED
 }
 
@@ -162,7 +224,7 @@ pub linear struct Vm {
   pub heap: Heap
   pub program: Program
   priv stack: Vec<Value>
-  priv frames: Vec<Frame>
+  priv frames: Frames
   priv closures: Vec<Closure>
   priv free_closures: Vec<u32>
   priv free_coroutines: Vec<u32>
@@ -238,7 +300,8 @@ pub linear struct Vm {
   priv code_start: u64 = 0
   priv code_used: u64 = 0
   priv addresses: Vec<u64> = []
-  priv context: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0]
+  priv targets: Vec<Target> = []
+  priv context: Context = Context {}
   priv stubs: Vec<Stub>
   priv staged: Call
   priv counts: Map<str, u64>
@@ -316,7 +379,7 @@ priv fn argument(vm: Vm, call: Call, index: u64) -> Value {
   if index < call.count { vm.stack[call.start + index] } else { UNDEFINED }
 }
 
-priv fn landing_base(vm: Vm) -> u64 { vm.frames[vm.frames.len() - 1].base.to_u64() }
+priv fn landing_base(vm: Vm) -> u64 { vm.frames.list[vm.frames.len() - 1].base.to_u64() }
 
 priv fn deliver(mut vm: Vm, landing: Landing, value: Value) fails { Throw } {
   match landing.delivery {
@@ -357,16 +420,16 @@ priv fn begin_call(mut vm: Vm, first: Call, landing: Landing) -> bool fails { Th
       .Closure => return enter_closure(mut vm, call, landing)?
       .Bound => {
         let bound = vm.heap.objects[id].data
-        let extra = vm.closures[bound].captures.len() - 2
+        let extra = vm.closures[bound].count.to_u64() - 2
         let start = vm.top
         ensure(mut vm, start + extra + call.count + 1)
-        for i in 0..extra { vm.stack[start + i] = vm.closures[bound].captures[i + 2] }
+        for i in 0..extra { vm.stack[start + i] = capture_of(vm, bound, i + 2) }
         for i in 0..call.count { vm.stack[start + extra + i] = vm.stack[call.start + i] }
         vm.top = start + extra + call.count
-        let target = vm.closures[bound].captures[0]
+        let target = capture_of(vm, bound, 0)
         call = Call {
           callee: target,
-          receiver: vm.closures[bound].captures[1],
+          receiver: capture_of(vm, bound, 1),
           start,
           count: extra + call.count,
           target: if call.target == call.callee { target } else { call.target },
@@ -447,8 +510,8 @@ priv fn save_extras(mut vm: Vm, start: u64, count: u64) -> u32 {
 }
 
 priv fn frame_extras(vm: Vm, index: u64) -> [Value] {
-  let start = vm.frames[index].extras.to_u64()
-  vm.extras[start..start + vm.frames[index].amount.to_u64()]
+  let start = vm.frames.list[index].extras.to_u64()
+  vm.extras[start..start + vm.frames.list[index].amount.to_u64()]
 }
 
 @inline
@@ -506,7 +569,7 @@ priv fn enter_closure(mut vm: Vm, call: Call, landing: Landing) -> bool fails { 
     code: code.to_u32(),
     pc: vm.program.codes[code].entry,
     base: base.to_u32(),
-    landing: if constructs && landing.delivery == .Register { Landing { delivery: .Construct, dst: landing.dst } } else { landing },
+    route: (if constructs && landing.delivery == .Register { Landing { delivery: .Construct, dst: landing.dst } } else { landing }).route(),
     callee: call.callee,
     target: call.target,
     coroutine,
@@ -548,7 +611,7 @@ priv fn invoke_call(mut vm: Vm, call: Call) -> Result<Value, Throw> {
     let _ = range_error(mut vm, "Maximum call stack size exceeded")
     return .Err(Throw {})
   }
-  if floor > 0 { vm.frames[floor - 1].pc = pc.to_u32() + 1 }
+  if floor > 0 { vm.frames.list[floor - 1].pc = pc.to_u32() + 1 }
   vm.depth += 1
   let nesting = vm.nesting
   let bottom = vm.floor
@@ -600,26 +663,26 @@ priv fn unwind(mut vm: Vm, floor: u64) -> bool fails { Throw } {
   while vm.frames.len() > floor {
     restore_realm(mut vm)
     let index = vm.frames.len() - 1
-    let code = vm.frames[index].code.to_u64()
+    let code = vm.frames.list[index].code.to_u64()
     let pc = vm.pc.to_u32()
     if !vm.halted {
       for i in 0..vm.program.codes[code].handlers.len() {
         let handler = vm.program.codes[code].handlers[i]
         if handler.start <= pc && pc < handler.end {
-          let base = vm.frames[index].base.to_u64()
-          vm.frames[index].pc = handler.target
+          let base = vm.frames.list[index].base.to_u64()
+          vm.frames.list[index].pc = handler.target
           vm.stack[base + handler.register.to_u64()] = vm.thrown
           vm.top = base + vm.program.codes[code].registers.to_u64()
           return false
         }
       }
     }
-    if vm.frames[index].code <= AWAIT_CODE + 1 && !vm.halted { abandon_step(mut vm, vm.frames[index].base.to_u64()) }
+    if vm.frames.list[index].code <= AWAIT_CODE + 1 && !vm.halted { abandon_step(mut vm, vm.frames.list[index].base.to_u64()) }
     if pop_frame(mut vm) is .Some(frame) {
       vm.top = frame.base.to_u64()
-      let landing = frame.landing
+      let landing = frame.route.landing()
       let caller = vm.frames.len()
-      if caller > 0 { vm.pc = vm.frames[caller - 1].pc.to_u64() - 1 }
+      if caller > 0 { vm.pc = vm.frames.list[caller - 1].pc.to_u64() - 1 }
       restore_realm(mut vm)
       if frame.coroutine != 0 && !vm.halted {
         if abandon(mut vm, frame.coroutine, landing)? {
@@ -659,16 +722,16 @@ priv fn abandon(mut vm: Vm, coroutine: u32, landing: Landing) -> bool fails { Th
 priv fn complete(mut vm: Vm, value: Value) -> bool fails { Throw } {
   if pop_frame(mut vm) is .Some(frame) {
     vm.top = frame.base.to_u64()
-    let landing = frame.landing
+    let landing = frame.route.landing()
     let caller = vm.frames.len()
-    if caller > 0 { vm.pc = vm.frames[caller - 1].pc.to_u64() - 1 }
+    if caller > 0 { vm.pc = vm.frames.list[caller - 1].pc.to_u64() - 1 }
     restore_realm(mut vm)
     let value = if frame.target != UNDEFINED && !value.is_object() { vm.stack[frame.base.to_u64()] } else { value }
     let value = if landing.delivery == .Construct { constructed(mut vm, frame.code.to_u64(), value, value) } else { value }
     if frame.coroutine == 0 {
       deliver(mut vm, landing, value)?
     } else {
-      finish_coroutine(mut vm, frame.coroutine, landing, frame.wrap, value)?
+      finish_coroutine(mut vm, frame.coroutine, landing, frame.route.wrap == 1, value)?
     }
     return landing.delivery == .Exit || landing.delivery == .Settle
   }

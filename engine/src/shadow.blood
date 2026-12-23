@@ -87,7 +87,7 @@ priv fn shadow_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let specifier = to_text(mut vm, first)?
   let name = argument(vm, call, 1)
   if !name.is_string() { fail type_error(mut vm, "ShadowRealm.prototype.importValue requires a string export name") }
-  let source = if vm.frames.is_empty() { 0 } else { vm.program.codes[vm.frames[vm.frames.len() - 1].code.to_u64()].source.to_u64() }
+  let source = if vm.frames.is_empty() { 0 } else { vm.program.codes[vm.frames.list[vm.frames.len() - 1].code.to_u64()].source.to_u64() }
   let previous = vm.current
   enter_realm(mut vm, realm)
   let inner = try { Option<Value>.Some(import_call(mut vm, specifier, UNDEFINED, source, .Evaluation)?) } catch {

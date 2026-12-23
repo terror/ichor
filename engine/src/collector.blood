@@ -148,9 +148,9 @@ priv fn mark_roots(mut vm: Vm, mut m: Marker) {
   for i in 0..vm.top { trace(mut vm, mut m, vm.stack[i]) }
   for i in 0..vm.roots.len() { trace(mut vm, mut m, vm.roots[i]) }
   for i in 0..vm.frames.len() {
-    trace(mut vm, mut m, vm.frames[i].callee)
-    trace(mut vm, mut m, vm.frames[i].target)
-    mark_coroutine(mut vm, mut m, vm.frames[i].coroutine)
+    trace(mut vm, mut m, vm.frames.list[i].callee)
+    trace(mut vm, mut m, vm.frames.list[i].target)
+    mark_coroutine(mut vm, mut m, vm.frames.list[i].coroutine)
   }
   for i in 0..vm.extras.len() { trace(mut vm, mut m, vm.extras[i]) }
   let scanned = if m.checking { Scanned {} } else { vm.scanned }
@@ -217,7 +217,7 @@ priv fn trace_object(mut vm: Vm, mut m: Marker, id: u64) {
   match vm.heap.objects[id].kind {
     .Closure | .Bound => {
       trace(mut vm, mut m, vm.closures[data].fields)
-      for i in 0..vm.closures[data].captures.len() { trace(mut vm, mut m, vm.closures[data].captures[i]) }
+      for i in 0..vm.closures[data].count.to_u64() { trace(mut vm, mut m, capture_of(vm, data, i)) }
     }
     .Promise => {
       trace(mut vm, mut m, vm.promises[data].result)
@@ -487,8 +487,10 @@ priv fn free_object(mut vm: Vm, i: u64) -> u64 {
   let data = vm.heap.objects[i].data
   match vm.heap.objects[i].kind {
     .Closure | .Bound => {
-      size += 48 + vm.closures[data].captures.len() * 8
-      vm.closures[data] = Closure { code: 0, captures: [] }
+      size += CLOSURE_SIZE
+      let closure = vm.closures[data]
+      if closure.room > 0 { vm.heap.release_slots(closure.room.to_u8(), closure.start) }
+      vm.closures[data] = Closure {}
       vm.free_closures.push(data.to_u32())
     }
     .Promise => {

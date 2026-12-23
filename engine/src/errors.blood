@@ -65,7 +65,7 @@ priv fn throw_value(mut vm: Vm, value: Value) -> Throw {
 priv fn callee_text(vm: Vm) -> str {
   let index = vm.frames.len()
   if index == 0 { return "" }
-  let code = vm.frames[index - 1].code.to_u64()
+  let code = vm.frames.list[index - 1].code.to_u64()
   let pc = vm.pc.to_u32()
   for note in vm.program.codes[code].callees {
     if note.pc == pc {
@@ -117,8 +117,8 @@ priv fn visible_position(vm: Vm) -> i64 {
   let innermost = true
   while i > 0 {
     i -= 1
-    let code = vm.frames[i].code.to_u64()
-    let pc = if innermost { vm.pc } else { vm.frames[i].pc.to_u64() - 1 }
+    let code = vm.frames.list[i].code.to_u64()
+    let pc = if innermost { vm.pc } else { vm.frames.list[i].pc.to_u64() - 1 }
     innermost = false
     if !vm.program.sources[vm.program.codes[code].source.to_u64()].hidden { return vm.program.positions[pc].to_i64() }
   }
@@ -132,8 +132,8 @@ priv fn stack_trace(mut vm: Vm, skipped: u64) -> str {
   let innermost = true
   while i > skipped && shown < 10 {
     i -= 1
-    let code = vm.frames[i].code.to_u64()
-    let pc = if innermost { vm.pc } else { vm.frames[i].pc.to_u64() - 1 }
+    let code = vm.frames.list[i].code.to_u64()
+    let pc = if innermost { vm.pc } else { vm.frames.list[i].pc.to_u64() - 1 }
     innermost = false
     let source = vm.program.codes[code].source.to_u64()
     if vm.program.sources[source].hidden { continue }
