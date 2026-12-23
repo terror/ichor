@@ -40,7 +40,7 @@ priv const MAC_FLAGS: i32 = 0x1802
 priv const LINUX_FLAGS: i32 = 0x4022
 priv const FAILED: u64 = 0xffff_ffff_ffff_ffff
 
-pub fn supported() -> bool { (std.os.target() is .MacOs || std.os.target() is .Linux) && std.os.host_cpu() is .Aarch64 }
+pub fn supported() -> bool { std.os.target() is .Linux || std.os.target() is .MacOs && std.os.host_cpu() is .Aarch64 }
 
 priv fn protect_pages(address: u64, bytes: u64, protection: i32) -> bool needs { Memory } {
   if std.os.target() is .Linux {
