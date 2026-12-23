@@ -77,9 +77,10 @@ fuzz start='1' count='1000':
   ./vendor/ichor-fuzz synthesized fuzz/synthesized.txt fuzz/assertions.js
 
 [group: 'test']
+[positional-arguments]
 compare program='calls' start='1' count='100' *engines='v8=node':
   blood build ichor.shell.main -o vendor/ichor
-  node bin/compare.mjs fuzz/{{ program }}.js {{ start }} {{ count }} "ichor=./vendor/ichor run" "{{ engines }}"
+  shift 3 && node bin/compare.mjs fuzz/{{ program }}.js {{ start }} {{ count }} 'ichor=./vendor/ichor run' "$@"
 
 [group: 'dev']
 fetch-packages:

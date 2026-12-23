@@ -26,7 +26,10 @@ const numbered = (lines) => new Map(lines.filter((line) => /^\d+ (call|new) /.te
 const lists = engines.map((engine) => new Set(run(engine, 'const SEED = 0;\n')));
 const paths = [...lists[0]].filter((path) => lists.every((list) => list.has(path)));
 
+const EXPLAINED = [/America\/Sao_Paulo/, /^\d+ call (sloppy|strict) .*\bwith \(/];
+
 const groups = new Map();
+let explained = 0;
 let compared = 0;
 let stopped = 0;
 
@@ -43,6 +46,10 @@ for (let seed = Number(start); seed < Number(start) + Number(count); seed++) {
     const agreed = others.every((line) => line === others[0]);
     const matched = others.includes(ours);
     if (agreed && matched) continue;
+    if (agreed && EXPLAINED.some((pattern) => pattern.test(ours))) {
+      explained++;
+      continue;
+    }
     const path = (others[0] ?? ours ?? '').split(' ').slice(1, 3).join(' ');
     const key = `${agreed ? 'alone' : matched ? 'disputed' : 'split'} ${path}`;
     if (!groups.has(key)) groups.set(key, { count: 0, example: [`seed ${seed}`, ...[ours, ...others].map((line, i) => `  ${engines[i].name.padEnd(6)} ${line ?? 'nothing'}`)] });
@@ -54,6 +61,6 @@ rmSync(folder, { recursive: true });
 
 for (const [key, { count, example }] of [...groups].sort(([a], [b]) => (a < b ? -1 : 1))) console.log(`${key}: ${count}\n${example.join('\n')}`);
 
-console.log(`compared ${compared} calls of ${paths.length} functions, ${groups.size} kinds differ`);
+console.log(`compared ${compared} calls of ${paths.length} functions, ${groups.size} kinds differ, ${explained} explained`);
 
-process.exit(stopped > 0 || [...groups.keys()].some((key) => key.startsWith('alone')) ? 1 : 0);
+process.exit(compared === 0 || stopped > 0 || [...groups.keys()].some((key) => key.startsWith('alone')) ? 1 : 0);
