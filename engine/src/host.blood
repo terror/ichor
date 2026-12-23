@@ -200,7 +200,7 @@ priv fn next_timer(vm: Vm) -> Option<u64> {
 
 priv fn start_timer(mut vm: Vm, index: u64) -> bool fails { Throw } {
   let timer = vm.timers[index]
-  if timer.repeats { vm.timers[index].at = vm.now + timer.interval } else { let _ = vm.timers.try_remove(index) }
+  if timer.repeats { vm.timers[index].at = clock(vm) + timer.interval } else { let _ = vm.timers.try_remove(index) }
   let call = spread_call(mut vm, timer.callback, UNDEFINED, timer.argument, UNDEFINED)?
   begin_call(mut vm, call, Landing { delivery: .Exit })?
 }
@@ -208,6 +208,7 @@ priv fn start_timer(mut vm: Vm, index: u64) -> bool fails { Throw } {
 pub fn Vm.advance(mut vm: Vm, budget: u64) -> Status {
   vm.fuel = budget
   vm.slice = true
+  vm.ticked = if vm.ticking { real_time() } else { 0.0 }
   start_waits(mut vm)
   while true {
     if vm.halted { return .Finished }

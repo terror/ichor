@@ -254,6 +254,8 @@ pub linear struct Vm {
   priv next_timer: u32
   pub seed: u64
   pub now: f64
+  pub ticking: bool
+  priv ticked: f64
   priv started: f64
   pub zone: f64
   priv inspecting: Vec<u32>

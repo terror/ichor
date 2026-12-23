@@ -36,7 +36,7 @@ priv fn console_state(mut vm: Vm, call: Call) -> Value fails { Throw } {
     }
     4 => {
       let label = label_of(mut vm, call)?
-      vm.clocks.insert(label, vm.now)
+      vm.clocks.insert(label, clock(vm))
     }
     _ => {
       let label = label_of(mut vm, call)?
@@ -44,7 +44,7 @@ priv fn console_state(mut vm: Vm, call: Call) -> Value fails { Throw } {
         write_text(mut vm, .Warn, "Timer '$label' does not exist")
         return UNDEFINED
       }
-      let elapsed = fixed_text(vm.now - started, 1)
+      let elapsed = fixed_text(clock(vm) - started, 1)
       if call.magic == 5 { log_after(mut vm, .Log, "$label: $elapsed ms", call) } else {
         write_text(mut vm, .Log, "$label: $elapsed ms")
         let _ = vm.clocks.remove(label) ?? 0.0

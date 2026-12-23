@@ -162,7 +162,7 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
     .RegExpSource => regexp_source(mut vm, call)?
     .RegExpFlag => regexp_flag(mut vm, call)?
     .DateConstructor => date_constructor(mut vm, call)?
-    .DateNow => Value.number(std.f64.floor(vm.now))
+    .DateNow => Value.number(std.f64.floor(clock(vm)))
     .DateInstant => date_instant(mut vm, call)?
     .TemporalConstructor => temporal_constructor(mut vm, call)?
     .TemporalGet => temporal_get(mut vm, call)?
@@ -213,7 +213,7 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
       let text = vm.heap.text(source)
       evaluate(mut vm, text)?
     }
-    .Now => Value.number(vm.now - vm.started)
+    .Now => Value.number(clock(vm) - vm.started)
   }
 }
 
@@ -710,6 +710,6 @@ priv fn timer_function(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let rest: Vec<Value> = []
   for i in 2..std.num.max(call.count, 2) { rest.push(argument(vm, call, i)) }
   let argument = new_array(mut vm, move rest)
-  vm.timers.push(Timer { id, at: vm.now + delay, interval: delay, repeats: call.magic == 1, callback, argument })
+  vm.timers.push(Timer { id, at: clock(vm) + delay, interval: delay, repeats: call.magic == 1, callback, argument })
   Value.count(id.to_u64())
 }

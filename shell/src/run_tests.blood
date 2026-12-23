@@ -7,6 +7,6 @@ test "programs run" {
     assert status == 1
     assert std.sys.Stdio.Capture.stdout_text()? == "foo\n  bar\n"
     assert std.sys.Stdio.Capture.stderr_text()? == "Uncaught 1\n"
-    assert std.sys.Clock.Test.reading() == 5_000_000
+    assert std.sys.Clock.Test.reading() >= 5_000_000
   }
 }

@@ -389,7 +389,9 @@ pub fn Vm.park(mut vm: Vm, delay: f64) {
 
 pub fn real_time() -> f64 { std.sync.wait_clock_ns().to_f64() / 1000000.0 }
 
-priv fn current_time(vm: Vm) -> f64 { if vm.depth == 0 { vm.now } else { real_time() } }
+priv fn clock(vm: Vm) -> f64 { if vm.ticking { vm.now + real_time() - vm.ticked } else { vm.now } }
+
+priv fn current_time(vm: Vm) -> f64 { if vm.depth == 0 { clock(vm) } else { real_time() } }
 
 priv fn rest(mut vm: Vm, delay: f64) -> Step {
   if vm.slice && vm.depth == 0 {

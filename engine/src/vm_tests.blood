@@ -245,6 +245,14 @@ test "survivors are promoted" {
   vm.close()
 }
 
+test "the clock moves within a slice" {
+  let vm = Vm.new()
+  vm.ticking = true
+  let _ = vm.start("", "const foo = performance.now(), bar = Date.now(); while (performance.now() - foo < 2 || Date.now() === bar); setTimeout(() => {}, 5)", false)
+  assert vm.advance(1_000_000_000) is .Waiting { delay } && delay > 5.0
+  vm.close()
+}
+
 test "waits are timed from the next slice" {
   let vm = Vm.new()
   let _ = vm.start("", "const foo = new Int32Array(new SharedArrayBuffer(8)); Atomics.wait(foo, 0, 0, 10); Atomics.waitAsync(foo, 0, 0, 10)", false)

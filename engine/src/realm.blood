@@ -428,6 +428,8 @@ pub fn Vm.new() -> Vm {
     next_timer: 1,
     seed: 0x9e37_79b9_7f4a_7c15,
     now: 0.0,
+    ticking: false,
+    ticked: 0.0,
     started: 0.0,
     zone: 0.0,
     inspecting: [],

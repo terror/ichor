@@ -130,9 +130,9 @@ priv fn date_from_arguments(mut vm: Vm, call: Call) -> f64 fails { Throw } {
 
 priv fn date_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let zone = vm.zone * 60000.0
-  if call.target == UNDEFINED { return vm.heap.string(date_string(std.f64.floor(vm.now), vm.zone, 0)) }
+  if call.target == UNDEFINED { return vm.heap.string(date_string(std.f64.floor(clock(vm)), vm.zone, 0)) }
   let first = argument(vm, call, 0)
-  let time = if call.count == 0 { std.f64.floor(vm.now) } else if call.count > 1 { date_from_arguments(mut vm, call)? + zone } else if kind_of(vm, first) == .Date {
+  let time = if call.count == 0 { std.f64.floor(clock(vm)) } else if call.count > 1 { date_from_arguments(mut vm, call)? + zone } else if kind_of(vm, first) == .Date {
     vm.heap.objects[first.id().to_u64()].inner.to_double()
   } else {
     let primitive = to_primitive(mut vm, first, .Default)?

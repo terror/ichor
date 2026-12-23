@@ -286,7 +286,7 @@ priv fn temporal_now(mut vm: Vm, call: Call) -> Value fails { Throw } {
   if call.magic == 0 { return vm.heap.string(zone_text(zone)) }
   let value = argument(vm, call, 0)
   let zone = if call.magic == 1 || value == UNDEFINED { zone } else { to_zone(mut vm, value)? }
-  let time = std.f64.floor(vm.now * 1000.0).to_i64()
+  let time = std.f64.floor(clock(vm) * 1000.0).to_i64()
   let seconds = floor_quotient(time, 1_000_000)
   let epoch = Span { seconds, nanos: (time - seconds * 1_000_000) * 1000 }
   let civil = zone_civil(zone, epoch)
