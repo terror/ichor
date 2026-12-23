@@ -450,8 +450,9 @@ priv fn breakable(mut c: Compiler, id: u32, s: ichor.syntax.Node, move labels: V
       let start = here(c)
       statement(mut c, s.a)?
       patch_continues(mut c)
-      let again = branch(mut c, s.b, true)?
-      patch_all(mut c, again, start)
+      let end = branch(mut c, s.b, false)?
+      jump_back(mut c, .Jump, 0, start)
+      patch_here(mut c, end)
     }
     .For => for_statement(mut c, id, s)?
     .ForIn => for_in(mut c, id, s)?

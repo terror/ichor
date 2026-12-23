@@ -44,6 +44,11 @@ priv fn function_realm(mut vm: Vm, function: Value) -> u32 fails { Throw } {
 
 priv fn prototype_from(mut vm: Vm, target: Value, fallback: Value) -> Value fails { Throw } {
   if !target.is_object() { return fallback }
+  if kind_of(vm, target) == .Closure {
+    if vm.heap.own_property(target.id(), vm.names.prototype) is .Some(slot) {
+      if slot.flags & ACCESSOR == 0 && slot.value.is_object() { return slot.value }
+    }
+  }
   let prototype = get(mut vm, target, vm.names.prototype)?
   if prototype.is_object() { return prototype }
   let realm = function_realm(mut vm, target)?

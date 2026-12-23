@@ -152,6 +152,21 @@ priv fn branch(mut c: Compiler, id: u32, sense: bool) -> Vec<u64> fails { Compil
     return second
   }
   let top = mark(c)
+  if e.kind == .Binary {
+    let (op, small, opposite) = test_opcode(e.op)
+    if op != .Move {
+      let position = c.position
+      c.position = e.span.start
+      let left = operand_before(mut c, e.a, e.b)?
+      let immediate = small_integer(c, e.b)
+      let right = if immediate is .Some(_) { 0u16 } else { operand(mut c, e.b)? }
+      let sense = sense != opposite
+      let _ = emit_full(mut c, if immediate is .Some(_) { small } else { op }, if sense { 1 } else { 0 }, left, right, immediate ?? 0)
+      c.position = position
+      release(mut c, top)
+      return [jump(mut c, .Jump, 0)]
+    }
+  }
   let register = operand(mut c, id)?
   release(mut c, top)
   [jump(mut c, if sense { .JumpTrue } else { .JumpFalse }, register)]
@@ -473,6 +488,53 @@ priv fn update(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { Compi
   release(mut c, top)
 }
 
+priv fn test_opcode(op: ichor.syntax.Op) -> (Opcode, Opcode, bool) {
+  match op {
+    .Less => (.TestLess, .TestLessInteger, false)
+    .LessEqual => (.TestLessEqual, .TestLessEqualInteger, false)
+    .Greater => (.TestGreater, .TestGreaterInteger, false)
+    .GreaterEqual => (.TestGreaterEqual, .TestGreaterEqualInteger, false)
+    .Equal => (.TestEqual, .TestEqualInteger, false)
+    .NotEqual => (.TestEqual, .TestEqualInteger, true)
+    .StrictEqual => (.TestStrictEqual, .TestStrictEqualInteger, false)
+    .StrictNotEqual => (.TestStrictEqual, .TestStrictEqualInteger, true)
+    _ => (.Move, .Move, false)
+  }
+}
+
+priv fn integer_opcode(op: ichor.syntax.Op) -> Opcode {
+  match op {
+    .Add => .AddInteger
+    .Subtract => .SubtractInteger
+    .BitAnd => .BitAndInteger
+    .BitOr => .BitOrInteger
+    .ShiftLeft => .ShiftLeftInteger
+    .ShiftRight => .ShiftRightInteger
+    .ShiftRightUnsigned => .ShiftRightUnsignedInteger
+    _ => .Move
+  }
+}
+
+priv fn small_integer(c: Compiler, id: u32) -> Option<u16> {
+  let e = node(c, id)
+  let negative = e.kind == .Unary && e.op == .Minus
+  let number = if negative { node(c, e.a) } else { e }
+  if number.kind != .Number { return .None }
+  let value = Value.number(if negative { -c.tree.numbers[number.a.to_u64()] } else { c.tree.numbers[number.a.to_u64()] })
+  if !value.is_integer() || value.to_integer() < -32768 || value.to_integer() > 32767 { return .None }
+  .Some((value.to_integer() & 0xffff).to_u16())
+}
+
+priv fn operate(mut c: Compiler, op: ichor.syntax.Op, target: u16, left: u16, id: u32) fails { CompileError } {
+  let small = integer_opcode(op)
+  if small != .Move && small_integer(c, id) is .Some(value) {
+    emit(mut c, small, target, left, value)
+    return
+  }
+  let right = operand(mut c, id)?
+  emit(mut c, binary_opcode(op), target, left, right)
+}
+
 priv fn binary_opcode(op: ichor.syntax.Op) -> Opcode {
   match op {
     .Add => .Add
@@ -511,8 +573,7 @@ priv fn binary(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { Compi
     return
   }
   let left = operand_before(mut c, e.a, e.b)?
-  let right = operand(mut c, e.b)?
-  emit(mut c, binary_opcode(e.op), target, left, right)
+  operate(mut c, e.op, target, left, e.b)?
   release(mut c, top)
 }
 
@@ -599,8 +660,7 @@ priv fn assign(mut c: Compiler, e: ichor.syntax.Node, target: u16) fails { Compi
     store_place(mut c, place, value)
     patch(mut c, end)
   } else {
-    let right = operand(mut c, e.b)?
-    emit(mut c, binary_opcode(e.op), value, value, right)
+    operate(mut c, e.op, value, value, e.b)?
     store_place(mut c, place, value)
   }
   emit_move(mut c, target, value)

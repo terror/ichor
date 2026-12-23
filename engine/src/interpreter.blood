@@ -225,12 +225,12 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
         .Equal => {
           let x = vm.stack[b]
           let y = vm.stack[c]
-          vm.stack[a] = Value.boolean(if x.is_integer() && y.is_integer() || x.is_object() && y.is_object() { x == y } else { loose_equals(mut vm, x, y)? })
+          vm.stack[a] = Value.boolean(if x.is_integer() && y.is_integer() || x.is_object() && y.is_object() { x == y } else if y.is_nullish() { x.is_nullish() || x == vm.undetectable } else { loose_equals(mut vm, x, y)? })
         }
         .NotEqual => {
           let x = vm.stack[b]
           let y = vm.stack[c]
-          vm.stack[a] = Value.boolean(if x.is_integer() && y.is_integer() || x.is_object() && y.is_object() { x != y } else { !loose_equals(mut vm, x, y)? })
+          vm.stack[a] = Value.boolean(if x.is_integer() && y.is_integer() || x.is_object() && y.is_object() { x != y } else if y.is_nullish() { !x.is_nullish() && x != vm.undetectable } else { !loose_equals(mut vm, x, y)? })
         }
         .StrictEqual => {
           let x = vm.stack[b]
@@ -261,6 +261,113 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           let x = vm.stack[b]
           let y = vm.stack[c]
           vm.stack[a] = Value.boolean(if x.is_integer() && y.is_integer() { x.to_integer() >= y.to_integer() } else if x.is_number() && y.is_number() { x.to_double() >= y.to_double() } else { compare_slow(mut vm, x, y, i.op)? })
+        }
+        .TestLess => {
+          let x = vm.stack[a]
+          let y = vm.stack[b]
+          let holds = if x.is_integer() && y.is_integer() { x.to_integer() < y.to_integer() } else if x.is_number() && y.is_number() { x.to_double() < y.to_double() } else { compare_slow(mut vm, x, y, .Less)? }
+          if holds == (i.x == 1) { pc = vm.program.instructions[pc].target() } else { pc += 1 }
+        }
+        .TestLessInteger => {
+          let x = vm.stack[a]
+          let y = i.integer()
+          let holds = if x.is_integer() { x.to_integer() < y } else if x.is_double() { x.to_double() < y.to_f64() } else { compare_slow(mut vm, x, Value.integer(y), .Less)? }
+          if holds == (i.x == 1) { pc = vm.program.instructions[pc].target() } else { pc += 1 }
+        }
+        .TestLessEqual => {
+          let x = vm.stack[a]
+          let y = vm.stack[b]
+          let holds = if x.is_integer() && y.is_integer() { x.to_integer() <= y.to_integer() } else if x.is_number() && y.is_number() { x.to_double() <= y.to_double() } else { compare_slow(mut vm, x, y, .LessEqual)? }
+          if holds == (i.x == 1) { pc = vm.program.instructions[pc].target() } else { pc += 1 }
+        }
+        .TestLessEqualInteger => {
+          let x = vm.stack[a]
+          let y = i.integer()
+          let holds = if x.is_integer() { x.to_integer() <= y } else if x.is_double() { x.to_double() <= y.to_f64() } else { compare_slow(mut vm, x, Value.integer(y), .LessEqual)? }
+          if holds == (i.x == 1) { pc = vm.program.instructions[pc].target() } else { pc += 1 }
+        }
+        .TestGreater => {
+          let x = vm.stack[a]
+          let y = vm.stack[b]
+          let holds = if x.is_integer() && y.is_integer() { x.to_integer() > y.to_integer() } else if x.is_number() && y.is_number() { x.to_double() > y.to_double() } else { compare_slow(mut vm, x, y, .Greater)? }
+          if holds == (i.x == 1) { pc = vm.program.instructions[pc].target() } else { pc += 1 }
+        }
+        .TestGreaterInteger => {
+          let x = vm.stack[a]
+          let y = i.integer()
+          let holds = if x.is_integer() { x.to_integer() > y } else if x.is_double() { x.to_double() > y.to_f64() } else { compare_slow(mut vm, x, Value.integer(y), .Greater)? }
+          if holds == (i.x == 1) { pc = vm.program.instructions[pc].target() } else { pc += 1 }
+        }
+        .TestGreaterEqual => {
+          let x = vm.stack[a]
+          let y = vm.stack[b]
+          let holds = if x.is_integer() && y.is_integer() { x.to_integer() >= y.to_integer() } else if x.is_number() && y.is_number() { x.to_double() >= y.to_double() } else { compare_slow(mut vm, x, y, .GreaterEqual)? }
+          if holds == (i.x == 1) { pc = vm.program.instructions[pc].target() } else { pc += 1 }
+        }
+        .TestGreaterEqualInteger => {
+          let x = vm.stack[a]
+          let y = i.integer()
+          let holds = if x.is_integer() { x.to_integer() >= y } else if x.is_double() { x.to_double() >= y.to_f64() } else { compare_slow(mut vm, x, Value.integer(y), .GreaterEqual)? }
+          if holds == (i.x == 1) { pc = vm.program.instructions[pc].target() } else { pc += 1 }
+        }
+        .TestEqual => {
+          let x = vm.stack[a]
+          let y = vm.stack[b]
+          let holds = if x.is_integer() && y.is_integer() || x.is_object() && y.is_object() { x == y } else if y.is_nullish() { x.is_nullish() || x == vm.undetectable } else { loose_equals(mut vm, x, y)? }
+          if holds == (i.x == 1) { pc = vm.program.instructions[pc].target() } else { pc += 1 }
+        }
+        .TestEqualInteger => {
+          let x = vm.stack[a]
+          let y = Value.integer(i.integer())
+          let holds = if x.is_integer() { x == y } else { loose_equals(mut vm, x, y)? }
+          if holds == (i.x == 1) { pc = vm.program.instructions[pc].target() } else { pc += 1 }
+        }
+        .TestStrictEqual => {
+          let x = vm.stack[a]
+          let y = vm.stack[b]
+          let holds = if x.is_integer() && y.is_integer() || x.is_object() && y.is_object() { x == y } else if y.is_nullish() { x == y } else { strict_equals(mut vm, x, y) }
+          if holds == (i.x == 1) { pc = vm.program.instructions[pc].target() } else { pc += 1 }
+        }
+        .TestStrictEqualInteger => {
+          let x = vm.stack[a]
+          let y = Value.integer(i.integer())
+          let holds = if x.is_integer() { x == y } else { strict_equals(mut vm, x, y) }
+          if holds == (i.x == 1) { pc = vm.program.instructions[pc].target() } else { pc += 1 }
+        }
+        .AddInteger => {
+          let x = vm.stack[b]
+          let y = i.integer()
+          vm.stack[a] = if x.is_integer() { int_result(x.to_integer().to_i64() + y.to_i64()) } else if x.is_double() { Value.number(x.to_double() + y.to_f64()) } else { add_slow(mut vm, x, Value.integer(y))? }
+        }
+        .SubtractInteger => {
+          let x = vm.stack[b]
+          let y = i.integer()
+          vm.stack[a] = if x.is_integer() { int_result(x.to_integer().to_i64() - y.to_i64()) } else if x.is_double() { Value.number(x.to_double() - y.to_f64()) } else { arithmetic(mut vm, .Subtract, x, Value.integer(y))? }
+        }
+        .BitAndInteger => {
+          let x = vm.stack[b]
+          let y = i.integer()
+          vm.stack[a] = if x.is_integer() { Value.integer(x.to_integer() & y) } else { arithmetic(mut vm, .BitAnd, x, Value.integer(y))? }
+        }
+        .BitOrInteger => {
+          let x = vm.stack[b]
+          let y = i.integer()
+          vm.stack[a] = if x.is_integer() { Value.integer(x.to_integer() | y) } else { arithmetic(mut vm, .BitOr, x, Value.integer(y))? }
+        }
+        .ShiftLeftInteger => {
+          let x = vm.stack[b]
+          let y = i.integer()
+          vm.stack[a] = if x.is_integer() { Value.integer((x.to_integer().to_u32() << (y.to_u32() & 31)).to_i32()) } else { arithmetic(mut vm, .ShiftLeft, x, Value.integer(y))? }
+        }
+        .ShiftRightInteger => {
+          let x = vm.stack[b]
+          let y = i.integer()
+          vm.stack[a] = if x.is_integer() { Value.integer(x.to_integer() >> (y & 31)) } else { arithmetic(mut vm, .ShiftRight, x, Value.integer(y))? }
+        }
+        .ShiftRightUnsignedInteger => {
+          let x = vm.stack[b]
+          let y = i.integer()
+          vm.stack[a] = if x.is_integer() { int_result((x.to_integer().to_u32() >> (y.to_u32() & 31)).to_i64()) } else { arithmetic(mut vm, .ShiftRightUnsigned, x, Value.integer(y))? }
         }
         .In => {
           let object = vm.stack[c]
@@ -557,6 +664,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
               return .Paused
             }
           }
+          if enter_simple(mut vm, vm.stack[b], vm.stack[b + 1], b + 2, i.c.to_u64(), i.a) { break }
           let call = Call { callee: vm.stack[b], receiver: vm.stack[b + 1], start: b + 2, count: i.c.to_u64() }
           let top = vm.top
           if begin_call(mut vm, call, Landing { delivery: .Register, dst: i.a })? { break }
@@ -585,6 +693,14 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           vm.top = top
         }
         .Return => {
+          let landing = vm.frames[index].landing
+          if i.x == 0 && landing.delivery == .Register && vm.frames[index].coroutine == 0 {
+            let value = vm.stack[a]
+            let _ = vm.frames.try_pop()
+            restore_realm(mut vm)
+            vm.stack[vm.frames[index - 1].base.to_u64() + landing.dst.to_u64()] = value
+            break
+          }
           let value = if i.x == 1 { derived_result(mut vm, vm.stack[a], vm.stack[b])? } else { vm.stack[a] }
           if complete(mut vm, value)? { return .Done }
           break
@@ -801,6 +917,29 @@ priv fn set_global(mut vm: Vm, key: Key, value: Value, strict: bool) fails { Thr
     fail throw_error(mut vm, .ReferenceError, "$name is not defined")
   }
   set(mut vm, global, key, value, strict)?
+}
+
+@inline
+priv fn enter_simple(mut vm: Vm, callee: Value, receiver: Value, start: u64, count: u64, dst: u16) -> bool {
+  if !callee.is_object() { return false }
+  let id = callee.id().to_u64()
+  if vm.heap.objects[id].kind != .Closure { return false }
+  let code = vm.closures[vm.heap.objects[id].data].code.to_u64()
+  let realm = vm.program.codes[code].realm
+  if !vm.program.codes[code].simple || realm != vm.current || vm.frames.len() >= MAX_FRAMES { return false }
+  let receiver = if receiver.is_object() || vm.program.codes[code].strict {
+    receiver
+  } else if receiver.is_nullish() {
+    vm.realm.global
+  } else {
+    return false
+  }
+  let base = vm.top
+  ensure(mut vm, base + vm.program.codes[code].registers.to_u64() + 1)
+  vm.stack[base] = receiver
+  for i in 0..vm.program.codes[code].parameters.to_u64() { vm.stack[base + 1 + i] = if i < count { vm.stack[start + i] } else { UNDEFINED } }
+  vm.frames.push(Frame { code: code.to_u32(), pc: vm.program.codes[code].entry, base: base.to_u32(), landing: Landing { delivery: .Register, dst }, callee, target: UNDEFINED, realm })
+  true
 }
 
 priv fn is_exotic(kind: ObjectKind) -> bool {

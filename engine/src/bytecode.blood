@@ -141,6 +141,25 @@ pub enum Opcode {
   Callee
   RequireObject
   Step
+  TestLess
+  TestLessEqual
+  TestGreater
+  TestGreaterEqual
+  TestEqual
+  TestStrictEqual
+  TestLessInteger
+  TestLessEqualInteger
+  TestGreaterInteger
+  TestGreaterEqualInteger
+  TestEqualInteger
+  TestStrictEqualInteger
+  AddInteger
+  SubtractInteger
+  BitAndInteger
+  BitOrInteger
+  ShiftLeftInteger
+  ShiftRightInteger
+  ShiftRightUnsignedInteger
 }
 
 @derive(Copy)
@@ -231,6 +250,7 @@ pub struct Code {
   pub asynchronous: bool = false
   pub variadic: bool = false
   pub direct: bool = false
+  pub simple: bool = false
   pub source: u32 = 0
   pub realm: u32 = 0
   pub span: ichor.syntax.Span = ichor.syntax.Span { start: 0, end: 0 }
@@ -314,6 +334,9 @@ pub struct Program {
 pub fn Program.new() -> Program {
   Program { instructions: [], positions: [], constants: [], keys: [], codes: [], sources: [] }
 }
+
+@inline(always)
+pub fn Instruction.integer(instruction: Instruction) -> i32 { instruction.c.to_i16().to_i32() }
 
 @inline(always)
 pub fn Instruction.target(instruction: Instruction) -> u64 { instruction.b.to_u64() | instruction.c.to_u64() << 16 }

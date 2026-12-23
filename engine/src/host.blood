@@ -48,7 +48,10 @@ priv fn build(mut vm: Vm, name: str, source: [u8], module: u32, unit: Unit) -> M
   let (heap, program, outcome) = compile(move heap, move program, move tree, name, module, unit)
   vm.heap = heap
   vm.program = program
-  for i in first..vm.program.codes.len() { vm.program.codes[i].realm = vm.current }
+  for i in first..vm.program.codes.len() {
+    vm.program.codes[i].realm = vm.current
+    vm.program.codes[i].simple = vm.program.codes[i].kind == .Normal && !vm.program.codes[i].generator && !vm.program.codes[i].asynchronous && !vm.program.codes[i].variadic
+  }
   while vm.caches.len() < vm.program.instructions.len() { vm.caches.push(Cache {}) }
   match outcome {
     .Ok(code) => code
