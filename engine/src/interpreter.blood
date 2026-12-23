@@ -1022,7 +1022,7 @@ priv fn find_holder(mut vm: Vm, object: u64, key: Key) -> Option<u32> {
   let id = object
   while true {
     let kind = vm.heap.objects[id].kind
-    if is_exotic(kind) { return .None }
+    if is_exotic(kind) && kind != .Arguments && !(kind == .TypedArray && key == vm.names.length) { return .None }
     let shape = vm.heap.objects[id].shape.to_u64()
     if vm.heap.shapes[shape].find(key) != NOT_FOUND {
       if key == vm.names.prototype { vm.heap.settle(id) }
@@ -1063,8 +1063,23 @@ priv fn cache_global(mut vm: Vm, key: Key, pc: u64, write: bool) {
 
 priv fn stub_index(shape: u32, key: Key) -> u64 { ((shape ^ key.id() << 3 ^ key.id() >> 7) & (STUBS - 1).to_u32()).to_u64() }
 
+priv fn is_length_getter(vm: Vm, pair: Value) -> bool {
+  let getter = vm.heap.slot_of(pair.id().to_u64(), 0)
+  if kind_of(vm, getter) != .Native { return false }
+  let native = vm.natives[vm.heap.objects[getter.id().to_u64()].data]
+  native.id == .ViewGetter && native.magic == 3
+}
+
+priv fn absent_holder(mut vm: Vm) -> u32 {
+  if vm.absent == 0 {
+    vm.absent = vm.heap.add_filled(Object { kind: .Ordinary }, [UNDEFINED])
+    vm.roots.push(Value.object(vm.absent))
+  }
+  vm.absent
+}
+
 @inline(always)
-priv fn fits(vm: Vm, id: u64, cache: Cache) -> bool { cache.epoch == vm.heap.epoch && vm.heap.objects[id].prototype == cache.prototype && vm.heap.objects[id].kind == cache.kind }
+priv fn fits(vm: Vm, id: u64, cache: Cache) -> bool { cache.holder != VIEW && cache.epoch == vm.heap.epoch && vm.heap.objects[id].prototype == cache.prototype && vm.heap.objects[id].kind == cache.kind }
 
 priv fn get_cached(mut vm: Vm, object: Value, key: Key, pc: u64) -> Value fails { Throw } {
   let source = if object.is_string() && key != vm.names.length && !key.is_index() { vm.realm.string } else { object }
@@ -1082,7 +1097,15 @@ priv fn get_cached(mut vm: Vm, object: Value, key: Key, pc: u64) -> Value fails 
       }
     }
     if find_holder(mut vm, id, key) is .Some(holder) {
-      if holder == 0 { return UNDEFINED }
+      if holder == 0 {
+        let shape = vm.heap.objects[id].shape
+        if !vm.heap.shapes[shape.to_u64()].unique {
+          let cache = Cache { shape, slot: 0, holder: absent_holder(mut vm), kind: vm.heap.objects[id].kind, epoch: vm.heap.epoch, prototype: vm.heap.objects[id].prototype }
+          vm.caches[pc] = cache
+          vm.stubs[stub_index(shape, key)] = Stub { key, cache }
+        }
+        return UNDEFINED
+      }
       let from = vm.heap.objects[holder.to_u64()].shape.to_u64()
       let slot = vm.heap.shapes[from].find(key)
       if vm.heap.shapes[from].properties[slot.to_u64()].flags & ACCESSOR == 0 {
@@ -1096,6 +1119,9 @@ priv fn get_cached(mut vm: Vm, object: Value, key: Key, pc: u64) -> Value fails 
           vm.stubs[stub_index(shape, key)] = Stub { key, cache }
         }
         return vm.heap.slot_of(holder.to_u64(), slot.to_u64())
+      }
+      if vm.heap.objects[id].kind == .TypedArray && holder.to_u64() != id && !vm.heap.shapes[vm.heap.objects[id].shape.to_u64()].unique && is_length_getter(vm, vm.heap.slot_of(holder.to_u64(), slot.to_u64())) {
+        vm.caches[pc] = Cache { shape: vm.heap.objects[id].shape, slot: 0, holder: VIEW, kind: .TypedArray, epoch: vm.heap.epoch, prototype: vm.heap.objects[id].prototype }
       }
     }
   }

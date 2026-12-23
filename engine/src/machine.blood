@@ -119,7 +119,7 @@ priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
     place_text(mut vm, vm.stack[base + left.to_u64()])
     place_text(mut vm, vm.stack[base + right.to_u64()])
   }
-  if i.op == .GetIndex || i.op == .SetIndex { open_window(mut vm, vm.stack[vm.frames.list[index].base.to_u64() + (if i.op == .GetIndex { i.b } else { i.a }).to_u64()]) }
+  if i.op == .GetIndex || i.op == .SetIndex || i.op == .GetProperty { open_window(mut vm, vm.stack[vm.frames.list[index].base.to_u64() + (if i.op != .SetIndex { i.b } else { i.a }).to_u64()]) }
   1
 }
 
