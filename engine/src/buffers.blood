@@ -29,12 +29,15 @@ priv enum Numeric {
   Index { index: u64 }
 }
 
+priv const NO_START: u64 = 0xffff_ffff_ffff_ffff
+
 priv const ELEMENT_TYPES: [ElementType; 12] = [.Int8, .Uint8, .Uint8Clamped, .Int16, .Uint16, .Int32, .Uint32, .Float16, .Float32, .Float64, .BigInt64, .BigUint64]
 
 priv const TYPED_ARRAY_NAMES: [str; 12] = ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"]
 
 priv const MAX_BUFFER: u64 = 1_000_000_000
 
+@inline
 priv fn element_size(element: ElementType) -> u64 {
   match element {
     .Int8 | .Uint8 | .Uint8Clamped => 1
@@ -880,4 +883,51 @@ priv fn is_lockable(vm: Vm, value: Value) -> bool {
   let view = view_of(vm, value)
   let buffer = view.buffer.to_u64()
   !view.tracking && (!vm.buffers[buffer].resizable || vm.buffers[buffer].memory != 0)
+}
+
+@inline
+priv fn view_start(vm: Vm, view: View, index: u64) -> u64 {
+  let buffer = view.buffer.to_u64()
+  let size = element_size(view.element)
+  if view.tracking || index >= view.length || view.offset + view.length * size > vm.buffers[buffer].bytes.len() { return NO_START }
+  view.offset + index * size
+}
+
+priv fn view_get(vm: Vm, data: u64, index: u64) -> Value {
+  let view = vm.views[data]
+  let at = view_start(vm, view, index)
+  if at == NO_START { return HOLE }
+  let bytes: [u8] = vm.buffers[view.buffer.to_u64()].bytes
+  match view.element {
+    .Int8 => Value.integer(bytes[at].to_i8().to_i32())
+    .Uint8 | .Uint8Clamped => Value.integer(bytes[at].to_i32())
+    .Int16 => Value.integer(std.bytes.load_u16_le(bytes, at).to_i16().to_i32())
+    .Uint16 => Value.integer(std.bytes.load_u16_le(bytes, at).to_i32())
+    .Int32 => Value.integer(std.bytes.load_u32_le(bytes, at).to_i32())
+    .Uint32 => Value.count(std.bytes.load_u32_le(bytes, at).to_u64())
+    .Float32 => Value.number(std.f32.from_bits(std.bytes.load_u32_le(bytes, at)).to_f64())
+    .Float64 => Value.number(std.f64.from_bits(std.bytes.load_u64_le(bytes, at)))
+    _ => HOLE
+  }
+}
+
+priv fn view_put(mut vm: Vm, data: u64, index: u64, value: Value) -> bool {
+  let view = vm.views[data]
+  let at = view_start(vm, view, index)
+  let buffer = view.buffer.to_u64()
+  if at == NO_START || vm.buffers[buffer].immutable { return false }
+  match view.element {
+    .Int8 | .Uint8 => { vm.buffers[buffer].bytes[at] = (low_bits(value) & 0xff).to_u8() }
+    .Int16 | .Uint16 => std.bytes.store_u16_le_slice(mut vm.buffers[buffer].bytes[..], at, (low_bits(value) & 0xffff).to_u16())
+    .Int32 | .Uint32 => std.bytes.store_u32_le_slice(mut vm.buffers[buffer].bytes[..], at, low_bits(value))
+    .Float32 => std.bytes.store_u32_le_slice(mut vm.buffers[buffer].bytes[..], at, value.to_double().to_f32().to_bits())
+    .Float64 => std.bytes.store_u64_le_slice(mut vm.buffers[buffer].bytes[..], at, value.to_double().to_bits())
+    _ => { return false }
+  }
+  true
+}
+
+@inline
+priv fn low_bits(value: Value) -> u32 {
+  if value.is_integer() { value.to_integer().to_u32() } else { double_to_int32(value.to_double()).to_u32() }
 }

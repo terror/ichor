@@ -480,7 +480,8 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
               }
             }
             if vm.heap.objects[id].kind == .TypedArray {
-              vm.stack[a] = typed_get(mut vm, object, at)
+              let value = view_get(vm, vm.heap.objects[id].data, at)
+              vm.stack[a] = if value == HOLE { typed_get(mut vm, object, at) } else { value }
               continue
             }
           }
@@ -531,9 +532,12 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
               vm.heap.objects[id].elements.push(value)
               continue
             }
-            if vm.heap.objects[id].kind == .TypedArray && value.is_number() && !holds_big(view_of(vm, object).element) && !is_immutable(vm, object) {
-              typed_put(mut vm, object, at, value)
-              continue
+            if vm.heap.objects[id].kind == .TypedArray && value.is_number() {
+              if view_put(mut vm, vm.heap.objects[id].data, at, value) { continue }
+              if !holds_big(view_of(vm, object).element) && !is_immutable(vm, object) {
+                typed_put(mut vm, object, at, value)
+                continue
+              }
             }
           }
           let key = to_key(mut vm, key)?
@@ -1032,9 +1036,11 @@ priv fn get_cached(mut vm: Vm, object: Value, key: Key, pc: u64) -> Value fails 
       let slot = vm.heap.shapes[from].find(key)
       if vm.heap.shapes[from].properties[slot.to_u64()].flags & ACCESSOR == 0 {
         let shape = vm.heap.objects[id].shape
-        if !vm.heap.shapes[shape.to_u64()].unique {
+        let unique = vm.heap.shapes[shape.to_u64()].unique
+        if unique { vm.heap.objects[id].watched = true }
+        if !unique || holder.to_u64() == id {
           let prototype = vm.heap.objects[id].prototype
-          let cache = Cache { shape, slot, holder: if holder.to_u64() == id { 0 } else { holder }, kind: vm.heap.objects[id].kind, epoch: vm.heap.epoch, prototype }
+          let cache = Cache { shape, slot, holder: if holder.to_u64() == id && !unique { 0 } else { holder }, kind: vm.heap.objects[id].kind, epoch: vm.heap.epoch, prototype }
           vm.caches[pc] = cache
           vm.stubs[stub_index(shape, key)] = Stub { key, cache }
         }
