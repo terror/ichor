@@ -47,7 +47,7 @@ const tested = Object.entries(index.engines)
 
     return {
       id: `${id}-test262`,
-      name: base === id ? NAMES[id] : `${NAMES[base]}, experimental features on`,
+      name: base === id ? NAMES[id] : `${NAMES[base]} (experimental)`,
       version: meta.engines[id].split(' (')[0],
       mode: 'interpreter',
       test262: { passed: count, total: index.total, revision },

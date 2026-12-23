@@ -9,6 +9,7 @@ import {
   correctnessClaim,
   testRanking,
 } from '../lib/engines';
+import { REPOSITORY } from '../lib/links';
 
 const TEST262 = 'https://github.com/tc39/test262';
 const OCTANE = 'https://github.com/chromium/octane';
@@ -93,8 +94,16 @@ export function ComparePage({ results }: { results: Results }) {
               Octane
             </a>{' '}
             is a benchmark suite from 2012, so it says little about newer
-            features. Higher is better. Engines that compile to machine code are
-            kept apart from those that only interpret.
+            features. A{' '}
+            <a
+              href={`${REPOSITORY}/actions/workflows/engines.yaml`}
+              className={LINK}
+            >
+              public workflow
+            </a>{' '}
+            runs it on every engine, one after the other, and each score is the
+            best of five. Higher is better. Engines that compile to machine code
+            are kept apart from those that only interpret.
           </>
         }
       >

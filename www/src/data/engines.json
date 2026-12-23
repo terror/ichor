@@ -1,18 +1,344 @@
 {
   "measured": "2026-12-23",
-  "machine": "-",
+  "machine": "Apple M1 (Virtual), macOS 26.7.3",
   "engines": [
     {
       "id": "ichor",
       "name": "Ichor",
-      "version": "8417e20",
+      "version": "ae80f52",
       "mode": "jit",
       "test262": {
         "passed": 54111,
         "total": 54111,
         "revision": "3bdf15a"
       },
-      "octane": null
+      "octane": {
+        "overall": 10982,
+        "tests": {
+          "Richards": 4649,
+          "DeltaBlue": 5263,
+          "Crypto": 10303,
+          "RayTrace": 7627,
+          "EarleyBoyer": 10021,
+          "RegExp": 2015,
+          "Splay": 6674,
+          "SplayLatency": 18930,
+          "NavierStokes": 15582,
+          "PdfJS": 15157,
+          "Mandreel": 5262,
+          "MandreelLatency": 30031,
+          "Gameboy": 33670,
+          "CodeLoad": 25103,
+          "Box2D": 9701,
+          "Typescript": 29805
+        }
+      }
+    },
+    {
+      "id": "v8",
+      "name": "V8",
+      "version": "16.0.141",
+      "mode": "jit",
+      "test262": null,
+      "octane": {
+        "overall": 67892,
+        "tests": {
+          "Richards": 36668,
+          "DeltaBlue": 112910,
+          "Crypto": 63953,
+          "RayTrace": 159468,
+          "EarleyBoyer": 111694,
+          "RegExp": 13365,
+          "Splay": 24866,
+          "SplayLatency": 17605,
+          "NavierStokes": 37174,
+          "PdfJS": 87869,
+          "Mandreel": 78018,
+          "MandreelLatency": 127826,
+          "Gameboy": 145469,
+          "CodeLoad": 68164,
+          "Box2D": 135006,
+          "Typescript": 169330
+        }
+      }
+    },
+    {
+      "id": "spidermonkey",
+      "name": "SpiderMonkey",
+      "version": "162.0.2",
+      "mode": "jit",
+      "test262": null,
+      "octane": {
+        "overall": 47330,
+        "tests": {
+          "Richards": 18498,
+          "DeltaBlue": 23882,
+          "Crypto": 29676,
+          "RayTrace": 64305,
+          "EarleyBoyer": 58486,
+          "RegExp": 13196,
+          "Splay": 28664,
+          "SplayLatency": 47487,
+          "NavierStokes": 21158,
+          "PdfJS": 70173,
+          "Mandreel": 49168,
+          "MandreelLatency": 110782,
+          "Gameboy": 131830,
+          "CodeLoad": 66699,
+          "Box2D": 84040,
+          "Typescript": 119836
+        }
+      }
+    },
+    {
+      "id": "jsc",
+      "name": "JavaScriptCore",
+      "version": "Bun 1.5.0",
+      "mode": "jit",
+      "test262": null,
+      "octane": {
+        "overall": 74791,
+        "tests": {
+          "Richards": 45988,
+          "DeltaBlue": 67196,
+          "Crypto": 73168,
+          "RayTrace": 153326,
+          "EarleyBoyer": 89424,
+          "RegExp": 19618,
+          "Splay": 41243,
+          "SplayLatency": 66752,
+          "NavierStokes": 36841,
+          "PdfJS": 71316,
+          "Mandreel": 84075,
+          "MandreelLatency": 124630,
+          "Gameboy": 165122,
+          "CodeLoad": 76016,
+          "Box2D": 141111,
+          "Typescript": 117409
+        }
+      }
+    },
+    {
+      "id": "ichor-interpreter",
+      "name": "Ichor",
+      "version": "ae80f52",
+      "mode": "interpreter",
+      "test262": null,
+      "octane": {
+        "overall": 3325,
+        "tests": {
+          "Richards": 1027,
+          "DeltaBlue": 1012,
+          "Crypto": 1292,
+          "RayTrace": 2661,
+          "EarleyBoyer": 3625,
+          "RegExp": 853,
+          "Splay": 3716,
+          "SplayLatency": 13782,
+          "NavierStokes": 1611,
+          "PdfJS": 5956,
+          "Mandreel": 879,
+          "MandreelLatency": 5757,
+          "Gameboy": 4859,
+          "CodeLoad": 25211,
+          "Box2D": 3951,
+          "Typescript": 16757
+        }
+      }
+    },
+    {
+      "id": "v8-interpreter",
+      "name": "V8",
+      "version": "16.0.141",
+      "mode": "interpreter",
+      "test262": null,
+      "octane": {
+        "overall": 5864,
+        "tests": {
+          "Richards": 1139,
+          "DeltaBlue": 1114,
+          "Crypto": 1572,
+          "RayTrace": 5050,
+          "EarleyBoyer": 7136,
+          "RegExp": 3736,
+          "Splay": 9335,
+          "SplayLatency": 18765,
+          "NavierStokes": 2292,
+          "PdfJS": 11250,
+          "Mandreel": 1452,
+          "MandreelLatency": 9931,
+          "Gameboy": 10209,
+          "CodeLoad": 73018,
+          "Box2D": 5865,
+          "Typescript": 25562
+        }
+      }
+    },
+    {
+      "id": "spidermonkey-interpreter",
+      "name": "SpiderMonkey",
+      "version": "162.0.2",
+      "mode": "interpreter",
+      "test262": null,
+      "octane": {
+        "overall": 1860,
+        "tests": {
+          "Richards": 349,
+          "DeltaBlue": 333,
+          "Crypto": 516,
+          "RayTrace": 1256,
+          "EarleyBoyer": 1554,
+          "RegExp": 663,
+          "Splay": 3170,
+          "SplayLatency": 11359,
+          "NavierStokes": 1002,
+          "PdfJS": 3672,
+          "Mandreel": 360,
+          "MandreelLatency": 2440,
+          "Gameboy": 3078,
+          "CodeLoad": 58231,
+          "Box2D": 1741,
+          "Typescript": 7253
+        }
+      }
+    },
+    {
+      "id": "jsc-interpreter",
+      "name": "JavaScriptCore",
+      "version": "Bun 1.5.0",
+      "mode": "interpreter",
+      "test262": null,
+      "octane": {
+        "overall": 5968,
+        "tests": {
+          "Richards": 1763,
+          "DeltaBlue": 1351,
+          "Crypto": 1893,
+          "RayTrace": 4271,
+          "EarleyBoyer": 6294,
+          "RegExp": 4338,
+          "Splay": 5990,
+          "SplayLatency": 20098,
+          "NavierStokes": 2813,
+          "PdfJS": 9888,
+          "Mandreel": 1593,
+          "MandreelLatency": 8966,
+          "Gameboy": 10189,
+          "CodeLoad": 62165,
+          "Box2D": 7561,
+          "Typescript": 21502
+        }
+      }
+    },
+    {
+      "id": "quickjs",
+      "name": "QuickJS",
+      "version": "2026-06-04",
+      "mode": "interpreter",
+      "test262": null,
+      "octane": {
+        "overall": 3956,
+        "tests": {
+          "Richards": 1071,
+          "DeltaBlue": 1134,
+          "Crypto": 1342,
+          "RayTrace": 2886,
+          "EarleyBoyer": 3359,
+          "RegExp": 492,
+          "Splay": 6087,
+          "SplayLatency": 14822,
+          "NavierStokes": 2778,
+          "PdfJS": 5166,
+          "Mandreel": 1455,
+          "MandreelLatency": 11926,
+          "Gameboy": 11622,
+          "CodeLoad": 19767,
+          "Box2D": 4742,
+          "Typescript": 18909
+        }
+      }
+    },
+    {
+      "id": "quickjs-ng",
+      "name": "QuickJS-ng",
+      "version": "0.18.0",
+      "mode": "interpreter",
+      "test262": null,
+      "octane": {
+        "overall": 3582,
+        "tests": {
+          "Richards": 1041,
+          "DeltaBlue": 1049,
+          "Crypto": 1215,
+          "RayTrace": 2340,
+          "EarleyBoyer": 3019,
+          "RegExp": 433,
+          "Splay": 4909,
+          "SplayLatency": 12466,
+          "NavierStokes": 2661,
+          "PdfJS": 5260,
+          "Mandreel": 1218,
+          "MandreelLatency": 9406,
+          "Gameboy": 10678,
+          "CodeLoad": 21529,
+          "Box2D": 4856,
+          "Typescript": 16553
+        }
+      }
+    },
+    {
+      "id": "hermes",
+      "name": "Hermes",
+      "version": "0.13.0",
+      "mode": "interpreter",
+      "test262": null,
+      "octane": {
+        "overall": 3523,
+        "tests": {
+          "Richards": 1165,
+          "DeltaBlue": 1007,
+          "Crypto": 1315,
+          "RayTrace": 2277,
+          "EarleyBoyer": 4698,
+          "RegExp": 646,
+          "Splay": 4589,
+          "SplayLatency": 14128,
+          "NavierStokes": 1383,
+          "PdfJS": 6069,
+          "Mandreel": 1253,
+          "MandreelLatency": 8934,
+          "Gameboy": 8121,
+          "CodeLoad": 9779,
+          "Box2D": 5981,
+          "Typescript": 18270
+        }
+      }
+    },
+    {
+      "id": "boa",
+      "name": "Boa",
+      "version": "0.22",
+      "mode": "interpreter",
+      "test262": null,
+      "octane": {
+        "tests": {
+          "Richards": 189,
+          "DeltaBlue": 238,
+          "Crypto": 274,
+          "RayTrace": 478,
+          "EarleyBoyer": 527,
+          "RegExp": 78.6,
+          "Splay": 941,
+          "SplayLatency": 2389,
+          "NavierStokes": 507,
+          "PdfJS": 1108,
+          "Mandreel": 177,
+          "MandreelLatency": 1310,
+          "Gameboy": 1428,
+          "CodeLoad": 7084,
+          "Box2D": 1190
+        }
+      }
     },
     {
       "id": "boa-test262",
@@ -40,7 +366,7 @@
     },
     {
       "id": "jsc_exp-test262",
-      "name": "JavaScriptCore, experimental features on",
+      "name": "JavaScriptCore (experimental)",
       "version": "330640",
       "mode": "interpreter",
       "test262": {
@@ -136,7 +462,7 @@
     },
     {
       "id": "sm_exp-test262",
-      "name": "SpiderMonkey, experimental features on",
+      "name": "SpiderMonkey (experimental)",
       "version": "164.0a1",
       "mode": "interpreter",
       "test262": {
@@ -160,7 +486,7 @@
     },
     {
       "id": "v8_exp-test262",
-      "name": "V8, experimental features on",
+      "name": "V8 (experimental)",
       "version": "16.2.74",
       "mode": "interpreter",
       "test262": {
