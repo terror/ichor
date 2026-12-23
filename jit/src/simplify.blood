@@ -98,13 +98,14 @@ priv fn Graph.known(g: Graph, value: u32) -> Option<u64> {
 }
 
 priv fn Graph.reduce(g: Graph, node: Node) -> Option<Node> {
-  if !node.operation.is_pure() || node.operation == .Constant { return .None }
+  if !node.operation.is_pure() || node.operation == .Constant || node.operation == .Pure { return .None }
   let a = g.known(node.a)
   let b = g.known(node.b)
   if a is .Some(a) && b is .Some(b) {
     if node.frame != NONE && overflows(node.operation, a, b) { return .None }
-    return .Some(Node { operation: .Constant, data: compute(node.operation, a, b), block: node.block })
+    return .Some(Node { operation: .Constant, kind: node.kind, data: compute(node.operation, a, b), block: node.block })
   }
+  if node.operation.is_real() { return .None }
   let same = node.a == node.b
   let copy = Node { operation: .Copy, a: node.a, block: node.block }
   if b is .Some(b) {
@@ -173,8 +174,8 @@ pub fn Graph.simplify(mut g: Graph) {
       let node = g.reduce(node) ?? node
       g.nodes[id.to_u64()] = node
       if node.operation == .Copy { continue }
-      if node.operation == .Guard && g.known(node.a) is .Some(truth) && truth != 0 { continue }
-      if node.operation == .Call {
+      if node.operation == .Guard && node.data == 0 && g.known(node.a) is .Some(truth) && truth != 0 { continue }
+      if node.operation == .Call || node.operation == .Effect {
         fresh += 1
         memory = Memory { all: fresh }
       }
@@ -183,7 +184,7 @@ pub fn Graph.simplify(mut g: Graph) {
         memory.versions.insert(node.data, fresh)
         table.insert(Meaning { operation: .Load, a: node.a, b: NONE, data: node.data, checked: false, version: fresh }, [node.b])
       }
-      if !node.operation.is_pure() && node.operation != .Load && node.operation != .Guard {
+      if !node.operation.is_pure() && node.operation != .Load && node.operation != .Guard && node.operation != .Check {
         kept.push(id)
         continue
       }

@@ -49,11 +49,12 @@ priv fn Writer.enter(mut w: Writer, block: u32) {
 priv fn Writer.statement(mut w: Writer, depth: u32) {
   let place = w.pick(6).to_u32()
   let kinds: [Operation; 3] = [.Equal, .Less, .LessEqual]
-  match w.pick(if depth < 3 { 12 } else { 9 }) {
+  match w.pick(if depth < 3 { 15 } else { 12 }) {
     0 | 1 | 2 => {
-      let operations: [Operation; 11] = [.Add, .Subtract, .Multiply, .And, .Or, .Xor, .ShiftLeft, .ShiftRight, .ShiftRightUnsigned, .Equal, .Less]
-      let operation = operations[w.pick(11)]
+      let operations: [Operation; 16] = [.Add, .Subtract, .Multiply, .And, .Or, .Xor, .ShiftLeft, .ShiftRight, .ShiftRightUnsigned, .Equal, .Less, .AddReal, .SubtractReal, .MultiplyReal, .DivideReal, .Pure]
+      let operation = operations[w.pick(16)]
       let value = w.binary(operation, NONE)
+      let value = if operation.is_real() { w.g.add(w.block, Node { operation: .Pure, a: value, b: value }) } else { value }
       w.g.write(w.block, place, value)
     }
     3 => {
@@ -86,7 +87,33 @@ priv fn Writer.statement(mut w: Writer, depth: u32) {
       let value = w.binary(.Call, NONE)
       w.g.write(w.block, place, value)
     }
-    9 | 10 => {
+    9 => {
+      let frame = w.frame()
+      let operations: [Operation; 3] = [.Check, .Observe, .Effect]
+      let operation = operations[w.pick(3)]
+      let value = w.binary(operation, frame)
+      w.g.write(w.block, place, value)
+    }
+    10 => {
+      let a = w.value()
+      let b = w.value()
+      let data = w.pick(2) + 1
+      let frame = w.frame()
+      let _ = w.g.add(w.block, Node { operation: .Guard, a, b, data, frame })
+    }
+    11 => {
+      if w.pick(4) > 0 { return }
+      let frame = w.frame()
+      let rest = w.g.open()
+      let after = w.g.open()
+      let condition = w.binary(.Less, NONE)
+      w.g.branch(w.block, condition, rest, after)
+      w.enter(rest)
+      let frame = if w.pick(2) == 0 { w.frame() } else { frame }
+      let _ = w.g.add(w.block, Node { operation: .Leave, frame })
+      w.enter(after)
+    }
+    12 | 13 => {
       let kind = kinds[w.pick(3)]
       let condition = w.binary(kind, NONE)
       let yes = w.g.open()
@@ -131,14 +158,42 @@ priv fn Writer.statement(mut w: Writer, depth: u32) {
 priv fn write_graph(seed: u64) -> Graph {
   let w = Writer { g: Graph {}, seed: seed * 0x9e37_79b9 + 1, block: 0 }
   w.enter(w.g.open())
-  for place in 0u32..6 {
-    let value = w.g.add(0, Node { operation: .Parameter, data: place.to_u64() })
-    w.g.write(0, place, value)
+  let _ = w.g.add(0, Node { operation: .Enter })
+  let start = w.g.open()
+  for _ in 0..2 {
+    let entry = w.g.open()
+    w.g.connect(0, entry)
+    w.enter(entry)
+    for place in 0u32..6 {
+      let value = w.g.add(entry, Node { operation: .Parameter, data: place.to_u64() })
+      w.g.write(entry, place, value)
+    }
+    w.statement(3)
+    w.g.jump(w.block, start)
   }
+  w.enter(start)
   for _ in 0..w.pick(12) + 4 { w.statement(0) }
   let value = w.binary(.Xor, NONE)
   let _ = w.g.add(w.block, Node { operation: .Return, a: value })
   w.g
+}
+
+priv fn leaves(node: Node, a: u64, b: u64) -> bool {
+  match node.operation {
+    .Guard => if node.data == 0 { a == 0 } else if node.data == 1 { a != b } else { a <= b }
+    .Check => (a ^ b) % 5 == 0
+    .Leave => true
+    .Add | .Subtract | .Multiply => node.frame != NONE && overflows(node.operation, a, b)
+    _ => false
+  }
+}
+
+priv fn derive(node: Node, a: u64, b: u64) -> u64 {
+  match node.operation {
+    .Pure => (a & 0xffff) * 7 + (b & 0xffff) * 3 + node.data
+    .Check => (a & 0xffff) + (b & 0xffff) * 5
+    _ => compute(node.operation, a, b)
+  }
 }
 
 priv fn look(g: Graph, values: Vec<u64>, value: u32) -> u64 { if value == NONE { 0 } else { values[g.resolve(value).to_u64()] } }
@@ -164,15 +219,14 @@ priv fn evaluate(g: Graph, parameters: [u64]) -> Vec<u64> {
       let node = g.nodes[id.to_u64()]
       let a = look(g, values, node.a)
       let b = look(g, values, node.b)
-      let leaves = node.frame != NONE && (if node.operation == .Guard { a == 0 } else { overflows(node.operation, a, b) })
-      if leaves {
+      if leaves(node, a, b) {
         for value in g.frames[node.frame.to_u64()] { events.push(look(g, values, value)) }
         return events
       }
       match node.operation {
         .Constant => values[id.to_u64()] = node.data
         .Parameter => values[id.to_u64()] = parameters[node.data]
-        .Load => values[id.to_u64()] = memory.lookup((a, node.data)) ?? (a * 31 + node.data * 7 + calls * 1000 & 0xffff)
+        .Load => values[id.to_u64()] = memory.lookup((a, node.data)) ?? ((a & 0xffff) * 31 + node.data * 7 + calls * 1000 & 0xffff)
         .Store => {
           memory.insert((a, node.data), b)
           for part in [1u64, a, node.data, b] { events.push(part) }
@@ -181,8 +235,18 @@ priv fn evaluate(g: Graph, parameters: [u64]) -> Vec<u64> {
           calls += 1
           memory.clear()
           for part in [2u64, a, b] { events.push(part) }
-          values[id.to_u64()] = a * 3 + b + calls & 0xffff_ffff
+          values[id.to_u64()] = (a & 0xffff) * 3 + (b & 0xffff) + calls
         }
+        .Observe | .Effect => {
+          if node.operation == .Effect {
+            calls += 1
+            memory.clear()
+          }
+          for part in [3u64, a, b, calls] { events.push(part) }
+          for value in g.frames[node.frame.to_u64()] { events.push(look(g, values, value)) }
+          values[id.to_u64()] = (memory.lookup((1, 0)) ?? a & 0xffff) + calls
+        }
+        .Enter => next = g.blocks[block].after[parameters[0] % 2]
         .Jump => next = g.blocks[block].after[0]
         .Branch => next = g.blocks[block].after[if a != 0 { 0u64 } else { 1 }]
         .Return => {
@@ -190,7 +254,7 @@ priv fn evaluate(g: Graph, parameters: [u64]) -> Vec<u64> {
           return events
         }
         .Guard | .Copy | .Phi => {}
-        _ => values[id.to_u64()] = compute(node.operation, a, b)
+        _ => values[id.to_u64()] = derive(node, a, b)
       }
     }
     previous = block.to_u32()
@@ -244,13 +308,22 @@ priv fn evaluate_allocated(g: Graph, allocation: Allocation, parameters: [u64], 
       let node = g.nodes[step.node.to_u64()]
       let result = match node.operation {
         .Parameter => parameters[node.data]
-        .Load => memory.lookup((a, node.data)) ?? (a * 31 + node.data * 7 + calls * 1000 & 0xffff)
-        .Call => a * 3 + b + calls + 1 & 0xffff_ffff
-        _ => compute(node.operation, a, b)
+        .Load => memory.lookup((a, node.data)) ?? ((a & 0xffff) * 31 + node.data * 7 + calls * 1000 & 0xffff)
+        .Call => (a & 0xffff) * 3 + (b & 0xffff) + calls + 1
+        .Observe | .Effect => {
+          if node.operation == .Effect {
+            calls += 1
+            memory.clear()
+          }
+          for part in [3u64, a, b, calls] { events.push(part) }
+          for from in step.state { events.push(m.read(from)) }
+          (memory.lookup((1, 0)) ?? a & 0xffff) + calls
+        }
+        _ => derive(node, a, b)
       }
       if node.operation == .Call { for register in mut m.registers { register = 0xdead } }
       m.write(step.to, result)
-      if node.frame != NONE && (if node.operation == .Guard { a == 0 } else { overflows(node.operation, a, b) }) {
+      if leaves(node, a, b) {
         for from in step.state { events.push(m.read(from)) }
         return events
       }
@@ -264,6 +337,7 @@ priv fn evaluate_allocated(g: Graph, allocation: Allocation, parameters: [u64], 
           memory.clear()
           for part in [2u64, a, b] { events.push(part) }
         }
+        .Enter => next = g.blocks[block].after[parameters[0] % 2]
         .Jump => next = g.blocks[block].after[0]
         .Branch => next = g.blocks[block].after[if a != 0 { 0u64 } else { 1 }]
         .Return => {

@@ -21,12 +21,22 @@ pub enum Operation {
   Equal
   Less
   LessEqual
+  AddReal
+  SubtractReal
+  MultiplyReal
+  DivideReal
+  Pure
+  Check
   Guard
   Load
   Store
+  Observe
+  Effect
   Call
+  Enter
   Jump
   Branch
+  Leave
   Return
 }
 
@@ -64,19 +74,23 @@ pub struct Graph {
 
 pub fn Operation.is_pure(operation: Operation) -> bool {
   match operation {
-    .Constant | .Add | .Subtract | .Multiply | .And | .Or | .Xor | .ShiftLeft | .ShiftRight | .ShiftRightUnsigned | .Equal | .Less | .LessEqual => true
+    .Constant | .Add | .Subtract | .Multiply | .And | .Or | .Xor | .ShiftLeft | .ShiftRight | .ShiftRightUnsigned | .Equal | .Less | .LessEqual | .AddReal | .SubtractReal | .MultiplyReal | .DivideReal | .Pure => true
     _ => false
   }
 }
 
-pub fn Operation.ends(operation: Operation) -> bool { operation == .Jump || operation == .Branch || operation == .Return }
+pub fn Operation.ends(operation: Operation) -> bool { operation == .Jump || operation == .Branch || operation == .Return || operation == .Leave || operation == .Enter }
+
+pub fn Operation.is_real(operation: Operation) -> bool { operation == .AddReal || operation == .SubtractReal || operation == .MultiplyReal || operation == .DivideReal }
 
 pub fn Operation.commutes(operation: Operation) -> bool {
   match operation {
-    .Add | .Multiply | .And | .Or | .Xor | .Equal => true
+    .Add | .Multiply | .And | .Or | .Xor | .Equal | .AddReal | .MultiplyReal => true
     _ => false
   }
 }
+
+priv fn real_bits(value: f64) -> u64 { if value.is_nan() { 0x7ff8_0000_0000_0000 } else { value.to_bits() } }
 
 pub fn compute(operation: Operation, a: u64, b: u64) -> u64 {
   let x = a.to_u32()
@@ -94,6 +108,10 @@ pub fn compute(operation: Operation, a: u64, b: u64) -> u64 {
     .Equal => if x == y { 1 } else { 0 }
     .Less => if x.to_i32() < y.to_i32() { 1 } else { 0 }
     .LessEqual => if x.to_i32() <= y.to_i32() { 1 } else { 0 }
+    .AddReal => real_bits(std.f64.from_bits(a) + std.f64.from_bits(b))
+    .SubtractReal => real_bits(std.f64.from_bits(a) - std.f64.from_bits(b))
+    .MultiplyReal => real_bits(std.f64.from_bits(a) * std.f64.from_bits(b))
+    .DivideReal => real_bits(std.f64.from_bits(a) / std.f64.from_bits(b))
     _ => 0
   }
 }

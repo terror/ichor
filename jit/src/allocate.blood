@@ -71,7 +71,7 @@ priv fn node_start(at: u32) -> u32 { at & ~3u32 }
 
 pub fn Operation.gives(operation: Operation) -> bool { !operation.ends() && operation != .Guard && operation != .Store && operation != .Copy }
 
-priv fn needs_registers(operation: Operation) -> bool { operation != .Call && operation != .Return && operation != .Phi }
+priv fn needs_registers(operation: Operation) -> bool { operation != .Call && operation != .Return && operation != .Leave && operation != .Phi }
 
 priv fn Interval.start(i: Interval) -> u32 { i.spans[0].start }
 
