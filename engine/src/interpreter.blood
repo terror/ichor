@@ -54,12 +54,39 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           }
           if i.x == 1 && vm.stack[a] != HOLE { fail throw_error(mut vm, .ReferenceError, "Super constructor may only be called once") }
         }
-        .GetGlobal => { vm.stack[a] = get_global(mut vm, vm.program.keys[keys + i.b.to_u64()], false)? }
+        .GetGlobal => {
+          let cache = vm.caches[pc - 1]
+          if cache.epoch == vm.heap.epoch {
+            let value = if cache.holder == LEXICAL { vm.heap.cells[cache.slot.to_u64()] } else { vm.heap.objects[cache.holder.to_u64()].slots[cache.slot.to_u64()] }
+            if value != HOLE {
+              vm.stack[a] = value
+              continue
+            }
+          }
+          let key = vm.program.keys[keys + i.b.to_u64()]
+          vm.stack[a] = get_global(mut vm, key, false)?
+          cache_global(mut vm, key, pc - 1, false)
+        }
         .TypeofGlobal => {
           let value = get_global(mut vm, vm.program.keys[keys + i.b.to_u64()], true)?
           vm.stack[a] = vm.realm.types[type_index(vm, value)]
         }
-        .SetGlobal => set_global(mut vm, vm.program.keys[keys + i.a.to_u64()], vm.stack[b], strict || i.x == 1)?
+        .SetGlobal => {
+          let cache = vm.caches[pc - 1]
+          if cache.epoch == vm.heap.epoch {
+            if cache.holder != LEXICAL {
+              vm.heap.objects[cache.holder.to_u64()].slots[cache.slot.to_u64()] = vm.stack[b]
+              continue
+            }
+            if vm.heap.cells[cache.slot.to_u64()] != HOLE {
+              vm.heap.cells[cache.slot.to_u64()] = vm.stack[b]
+              continue
+            }
+          }
+          let key = vm.program.keys[keys + i.a.to_u64()]
+          set_global(mut vm, key, vm.stack[b], strict || i.x == 1)?
+          cache_global(mut vm, key, pc - 1, true)
+        }
         .DeclareVar => {
           let key = vm.program.keys[keys + i.a.to_u64()]
           declare_var(mut vm, key, i.x)?
@@ -68,6 +95,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           let key = vm.program.keys[keys + i.b.to_u64()]
           let cell = vm.heap.add_cell(HOLE)
           vm.realm.lexicals.insert(key, Binding { cell: cell.id(), constant: i.x != 0 })
+          vm.heap.epoch += 1
           vm.stack[a] = cell
         }
         .DeclareFunction => {
@@ -173,38 +201,66 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           let y = vm.stack[c]
           vm.stack[a] = if x.is_integer() && y.is_integer() { Value.integer(x.to_integer() | y.to_integer()) } else { arithmetic(mut vm, i.op, x, y)? }
         }
-        .Exponent | .ShiftLeft | .ShiftRight | .ShiftRightUnsigned | .BitXor => {
-          vm.stack[a] = arithmetic(mut vm, i.op, vm.stack[b], vm.stack[c])?
-        }
-        .Equal => { vm.stack[a] = Value.boolean(loose_equals(mut vm, vm.stack[b], vm.stack[c])?) }
-        .NotEqual => { vm.stack[a] = Value.boolean(!loose_equals(mut vm, vm.stack[b], vm.stack[c])?) }
-        .StrictEqual => { vm.stack[a] = Value.boolean(strict_equals(mut vm, vm.stack[b], vm.stack[c])) }
-        .StrictNotEqual => { vm.stack[a] = Value.boolean(!strict_equals(mut vm, vm.stack[b], vm.stack[c])) }
-        .Less | .LessEqual | .Greater | .GreaterEqual => {
+        .BitXor => {
           let x = vm.stack[b]
           let y = vm.stack[c]
-          let result = if x.is_integer() && y.is_integer() {
-            let p = x.to_integer()
-            let q = y.to_integer()
-            match i.op {
-              .Less => p < q
-              .LessEqual => p <= q
-              .Greater => p > q
-              _ => p >= q
-            }
-          } else if x.is_number() && y.is_number() {
-            let p = x.to_double()
-            let q = y.to_double()
-            match i.op {
-              .Less => p < q
-              .LessEqual => p <= q
-              .Greater => p > q
-              _ => p >= q
-            }
-          } else {
-            compare_slow(mut vm, x, y, i.op)?
-          }
-          vm.stack[a] = Value.boolean(result)
+          vm.stack[a] = if x.is_integer() && y.is_integer() { Value.integer(x.to_integer() ^ y.to_integer()) } else { arithmetic(mut vm, i.op, x, y)? }
+        }
+        .ShiftLeft => {
+          let x = vm.stack[b]
+          let y = vm.stack[c]
+          vm.stack[a] = if x.is_integer() && y.is_integer() { Value.integer((x.to_integer().to_u32() << (y.to_integer().to_u32() & 31)).to_i32()) } else { arithmetic(mut vm, i.op, x, y)? }
+        }
+        .ShiftRight => {
+          let x = vm.stack[b]
+          let y = vm.stack[c]
+          vm.stack[a] = if x.is_integer() && y.is_integer() { Value.integer(x.to_integer() >> (y.to_integer() & 31)) } else { arithmetic(mut vm, i.op, x, y)? }
+        }
+        .ShiftRightUnsigned => {
+          let x = vm.stack[b]
+          let y = vm.stack[c]
+          vm.stack[a] = if x.is_integer() && y.is_integer() { int_result((x.to_integer().to_u32() >> (y.to_integer().to_u32() & 31)).to_i64()) } else { arithmetic(mut vm, i.op, x, y)? }
+        }
+        .Exponent => { vm.stack[a] = arithmetic(mut vm, i.op, vm.stack[b], vm.stack[c])? }
+        .Equal => {
+          let x = vm.stack[b]
+          let y = vm.stack[c]
+          vm.stack[a] = Value.boolean(if x.is_integer() && y.is_integer() || x.is_object() && y.is_object() { x == y } else { loose_equals(mut vm, x, y)? })
+        }
+        .NotEqual => {
+          let x = vm.stack[b]
+          let y = vm.stack[c]
+          vm.stack[a] = Value.boolean(if x.is_integer() && y.is_integer() || x.is_object() && y.is_object() { x != y } else { !loose_equals(mut vm, x, y)? })
+        }
+        .StrictEqual => {
+          let x = vm.stack[b]
+          let y = vm.stack[c]
+          vm.stack[a] = Value.boolean(if x.is_integer() && y.is_integer() || x.is_object() && y.is_object() { x == y } else { strict_equals(mut vm, x, y) })
+        }
+        .StrictNotEqual => {
+          let x = vm.stack[b]
+          let y = vm.stack[c]
+          vm.stack[a] = Value.boolean(if x.is_integer() && y.is_integer() || x.is_object() && y.is_object() { x != y } else { !strict_equals(mut vm, x, y) })
+        }
+        .Less => {
+          let x = vm.stack[b]
+          let y = vm.stack[c]
+          vm.stack[a] = Value.boolean(if x.is_integer() && y.is_integer() { x.to_integer() < y.to_integer() } else if x.is_number() && y.is_number() { x.to_double() < y.to_double() } else { compare_slow(mut vm, x, y, i.op)? })
+        }
+        .LessEqual => {
+          let x = vm.stack[b]
+          let y = vm.stack[c]
+          vm.stack[a] = Value.boolean(if x.is_integer() && y.is_integer() { x.to_integer() <= y.to_integer() } else if x.is_number() && y.is_number() { x.to_double() <= y.to_double() } else { compare_slow(mut vm, x, y, i.op)? })
+        }
+        .Greater => {
+          let x = vm.stack[b]
+          let y = vm.stack[c]
+          vm.stack[a] = Value.boolean(if x.is_integer() && y.is_integer() { x.to_integer() > y.to_integer() } else if x.is_number() && y.is_number() { x.to_double() > y.to_double() } else { compare_slow(mut vm, x, y, i.op)? })
+        }
+        .GreaterEqual => {
+          let x = vm.stack[b]
+          let y = vm.stack[c]
+          vm.stack[a] = Value.boolean(if x.is_integer() && y.is_integer() { x.to_integer() >= y.to_integer() } else if x.is_number() && y.is_number() { x.to_double() >= y.to_double() } else { compare_slow(mut vm, x, y, i.op)? })
         }
         .In => {
           let object = vm.stack[c]
@@ -289,9 +345,15 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
             let id = object.id().to_u64()
             let shape = vm.heap.objects[id].shape
             let cache = vm.caches[pc - 1]
-            if cache.shape == shape && shape != 0 {
-              vm.stack[a] = vm.heap.objects[id].slots[cache.slot.to_u64()]
-              continue
+            if cache.shape == shape {
+              if cache.holder == 0 {
+                vm.stack[a] = vm.heap.objects[id].slots[cache.slot.to_u64()]
+                continue
+              }
+              if cache.epoch == vm.heap.epoch && vm.heap.objects[id].prototype == cache.prototype && vm.heap.objects[id].kind == cache.kind {
+                vm.stack[a] = vm.heap.objects[cache.holder.to_u64()].slots[cache.slot.to_u64()]
+                continue
+              }
             }
           }
           let key = vm.program.keys[keys + i.c.to_u64()]
@@ -329,9 +391,17 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
             let id = object.id().to_u64()
             let shape = vm.heap.objects[id].shape
             let cache = vm.caches[pc - 1]
-            if cache.shape == shape && shape != 0 {
-              vm.heap.objects[id].slots[cache.slot.to_u64()] = vm.stack[c]
-              continue
+            if cache.shape == shape {
+              if cache.holder == 0 {
+                vm.heap.objects[id].slots[cache.slot.to_u64()] = vm.stack[c]
+                continue
+              }
+              if cache.epoch == vm.heap.epoch && vm.heap.objects[id].prototype == cache.prototype && vm.heap.objects[id].kind == cache.kind && vm.heap.objects[id].extensible && !vm.heap.objects[id].watched {
+                vm.heap.objects[id].shape = cache.slot
+                vm.heap.objects[id].slots.push(vm.stack[c])
+                vm.heap.allocated += 8
+                continue
+              }
             }
           }
           let key = vm.program.keys[keys + i.b.to_u64()]
@@ -733,15 +803,57 @@ priv fn set_global(mut vm: Vm, key: Key, value: Value, strict: bool) fails { Thr
   set(mut vm, global, key, value, strict)?
 }
 
+priv fn is_exotic(kind: ObjectKind) -> bool {
+  kind == .Proxy || kind == .TypedArray || kind == .Namespace || kind == .Arguments || kind == .Scope
+}
+
+priv fn find_holder(mut vm: Vm, object: u64, key: Key) -> Option<u32> {
+  if key.is_index() { return .None }
+  let id = object
+  while true {
+    let kind = vm.heap.objects[id].kind
+    if is_exotic(kind) { return .None }
+    let shape = vm.heap.objects[id].shape.to_u64()
+    if vm.heap.shapes[shape].find(key) != NOT_FOUND { return .Some(id.to_u32()) }
+    if key == vm.names.length && (kind == .Array || kind == .String) { return .None }
+    let prototype = vm.heap.objects[id].prototype
+    if !prototype.is_object() { return .Some(0) }
+    id = prototype.id().to_u64()
+    vm.heap.objects[id].watched = true
+  }
+  .None
+}
+
+priv fn cache_global(mut vm: Vm, key: Key, pc: u64, write: bool) {
+  if vm.realm.lexicals.lookup(key) is .Some(binding) {
+    if !write || !binding.constant { vm.caches[pc] = Cache { slot: binding.cell, holder: LEXICAL, epoch: vm.heap.epoch } }
+    return
+  }
+  let global = vm.realm.global.id()
+  vm.heap.objects[global.to_u64()].watched = true
+  let holder = find_holder(mut vm, global.to_u64(), key) ?? return
+  if holder == 0 || write && holder != global { return }
+  let shape = vm.heap.objects[holder.to_u64()].shape.to_u64()
+  let slot = vm.heap.shapes[shape].find(key)
+  let flags = vm.heap.shapes[shape].properties[slot.to_u64()].flags
+  if flags & ACCESSOR != 0 || write && flags & WRITABLE == 0 { return }
+  vm.caches[pc] = Cache { slot, holder, epoch: vm.heap.epoch }
+}
+
 priv fn get_cached(mut vm: Vm, object: Value, key: Key, pc: u64) -> Value fails { Throw } {
   if object.is_object() {
     let id = object.id().to_u64()
-    let shape = vm.heap.objects[id].shape
-    let slot = vm.heap.shapes[shape.to_u64()].find(key)
-    if slot != NOT_FOUND {
-      if vm.heap.shapes[shape.to_u64()].properties[slot.to_u64()].flags & ACCESSOR == 0 {
-        if !vm.heap.shapes[shape.to_u64()].unique { vm.caches[pc] = Cache { shape, slot } }
-        return vm.heap.objects[id].slots[slot.to_u64()]
+    if find_holder(mut vm, id, key) is .Some(holder) {
+      if holder == 0 { return UNDEFINED }
+      let from = vm.heap.objects[holder.to_u64()].shape.to_u64()
+      let slot = vm.heap.shapes[from].find(key)
+      if vm.heap.shapes[from].properties[slot.to_u64()].flags & ACCESSOR == 0 {
+        let shape = vm.heap.objects[id].shape
+        if !vm.heap.shapes[shape.to_u64()].unique {
+          let prototype = vm.heap.objects[id].prototype
+          vm.caches[pc] = Cache { shape, slot, holder: if holder.to_u64() == id { 0 } else { holder }, kind: vm.heap.objects[id].kind, epoch: vm.heap.epoch, prototype }
+        }
+        return vm.heap.objects[holder.to_u64()].slots[slot.to_u64()]
       }
     }
   }
@@ -759,6 +871,14 @@ priv fn set_cached(mut vm: Vm, object: Value, key: Key, value: Value, strict: bo
         vm.heap.objects[id].slots[slot.to_u64()] = value
         return
       }
+    } else if vm.heap.objects[id].extensible && find_holder(mut vm, id, key) == Option<u32>.Some(0) {
+      vm.heap.define(object.id(), key, value, DEFAULT_FLAGS)
+      let next = vm.heap.objects[id].shape
+      if !vm.heap.shapes[next.to_u64()].unique {
+        let prototype = vm.heap.objects[id].prototype
+        vm.caches[pc] = Cache { shape, slot: next, holder: LEXICAL, kind: vm.heap.objects[id].kind, epoch: vm.heap.epoch, prototype }
+      }
+      return
     }
   }
   set(mut vm, object, key, value, strict)?
@@ -902,4 +1022,5 @@ priv fn freeze(mut vm: Vm, object: u32, frozen: bool) {
     let kept = if frozen && property.flags & ACCESSOR == 0 { property.flags & ENUMERABLE } else { property.flags & ~CONFIGURABLE }
     vm.heap.shapes[shape].properties[i].flags = kept
   }
+  vm.heap.touch(id)
 }

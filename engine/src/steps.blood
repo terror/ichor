@@ -56,7 +56,7 @@ priv fn build_steps(mut vm: Vm) {
   vm.program.instructions.push(Instruction { op: .Jump })
   for _ in 0..2 {
     vm.program.positions.push(0)
-    vm.caches.push(Cache { shape: 0, slot: 0 })
+    vm.caches.push(Cache {})
   }
   for i in 0..4 {
     let handlers: Vec<Handler> = if i == 1 || i == 2 { [Handler { start: 0, end: 2, target: 0, register: THROWN.to_u16() }] } else { [] }

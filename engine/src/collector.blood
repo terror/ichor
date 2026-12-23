@@ -191,6 +191,7 @@ priv fn collect(mut vm: Vm) {
       vm.free_coroutines.push(i.to_u32())
     }
   }
+  vm.heap.epoch += 1
   vm.heap.live = live
   vm.heap.allocated = live
   vm.heap.threshold = std.num.max(live * 2, 32_000_000)

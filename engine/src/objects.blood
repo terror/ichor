@@ -517,6 +517,7 @@ priv fn raw_set_prototype(mut vm: Vm, object: Value, prototype: Value) -> bool {
     current = vm.heap.objects[current.id().to_u64()].prototype
   }
   vm.heap.objects[id].prototype = prototype
+  vm.heap.touch(id)
   true
 }
 

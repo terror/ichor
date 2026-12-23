@@ -56,6 +56,7 @@ pub struct Object {
   pub indexed: bool = false
   pub fixed_length: bool = false
   pub marked: bool = false
+  pub watched: bool = false
   pub shape: u32 = 0
   pub prototype: Value = NULL
   pub slots: Vec<Value> = []
@@ -89,6 +90,7 @@ pub struct Heap {
   priv bigints: Vec<Big> = []
   priv free_bigints: Vec<u32> = []
   priv big_names: Map<str, u32>
+  pub epoch: u64 = 1
 }
 
 @derive(Copy)
@@ -120,6 +122,10 @@ pub fn Heap.new() -> Heap {
 
 pub fn Heap.empty() -> Heap {
   Heap { objects: [], strings: [], symbols: [], cells: [], shapes: [], transitions: Map.new(), names: Map.new(), big_names: Map.new(), free_strings: [], allocated: 0 }
+}
+
+pub fn Heap.touch(mut heap: Heap, id: u64) {
+  if heap.objects[id].watched { heap.epoch += 1 }
 }
 
 pub fn Heap.add_object(mut heap: Heap, move object: Object) -> u32 {
@@ -224,6 +230,7 @@ pub fn Heap.define(mut heap: Heap, object: u32, key: Key, value: Value, flags: u
   let next = heap.extend_shape(shape, key, flags)
   heap.objects[id].shape = next
   heap.objects[id].slots.push(value)
+  heap.touch(id)
   heap.allocated += 8
 }
 

@@ -107,6 +107,7 @@ pub fn Heap.remove_property(mut heap: Heap, object: u32, key: Key) {
   let shape = heap.own_shape(object)
   let slot = heap.shapes[shape].find(key)
   if slot == NOT_FOUND { return }
+  heap.touch(object.to_u64())
   let _ = heap.shapes[shape].properties.remove(slot.to_u64()) ?? Property { key, flags: 0 }
   let _ = heap.objects[object.to_u64()].slots.remove(slot.to_u64()) ?? UNDEFINED
   let properties = std.mem.take(mut heap.shapes[shape].properties)
@@ -116,6 +117,7 @@ pub fn Heap.remove_property(mut heap: Heap, object: u32, key: Key) {
 pub fn Heap.set_flags(mut heap: Heap, object: u32, slot: u32, flags: u8) {
   let shape = heap.objects[object.to_u64()].shape.to_u64()
   if heap.shapes[shape].properties[slot.to_u64()].flags == flags { return }
+  heap.touch(object.to_u64())
   let shape = heap.own_shape(object)
   heap.shapes[shape].properties[slot.to_u64()].flags = flags
 }

@@ -49,7 +49,7 @@ priv fn build(mut vm: Vm, name: str, source: [u8], module: u32, unit: Unit) -> M
   vm.heap = heap
   vm.program = program
   for i in first..vm.program.codes.len() { vm.program.codes[i].realm = vm.current }
-  while vm.caches.len() < vm.program.instructions.len() { vm.caches.push(Cache { shape: 0, slot: 0 }) }
+  while vm.caches.len() < vm.program.instructions.len() { vm.caches.push(Cache {}) }
   match outcome {
     .Ok(code) => code
     .Err(failure) => {

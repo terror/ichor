@@ -315,6 +315,7 @@ pub fn Program.new() -> Program {
   Program { instructions: [], positions: [], constants: [], keys: [], codes: [], sources: [] }
 }
 
+@inline(always)
 pub fn Instruction.target(instruction: Instruction) -> u64 { instruction.b.to_u64() | instruction.c.to_u64() << 16 }
 
 priv fn relocates(op: Opcode) -> bool {

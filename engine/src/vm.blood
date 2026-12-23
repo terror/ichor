@@ -245,9 +245,15 @@ pub linear struct Vm {
 
 @derive(Copy)
 priv struct Cache {
-  shape: u32
-  slot: u32
+  shape: u32 = NOT_FOUND
+  slot: u32 = 0
+  holder: u32 = 0
+  kind: ObjectKind = .Ordinary
+  epoch: u64 = 0
+  prototype: Value = UNDEFINED
 }
+
+priv const LEXICAL: u32 = 0xffff_ffff
 
 @repr(u8)
 @derive(Copy, Eq)
