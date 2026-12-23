@@ -32,7 +32,7 @@ priv fn run_source(source: [u8], path: str, module: bool) -> u8 needs { std.sys.
 }
 
 priv fn execute(mut vm: ichor.Vm, source: [u8], path: str, module: bool) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-  vm.locales = ichor.locales.DATA.clone()
+  vm.locales = ichor.locales.parts()
   vm.now = milliseconds()
   vm.seed = vm.now.to_bits() | 1
   vm.zone = -(std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0).to_f64() / 60.0

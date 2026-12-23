@@ -98,6 +98,10 @@ priv enum IntlRecord {
   Plural(PluralRecord)
   Relative(RelativeRecord)
   List(ListRecord)
+  Segmenter(SegmenterRecord)
+  Segments(u64)
+  Cursor(SegmentCursor)
+  Names(NamesRecord)
   Duration(DurationRecord)
 }
 
@@ -130,32 +134,45 @@ priv fn find_record(data: str, key: [u8]) -> Option<(u64, u64)> {
   .None
 }
 
+priv fn part_of(vm: Vm, key: [u8]) -> Option<u64> {
+  let part = vm.locales.len()
+  while part > 0 {
+    part -= 1
+    let at: u64 = 0
+    while at < key.len() && vm.locales[part].byte(at) == key[at] { at += 1 }
+    if at == key.len() || vm.locales[part].byte(at) < key[at] { return .Some(part) }
+  }
+  .None
+}
+
 priv fn record(vm: Vm, key: str) -> Option<str> {
-  let found = find_record(vm.locales, std.bytes.of_str(key)) ?? { return .None }
-  .Some(vm.locales[found.0..found.1].clone())
+  let part = part_of(vm, std.bytes.of_str(key)) ?? { return .None }
+  let found = find_record(vm.locales[part], std.bytes.of_str(key)) ?? { return .None }
+  .Some(vm.locales[part][found.0..found.1].clone())
 }
 
 priv fn records_under(vm: Vm, prefix: str) -> Vec<str> {
   let key = std.bytes.of_str(prefix)
+  let part = part_of(vm, key) ?? { return [] }
   let low: u64 = 0
-  let high = vm.locales.len()
+  let high = vm.locales[part].len()
   while low < high {
     let start = (low + high) / 2
-    while start > low && vm.locales.byte(start - 1) != '\n' { start -= 1 }
+    while start > low && vm.locales[part].byte(start - 1) != '\n' { start -= 1 }
     let at: u64 = 0
-    while at < key.len() && vm.locales.byte(start + at) == key[at] { at += 1 }
-    if at == key.len() || vm.locales.byte(start + at) > key[at] { high = start } else {
-      while vm.locales.byte(start) != '\n' { start += 1 }
+    while at < key.len() && vm.locales[part].byte(start + at) == key[at] { at += 1 }
+    if at == key.len() || vm.locales[part].byte(start + at) > key[at] { high = start } else {
+      while vm.locales[part].byte(start) != '\n' { start += 1 }
       low = start + 1
     }
   }
   let result: Vec<str> = []
-  while low < vm.locales.len() {
+  while low < vm.locales[part].len() {
     let end = low
-    while vm.locales.byte(end) != '\t' { end += 1 }
-    if !vm.locales[low..end].starts_with(prefix) { break }
-    result.push(vm.locales[low + prefix.len()..end].clone())
-    while vm.locales.byte(end) != '\n' { end += 1 }
+    while vm.locales[part].byte(end) != '\t' { end += 1 }
+    if !vm.locales[part][low..end].starts_with(prefix) { break }
+    result.push(vm.locales[part][low + prefix.len()..end].clone())
+    while vm.locales[part].byte(end) != '\n' { end += 1 }
     low = end + 1
   }
   result
@@ -423,6 +440,8 @@ priv fn intl_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
     .PluralRules => plural_constructor(mut vm, call)?
     .RelativeTimeFormat => relative_constructor(mut vm, call)?
     .ListFormat => list_constructor(mut vm, call)?
+    .Segmenter => segmenter_constructor(mut vm, call)?
+    .DisplayNames => names_constructor(mut vm, call)?
     .DurationFormat => duration_constructor(mut vm, call)?
     _ => fail type_error(mut vm, "Intl.$name is not supported yet")
   }
@@ -435,7 +454,7 @@ priv fn intl_prototype(mut vm: Vm, call: Call) -> Value fails { Throw } {
 
 priv fn is_ready(kind: IntlKind) -> bool {
   match kind {
-    .Locale | .NumberFormat | .PluralRules | .RelativeTimeFormat | .ListFormat | .DurationFormat => true
+    .Locale | .NumberFormat | .PluralRules | .RelativeTimeFormat | .ListFormat | .Segmenter | .DisplayNames | .DurationFormat => true
     _ => false
   }
 }
@@ -479,5 +498,8 @@ priv fn build_intl(mut vm: Vm) {
   build_methods(mut vm, "PluralRules", PLURAL_METHODS, .PluralCall)
   build_methods(mut vm, "RelativeTimeFormat", RELATIVE_METHODS, .RelativeCall)
   build_methods(mut vm, "ListFormat", LIST_METHODS, .ListCall)
+  build_methods(mut vm, "Segmenter", SEGMENTER_METHODS, .SegmenterCall)
+  build_segments(mut vm)
+  build_methods(mut vm, "DisplayNames", NAMES_METHODS, .NamesCall)
   build_methods(mut vm, "DurationFormat", DURATION_METHODS, .DurationCall)
 }

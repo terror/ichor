@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { argv, env } from 'node:process'
+import { argv } from 'node:process'
 
 const [, , source, output] = argv
 
@@ -41,9 +41,7 @@ const text = execFileSync(
 
 writeFileSync(join(scratch, 'data.zi'), text)
 
-execFileSync('zic', ['-b', 'slim', '-d', join(scratch, 'zones'), join(scratch, 'data.zi')], {
-  env: { ...env, PATH: `${env.PATH}:/usr/sbin:/sbin` },
-})
+execFileSync(join(source, 'zic'), ['-b', 'slim', '-d', join(scratch, 'zones'), join(scratch, 'data.zi')])
 
 const listed = new Set(
   readFileSync(join(source, 'zone.tab'), 'utf8')

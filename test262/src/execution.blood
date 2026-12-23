@@ -4,15 +4,12 @@ priv const MAX_SLICES: u64 = 2000
 priv const PATIENCE: f64 = 30000.0
 priv const COMPLETE: str = "Test262:AsyncTestComplete"
 
-priv const MISSING: [str; 8] = [
+priv const MISSING: [str; 5] = [
   "Intl.DateTimeFormat-datetimestyle",
   "Intl.DateTimeFormat-dayPeriod",
   "Intl.DateTimeFormat-extend-timezonename",
   "Intl.DateTimeFormat-formatRange",
   "Intl.DateTimeFormat-fractionalSecondDigits",
-  "Intl.DisplayNames",
-  "Intl.DisplayNames-v2",
-  "Intl.Segmenter",
 ]
 
 pub fn Metadata.is_later(metadata: Metadata) -> bool {
@@ -95,7 +92,7 @@ pub fn uses_agents(source: str) -> bool { source.contains("$262.agent") || sourc
 priv fn run_agent(suite: Suite, cluster: Shared<Mutex<ichor.Cluster>>) {
   let source = ichor.take_script(cluster) ?? ""
   let vm = ichor.Vm.new()
-  vm.locales = ichor.locales.DATA.clone()
+  vm.locales = ichor.locales.parts()
   vm.join(cluster)
   vm.expose_internals("$262")
   let _ = run_script(mut vm, "", source, false, suite, cluster, true)
@@ -126,7 +123,7 @@ priv fn run_variant(path: str, source: str, metadata: Metadata, suite: Suite, la
 
 priv fn run_main(path: str, source: str, metadata: Metadata, suite: Suite, label: str, cluster: Shared<Mutex<ichor.Cluster>>) -> Verdict {
   let vm = ichor.Vm.new()
-  vm.locales = ichor.locales.DATA.clone()
+  vm.locales = ichor.locales.parts()
   vm.join(cluster)
   let verdict = judge(mut vm, path, source, metadata, suite, label, cluster)
   vm.close()
@@ -188,7 +185,7 @@ test "execution verdicts" {
     assert check_execution("foo/bar.js", "/*---\nflags: [async]\n---*/ print('Test262:AsyncTestComplete')", suite) is .Pass
     assert check_execution("foo/bar.js", "/*---\nflags: [async]\n---*/", suite) is .Fail(_)
     assert check_execution("foo/bar.js", "/*---\nflags: [module]\n---*/ import foo from './baz.js'; if (foo !== 'bar') throw foo", suite) is .Pass
-    assert check_execution("foo/bar.js", "/*---\nfeatures: [Intl.Segmenter]\n---*/ foo", suite) is .Skip
+    assert check_execution("foo/bar.js", "/*---\nfeatures: [Intl.DateTimeFormat-dayPeriod]\n---*/ foo", suite) is .Skip
     assert check_execution("foo/bar.js", "$$262.agent.start('$$262.agent.report(\"foo\")'); let foo; while ((foo = $$262.agent.getReport()) === null) $$262.agent.sleep(1); if (foo !== 'foo') throw foo", suite) is .Pass
   }
 }

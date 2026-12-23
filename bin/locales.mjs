@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { argv } from 'node:process'
 
@@ -6,6 +6,8 @@ const [, , packages, common, zones, output] = argv
 
 const json = (path) => JSON.parse(readFileSync(join(packages, path), 'utf8'))
 const supplemental = (name) => json(`cldr-core/supplemental/${name}.json`).supplemental
+
+const LIMIT = 2_000_000
 
 const entries = new Map()
 
@@ -314,6 +316,7 @@ function numbers(locale, set) {
   const { numbers } = main('numbers', locale, 'numbers')
 
   set('nu', numbers.defaultNumberingSystem)
+  set('nn', numbers.otherNumberingSystems.native)
   set('mg', numbers.minimumGroupingDigits)
 
   const { numberingSystems } = supplemental('numberingSystems')
@@ -415,6 +418,50 @@ function numbers(locale, set) {
 function durations(locale, set) {
   const { units } = main('units', locale, 'units')
   set('hms', units['durationUnit-type-hms'].durationUnitPattern)
+}
+
+const FIELDS = { era: 'era', year: 'year', quarter: 'quarter', month: 'month', week: 'weekOfYear', weekday: 'weekday', day: 'day', dayperiod: 'dayPeriod', hour: 'hour', minute: 'minute', second: 'second', zone: 'timeZoneName' }
+
+const CALENDAR_CODES = { gregorian: 'gregory', 'ethiopic-amete-alem': 'ethioaa' }
+
+function names(locale, set) {
+  const read = (file) => (existsSync(join(packages, `cldr-localenames-full/main/${locale}/${file}.json`)) ? main('localenames', locale, file).localeDisplayNames : { [file]: {} })
+
+  const each = (prefix, table, short, full) => {
+    for (const [name, value] of Object.entries(table)) {
+      const [code, alternative] = name.split('-alt-')
+
+      if (alternative === undefined && !/-menu/.test(code) && value !== code) {
+        set(`${prefix}/${code}`, value)
+      } else if (alternative === short) {
+        set(`${prefix}/${code}/short`, value)
+      } else if (alternative === full) {
+        set(`${prefix}/${code}/full`, value)
+      }
+    }
+  }
+
+  each('nl', read('languages').languages, 'short')
+  each('ns', read('scripts').scripts, 'short', 'stand-alone')
+  each('nr', read('territories').territories, 'short')
+  each('nv', read('variants').variants)
+
+  const { localeDisplayPattern = { localePattern: '{0} ({1})', localeSeparator: '{0}, {1}' }, types } = read('localeDisplayNames')
+  set('np', fields(`pattern=${localeDisplayPattern.localePattern}`, `separator=${localeDisplayPattern.localeSeparator}`))
+
+  for (const [name, value] of Object.entries(types?.calendar ?? {})) {
+    if (!/(^|-)core$|-alt-/.test(name)) {
+      set(`nc/${CALENDAR_CODES[name] ?? name}`, value)
+    }
+  }
+
+  const { fields: units } = main('dates', locale, 'dateFields').dates
+
+  for (const [name, field] of Object.entries(FIELDS)) {
+    set(`nf/${field}/long`, units[name].displayName)
+    set(`nf/${field}/short`, units[`${name}-short`].displayName)
+    set(`nf/${field}/narrow`, units[`${name}-narrow`].displayName)
+  }
 }
 
 function rules(table) {
@@ -533,7 +580,7 @@ function perLocale() {
     const own = new Map()
     values.set(locale, own)
 
-    for (const section of [numbers, grammar, durations, relative, lists]) {
+    for (const section of [numbers, grammar, durations, relative, lists, names]) {
       section(locale, (key, value) => own.set(key, value))
     }
   }
@@ -577,14 +624,42 @@ const lines = [...entries]
   .map(([key, value]) => Buffer.from(`${key}\t${value}\n`))
   .sort((left, right) => Buffer.compare(left, right))
 
-const text = Buffer.concat(lines)
-  .toString('utf8')
-  .replaceAll('\\', '\\\\')
-  .replaceAll('"', '\\"')
-  .replaceAll('$', '$$$$')
-  .replaceAll('\t', '\\t')
-  .replaceAll('\n', '\\n')
+const parts = []
+let size = Infinity
+let owner = ''
 
-writeFileSync(output, `namespace ichor.locales\n\npub const DATA: str = "${text}"\n`)
+for (const line of lines) {
+  const next = line.toString('utf8').startsWith('@') ? '@' : line.toString('utf8').split('/')[0]
 
-console.log(entries.size, Buffer.concat(lines).length)
+  if (size > LIMIT && next !== owner) {
+    parts.push([])
+    size = 0
+  }
+
+  parts.at(-1).push(line)
+  size += line.length
+  owner = next
+}
+
+const quote = (part) =>
+  Buffer.concat(part)
+    .toString('utf8')
+    .replaceAll('\\', '\\\\')
+    .replaceAll('"', '\\"')
+    .replaceAll('$', '$$$$')
+    .replaceAll('\t', '\\t')
+    .replaceAll('\n', '\\n')
+
+for (const file of readdirSync(output).filter((name) => /^part_\d+\.blood$/.test(name))) {
+  rmSync(join(output, file))
+}
+
+parts.forEach((part, i) => {
+  writeFileSync(join(output, `part_${i}.blood`), `namespace ichor.locales\n\npub const PART_${i}: str = "${quote(part)}"\n`)
+})
+
+const texts = parts.map((_, i) => `PART_${i}.clone()`).join(', ')
+
+writeFileSync(join(output, 'parts.blood'), `namespace ichor.locales\n\npub fn parts() -> Vec<str> { [${texts}] }\n`)
+
+console.log(entries.size, Buffer.concat(lines).length, parts.length)

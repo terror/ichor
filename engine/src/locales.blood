@@ -161,7 +161,10 @@ priv fn locale_call(mut vm: Vm, call: Call) -> Value fails { Throw } {
     "getNumberingSystems" => {
       if keyword_of(tag, "nu") is .Some(value) { return texts_array(mut vm, [value]) }
       let chain = chain_of(vm, tag)
-      texts_array(mut vm, [inherited(vm, chain, "nu") ?? "latn"])
+      let first = inherited(vm, chain, "nu") ?? "latn"
+      let second = inherited(vm, chain, "nn") ?? "latn"
+      if first == second { return texts_array(mut vm, [first]) }
+      texts_array(mut vm, [first, second])
     }
     "getTextInfo" => {
       let script = if tag.script.is_empty() { maximize(vm, tag).script.clone() } else { tag.script.clone() }

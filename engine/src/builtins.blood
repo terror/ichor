@@ -179,6 +179,10 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
     .PluralCall => plural_call(mut vm, call)?
     .RelativeCall => relative_call(mut vm, call)?
     .ListCall => list_call(mut vm, call)?
+    .SegmenterCall => segmenter_call(mut vm, call)?
+    .SegmentsCall => segments_call(mut vm, call)?
+    .SegmentNext => segment_next(mut vm, call)?
+    .NamesCall => names_call(mut vm, call)?
     .DurationCall => duration_call(mut vm, call)?
     .DateParse => {
       let text = to_utf8(mut vm, argument(vm, call, 0))?

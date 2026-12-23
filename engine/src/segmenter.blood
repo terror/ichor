@@ -1,0 +1,106 @@
+namespace ichor
+
+priv struct SegmenterRecord {
+  locale: str
+  granularity: u64
+}
+
+@derive(Copy)
+priv struct SegmentCursor {
+  granularity: u64
+  at: u64
+}
+
+priv const SEGMENTER_METHODS: [(str, u32); 2] = [("resolvedOptions", 0), ("segment", 1)]
+
+priv fn segmenter_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let prototype = intl_prototype(mut vm, call)?
+  let requested = canonical_locales(mut vm, argument(vm, call, 0))?
+  let options = read_options(mut vm, argument(vm, call, 1))?
+  read_matcher(mut vm, options)?
+  let resolved = resolve_locale(vm, requested, [], [])
+  let granularity = read_choice(mut vm, options, "granularity", GRANULARITIES, 0)?
+  wrap_intl(mut vm, prototype, .Segmenter(SegmenterRecord { locale: resolved.locale.clone(), granularity }))
+}
+
+priv fn segmenter_call(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let name = SEGMENTER_METHODS[call.magic.to_u64()].0
+  let index = find_intl(vm, call.receiver) ?? fail incompatible(mut vm, "Intl.Segmenter.prototype.$name", call.receiver)
+  let segmenter = match vm.intls[index] {
+    .Segmenter(entry) => entry.clone()
+    _ => fail incompatible(mut vm, "Intl.Segmenter.prototype.$name", call.receiver)
+  }
+  if call.magic == 0 {
+    let result = plain_object(mut vm)
+    put_text(mut vm, result, "locale", segmenter.locale)
+    put_text(mut vm, result, "granularity", GRANULARITIES[segmenter.granularity])
+    return result
+  }
+  let text = to_text(mut vm, argument(vm, call, 0))?
+  vm.heap.flatten(text)
+  prepare_breaks(mut vm)
+  wrap_text(mut vm, vm.realm.intls[INTL_NAMES.len()], .Segments(segmenter.granularity), text)
+}
+
+priv fn wrap_text(mut vm: Vm, prototype: Value, move entry: IntlRecord, text: Value) -> Value {
+  let result = wrap_intl(mut vm, prototype, entry)
+  vm.heap.objects[result.id().to_u64()].inner = text
+  result
+}
+
+priv fn segment_object(mut vm: Vm, text: Value, granularity: u64, start: u64, end: u64, worded: bool) -> Value {
+  let result = plain_object(mut vm)
+  let segment = vm.heap.substring(text, start, end)
+  put_value(mut vm, result, "segment", segment)
+  put_value(mut vm, result, "index", Value.count(start))
+  put_value(mut vm, result, "input", text)
+  if granularity == 1 { put_value(mut vm, result, "isWordLike", Value.boolean(worded)) }
+  result
+}
+
+priv fn segments_call(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let name = if call.magic == 0 { "containing" } else { "[Symbol.iterator]" }
+  let index = find_intl(vm, call.receiver) ?? fail incompatible(mut vm, "%Segments.prototype%.$name", call.receiver)
+  let granularity = match vm.intls[index] {
+    .Segments(granularity) => granularity
+    _ => fail incompatible(mut vm, "%Segments.prototype%.$name", call.receiver)
+  }
+  let text = vm.heap.objects[call.receiver.id().to_u64()].inner
+  if call.magic == 1 { return wrap_text(mut vm, vm.realm.intls[INTL_NAMES.len() + 1], .Cursor(SegmentCursor { granularity, at: 0 }), text) }
+  let position = to_integer_or_infinity(mut vm, argument(vm, call, 0))?
+  if position < 0.0 || position >= vm.heap.length_of(text).to_f64() { return UNDEFINED }
+  let position = position.to_u64()
+  let start: u64 = 0
+  loop {
+    let (end, worded) = segment_end(vm, text, start, granularity)
+    if end > position { return segment_object(mut vm, text, granularity, start, end, worded) }
+    start = end
+  }
+}
+
+priv fn segment_next(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let index = find_intl(vm, call.receiver) ?? fail incompatible(mut vm, "%SegmentIterator.prototype%.next", call.receiver)
+  let cursor = match vm.intls[index] {
+    .Cursor(cursor) => cursor
+    _ => fail incompatible(mut vm, "%SegmentIterator.prototype%.next", call.receiver)
+  }
+  let text = vm.heap.objects[call.receiver.id().to_u64()].inner
+  if cursor.at >= vm.heap.length_of(text).to_u64() { return step_result(mut vm, UNDEFINED, true) }
+  let (end, worded) = segment_end(vm, text, cursor.at, cursor.granularity)
+  vm.intls[index] = .Cursor(SegmentCursor { granularity: cursor.granularity, at: end })
+  let segment = segment_object(mut vm, text, cursor.granularity, cursor.at, end, worded)
+  step_result(mut vm, segment, false)
+}
+
+priv fn build_segments(mut vm: Vm) {
+  let object = vm.realm.object
+  let segments = new_object(mut vm, object)
+  method(mut vm, segments, "containing", 1, .SegmentsCall, 0)
+  let _ = symbol_method(mut vm, segments, SYMBOL_ITERATOR, "[Symbol.iterator]", 0, .SegmentsCall, 1)
+  let iterator = vm.realm.iterator
+  let cursor = new_object(mut vm, iterator)
+  method(mut vm, cursor, "next", 0, .SegmentNext, 0)
+  tag(mut vm, cursor, "Segmenter String Iterator")
+  vm.realm.intls.push(segments)
+  vm.realm.intls.push(cursor)
+}

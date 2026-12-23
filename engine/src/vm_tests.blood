@@ -4,7 +4,7 @@ priv fn printed(source: str) -> str { ran(source, []) }
 
 priv fn ran(source: str, files: [str]) -> str {
   let vm = Vm.new()
-  vm.locales = ichor.locales.DATA.clone()
+  vm.locales = ichor.locales.parts()
   if vm.start("0", source, !files.is_empty()) is .Some(failure) {
     vm.close()
     return "SyntaxError: ${failure.message}"
@@ -37,7 +37,7 @@ priv fn text_of(lines: Vec<Line>) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 118] = [
+  let cases: [(str, str); 121] = [
     ("console.log('foo', 1 + 2, [1, 'bar'], { baz: null })", "foo 3 [ 1, 'bar' ] { baz: null }"),
     ("let n = 0; for (let i = 0; i < 5; i++) { if (i === 3) continue; n += i } console.log(n)", "7"),
     ("const f = []; for (let i = 0; i < 3; i++) f.push(() => i); console.log(f.map((g) => g()))", "[ 0, 1, 2 ]"),
@@ -155,6 +155,9 @@ test "programs" {
     ("const foo = new Intl.RelativeTimeFormat('en', { numeric: 'auto' }); console.log(foo.format(-1, 'day'), '|', foo.format(2, 'weeks'), '|', foo.format(-0, 'year'), '|', foo.formatToParts(-3, 'hour').map((bar) => bar.type + ':' + (bar.unit ?? '')).join())", "yesterday | in 2 weeks | this year | integer:hour,literal:"),
     ("const foo = (bar, locale, type) => new Intl.ListFormat(locale, { type }).format(bar); console.log(foo(['a', 'b', 'c'], 'en'), '|', foo(['a', 'b'], 'en', 'disjunction'), '|', foo(['a', 'iglesia'], 'es'), '|', foo([], 'en')); try { foo([1], 'en') } catch (error) { console.log(error.message) }", "a, b, and c | a or b | a e iglesia | \nIterable yielded 1 which is not a string"),
     ("const foo = { hours: 1, minutes: 2, seconds: 3, milliseconds: 40 }; console.log(new Intl.DurationFormat('en').format(foo), '|', new Intl.DurationFormat('en', { style: 'digital' }).format(foo), '|', new Intl.DurationFormat('en', { style: 'long' }).format({ days: -1, hours: -2 }))", "1 hr, 2 min, 3 sec, 40 ms | 1:02:03.04 | -1 day, 2 hours"),
+    ("const foo = (type, code, bar) => new Intl.DisplayNames('en', { type, ...bar }).of(code); console.log(foo('language', 'en-MM'), '|', foo('language', 'en-US'), '|', foo('language', 'en-US', { languageDisplay: 'standard' }), '|', foo('region', 'us', { style: 'short' }), '|', foo('currency', 'usd'), '|', foo('calendar', 'roc'), '|', foo('script', 'Xxxx'), foo('script', 'Xxxx', { fallback: 'none' }))", "English (Myanmar [Burma]) | American English | English (United States) | US | US Dollar | Minguo Calendar | Xxxx undefined"),
+    ("const foo = (granularity, text) => [...new Intl.Segmenter('en', { granularity }).segment(text)].map((bar) => bar.segment + (bar.isWordLike ? '!' : '')).join('|'); console.log(foo('word', \"can't 1,234.5\"), foo('sentence', 'Foo. Bar? 1.5'), foo('grapheme', 'e\\u0301\\r\\na').length, foo('grapheme', '\\u{1f468}\\u200d\\u{1f469}\\u{1f1fa}\\u{1f1f8}\\u{1f1fa}').length)", "can't!| |1,234.5! Foo. |Bar? |1.5 7 13"),
+    ("const foo = new Intl.Segmenter('en', { granularity: 'word' }).segment('foo bar'); console.log(JSON.stringify(foo.containing(5)), foo.containing(7), foo[Symbol.iterator]().toString())", "{\"segment\":\"bar\",\"index\":4,\"input\":\"foo bar\",\"isWordLike\":true} undefined [object Segmenter String Iterator]"),
     ("let x; let x", "SyntaxError: `x` has already been declared"),
   ]
   for case in cases { assert printed(case.0) == case.1 }

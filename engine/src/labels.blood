@@ -1,0 +1,146 @@
+namespace ichor
+
+priv struct NamesRecord {
+  locale: str
+  chain: Vec<str>
+  style: str
+  kind: str
+  fallback: bool
+  standard: bool
+}
+
+priv const NAMES_METHODS: [(str, u32); 2] = [("resolvedOptions", 0), ("of", 1)]
+
+priv const NAMED_FIELDS: [str; 12] = [
+  "era", "year", "quarter", "month", "weekOfYear", "weekday", "day", "dayPeriod", "hour", "minute", "second", "timeZoneName",
+]
+
+priv fn names_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let prototype = intl_prototype(mut vm, call)?
+  let requested = canonical_locales(mut vm, argument(vm, call, 0))?
+  let options = argument(vm, call, 1)
+  if options == UNDEFINED { fail type_error(mut vm, "Intl.DisplayNames requires options with a type") }
+  let options = read_options(mut vm, options)?
+  read_matcher(mut vm, options)?
+  let resolved = resolve_locale(vm, requested, [], [])
+  let style = read_word(mut vm, options, "style", ["narrow", "short", "long"], "long")?
+  let kind = read_word(mut vm, options, "type", ["language", "region", "script", "currency", "calendar", "dateTimeField"], "")?
+  if kind.is_empty() { fail type_error(mut vm, "Required option type must not be undefined") }
+  let fallback = read_choice(mut vm, options, "fallback", ["code", "none"], 0)? == 0
+  let standard = read_choice(mut vm, options, "languageDisplay", ["dialect", "standard"], 0)? == 1
+  wrap_intl(mut vm, prototype, .Names(NamesRecord { locale: resolved.locale.clone(), chain: resolved.chain.clone(), style, kind, fallback, standard }))
+}
+
+priv fn styled_name(vm: Vm, names: NamesRecord, item: str) -> Option<str> {
+  if names.style != "long" { if inherited(vm, names.chain, "$item/short") is .Some(name) { return .Some(name) } }
+  inherited(vm, names.chain, item)
+}
+
+priv fn named_field(entry: str, name: str) -> str {
+  for field in entry.split("|") { if field.starts_with("$name=") { return field[name.len() + 1..field.len()].clone() } }
+  ""
+}
+
+priv fn nested_name(pattern: str, name: str) -> str {
+  if pattern.contains("(") { return name.replace("(", "[").replace(")", "]") }
+  if pattern.contains("（") { name.replace("（", "［").replace("）", "］") } else { name.clone() }
+}
+
+priv fn language_name(vm: Vm, names: NamesRecord, tag: LocaleTag) -> Option<str> {
+  let rest = tag.clone()
+  let candidates: Vec<(str, bool, bool)> = []
+  if !names.standard {
+    if !tag.script.is_empty() && !tag.territory.is_empty() {
+      candidates.push(("${tag.language}-${tag.script}-${tag.territory}", true, true))
+    } else if !tag.script.is_empty() {
+      candidates.push(("${tag.language}-${tag.script}", true, false))
+    } else if !tag.territory.is_empty() { candidates.push(("${tag.language}-${tag.territory}", false, true)) }
+  }
+  candidates.push((tag.language.clone(), false, false))
+  let base: Option<str> = .None
+  for candidate in candidates {
+    if base is .Some(_) { break }
+    base = styled_name(vm, names, "nl/${candidate.0}")
+    if base is .Some(_) {
+      if candidate.1 { rest.script = "" }
+      if candidate.2 { rest.territory = "" }
+    }
+  }
+  if base is .None && !names.fallback { return .None }
+  let base = base ?? tag.language.clone()
+  let details: Vec<str> = []
+  if !rest.script.is_empty() { details.push(styled_name(vm, names, "ns/${rest.script}") ?? rest.script.clone()) }
+  if !rest.territory.is_empty() { details.push(styled_name(vm, names, "nr/${rest.territory}") ?? rest.territory.clone()) }
+  for variant in rest.variants {
+    let code = ascii_upper(variant)
+    details.push(styled_name(vm, names, "nv/$code") ?? code)
+  }
+  if details.is_empty() { return .Some(base) }
+  let patterns = inherited(vm, names.chain, "np") ?? "pattern={0} ({1})|separator={0}, {1}"
+  let pattern = named_field(patterns, "pattern")
+  let separator = named_field(patterns, "separator")
+  let joined = nested_name(pattern, details[0])
+  for i in 1..details.len() { joined = separator.replace("{1}", nested_name(pattern, details[i])).replace("{0}", joined) }
+  .Some(pattern.replace("{1}", joined).replace("{0}", nested_name(pattern, base)))
+}
+
+priv fn named_currency(vm: Vm, names: NamesRecord, code: str) -> Option<str> {
+  let entry = inherited(vm, names.chain, "$/$code") ?? { return .None }
+  let name = entry.split("|")[2]
+  if name.is_empty() || name == code { return .None }
+  .Some(name.clone())
+}
+
+priv fn name_code(mut vm: Vm, names: NamesRecord, text: str) -> (str, Option<str>) fails { Throw } {
+  let lower = ascii_lower(std.bytes.of_str(text))
+  match names.kind {
+    "language" => {
+      let parsed = parse_language(lower.split("-"), 0)
+      if parsed is .Some(parsed) {
+        if parsed.1 == lower.split("-").len() {
+          let tag = parsed.0.clone()
+          canonicalize_tag(vm, mut tag)
+          return (tag_text(tag), language_name(vm, names, tag))
+        }
+      }
+    }
+    "region" => if is_region(lower) {
+      let code = ascii_upper(lower)
+      return (code, styled_name(vm, names, "nr/$code"))
+    }
+    "script" => if is_script(lower) {
+      let code = title_case(lower)
+      let full = inherited(vm, names.chain, "ns/$code/full")
+      return (code, if full is .Some(_) { full } else { styled_name(vm, names, "ns/$code") })
+    }
+    "currency" => if lower.len() == 3 && is_letters(lower) {
+      let code = ascii_upper(lower)
+      return (code, named_currency(vm, names, code))
+    }
+    "calendar" => if is_type(lower) { return (lower, inherited(vm, names.chain, "nc/$lower")) }
+    _ => if NAMED_FIELDS.to_vec().contains(text) { return (text.clone(), inherited(vm, names.chain, "nf/$text/${names.style}")) }
+  }
+  fail range_error(mut vm, "Invalid argument to Intl.DisplayNames.prototype.of")
+}
+
+priv fn names_call(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let name = NAMES_METHODS[call.magic.to_u64()].0
+  let index = find_intl(vm, call.receiver) ?? fail incompatible(mut vm, "Intl.DisplayNames.prototype.$name", call.receiver)
+  let names = match vm.intls[index] {
+    .Names(entry) => entry.clone()
+    _ => fail incompatible(mut vm, "Intl.DisplayNames.prototype.$name", call.receiver)
+  }
+  if call.magic == 0 {
+    let result = plain_object(mut vm)
+    put_text(mut vm, result, "locale", names.locale)
+    put_text(mut vm, result, "style", names.style)
+    put_text(mut vm, result, "type", names.kind)
+    put_text(mut vm, result, "fallback", if names.fallback { "code" } else { "none" })
+    if names.kind == "language" { put_text(mut vm, result, "languageDisplay", if names.standard { "standard" } else { "dialect" }) }
+    return result
+  }
+  let text = std.text.from_utf8_lossy(to_utf8(mut vm, argument(vm, call, 0))?)
+  let (code, found) = name_code(mut vm, names, text)?
+  if found is .Some(found) { return vm.heap.string(found) }
+  if names.fallback { vm.heap.string(code) } else { UNDEFINED }
+}

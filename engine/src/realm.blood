@@ -162,6 +162,10 @@ priv enum Native {
   PluralCall
   RelativeCall
   ListCall
+  SegmenterCall
+  SegmentsCall
+  SegmentNext
+  NamesCall
   DurationCall
   DateGet
   DateSet
@@ -366,9 +370,10 @@ pub fn Vm.new() -> Vm {
     views: [],
     free_views: [],
     locale: "en-US",
-    locales: "",
+    locales: [],
     intls: [],
     free_intls: [],
+    breaks: [],
     temporals: [],
     free_temporals: [],
     periods: [],

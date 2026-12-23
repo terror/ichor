@@ -6,6 +6,7 @@ cldr-version := '48.2'
 icu4x-commit := '07265a337a116b88d09b9bd544141e398bbf962f'
 test262-commit := '3bdf15a6e251c469fea90cc613486b84272785a7'
 tzdata-version := '2026f'
+unicode-version := '17.0.0'
 
 default:
   just --list
@@ -74,12 +75,24 @@ fetch-locales:
   npm install --prefix vendor/cldr --no-audit --no-fund --ignore-scripts \
     cldr-bcp47@{{ cldr-version }}.0 \
     cldr-core@{{ cldr-version }}.0 \
+    cldr-dates-full@{{ cldr-version }}.0 \
+    cldr-localenames-full@{{ cldr-version }}.0 \
+    cldr-misc-full@{{ cldr-version }}.0 \
     cldr-numbers-full@{{ cldr-version }}.0 \
     cldr-units-full@{{ cldr-version }}.0
   curl --fail --silent --show-error --location \
     --output vendor/cldr/common.zip \
     https://unicode.org/Public/cldr/{{ cldr-version }}/cldr-common-{{ cldr-version }}.zip
   unzip -q -o vendor/cldr/common.zip 'common/collation/*' common/main/root.xml -d vendor/cldr
+
+[group: 'dev']
+fetch-segments:
+  mkdir -p vendor/segments
+  for file in auxiliary/GraphemeBreakProperty auxiliary/SentenceBreakProperty auxiliary/WordBreakProperty DerivedCoreProperties emoji/emoji-data Scripts; do \
+    curl --fail --silent --show-error --location \
+      --output vendor/segments/$(basename $file).txt \
+      https://www.unicode.org/Public/{{ unicode-version }}/ucd/$file.txt; \
+  done
 
 [group: 'dev']
 fetch-test262:
@@ -91,23 +104,27 @@ fetch-test262:
 [group: 'dev']
 fetch-zones:
   mkdir -p vendor/zones
-  curl --fail --silent --show-error --location \
-    --output vendor/zones.tar.gz \
-    https://data.iana.org/time-zones/releases/tzdata{{ tzdata-version }}.tar.gz
-  tar -xzf vendor/zones.tar.gz -C vendor/zones
+  for part in code data; do \
+    curl --fail --silent --show-error --location \
+      --output vendor/zones.tar.gz \
+      https://data.iana.org/time-zones/releases/tz${part}{{ tzdata-version }}.tar.gz; \
+    tar -xzf vendor/zones.tar.gz -C vendor/zones; \
+  done
+  make -C vendor/zones zic
 
 [group: 'dev']
-generate: fetch-calendars fetch-locales fetch-test262 fetch-zones
-  node bin/locales.mjs vendor/cldr/node_modules vendor/cldr/common vendor/zones locales/src/data.blood
+generate: fetch-calendars fetch-locales fetch-segments fetch-test262 fetch-zones
+  node bin/locales.mjs vendor/cldr/node_modules vendor/cldr/common vendor/zones locales/src
   node bin/calendars.mjs vendor/calendars engine/src/calendar_tables.blood
   node bin/zones.mjs vendor/zones engine/src/zone_tables.blood
   node bin/properties.mjs vendor/test262 syntax/src/regex_properties.blood engine/src/property_tables.blood
+  node bin/segments.mjs vendor/segments engine/src/segment_tables.blood
   node bin/characters.mjs engine/src/character_tables.blood
   node bin/unicode.mjs syntax/src/unicode_tables.blood
 
 [group: 'check']
 generate-check: generate
-  git diff --exit-code -- syntax/src locales/src engine/src/calendar_tables.blood engine/src/property_tables.blood engine/src/character_tables.blood engine/src/zone_tables.blood
+  git diff --exit-code -- syntax/src locales/src engine/src/calendar_tables.blood engine/src/property_tables.blood engine/src/segment_tables.blood engine/src/character_tables.blood engine/src/zone_tables.blood
 
 [group: 'check']
 lint:

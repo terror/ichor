@@ -1,0 +1,310 @@
+namespace ichor
+
+priv struct BreakTable {
+  starts: Vec<u32>
+  classes: Vec<u8>
+}
+
+@derive(Copy)
+priv struct BreakClass {
+  value: u32
+  width: u64
+}
+
+@derive(Copy)
+priv struct SentenceState {
+  ending: u32 = 0
+  phase: u32 = 0
+  left: u32 = 0
+  before: u32 = 0
+}
+
+priv const GRANULARITIES: [str; 3] = ["grapheme", "word", "sentence"]
+
+priv const CLASS_CR: u32 = 1
+
+priv const CLASS_LF: u32 = 2
+
+priv const GRAPHEME_CONTROL: u32 = 3
+
+priv const GRAPHEME_EXTEND: u32 = 4
+
+priv const GRAPHEME_ZWJ: u32 = 5
+
+priv const GRAPHEME_REGIONAL: u32 = 6
+
+priv const GRAPHEME_PREPEND: u32 = 7
+
+priv const GRAPHEME_SPACING: u32 = 8
+
+priv const GRAPHEME_L: u32 = 9
+
+priv const GRAPHEME_V: u32 = 10
+
+priv const GRAPHEME_T: u32 = 11
+
+priv const GRAPHEME_LV: u32 = 12
+
+priv const GRAPHEME_LVT: u32 = 13
+
+priv const WORD_NEWLINE: u32 = 3
+
+priv const WORD_EXTEND: u32 = 4
+
+priv const WORD_ZWJ: u32 = 5
+
+priv const WORD_FORMAT: u32 = 6
+
+priv const WORD_REGIONAL: u32 = 7
+
+priv const WORD_KATAKANA: u32 = 8
+
+priv const WORD_HEBREW: u32 = 9
+
+priv const WORD_LETTER: u32 = 10
+
+priv const WORD_SINGLE_QUOTE: u32 = 11
+
+priv const WORD_DOUBLE_QUOTE: u32 = 12
+
+priv const WORD_MID_BOTH: u32 = 13
+
+priv const WORD_MID_LETTER: u32 = 14
+
+priv const WORD_MID_NUMBER: u32 = 15
+
+priv const WORD_NUMERIC: u32 = 16
+
+priv const WORD_JOINER: u32 = 17
+
+priv const WORD_SPACE: u32 = 18
+
+priv const SENTENCE_SEPARATOR: u32 = 3
+
+priv const SENTENCE_EXTEND: u32 = 4
+
+priv const SENTENCE_FORMAT: u32 = 5
+
+priv const SENTENCE_SPACE: u32 = 6
+
+priv const SENTENCE_LOWER: u32 = 7
+
+priv const SENTENCE_UPPER: u32 = 8
+
+priv const SENTENCE_LETTER: u32 = 9
+
+priv const SENTENCE_NUMERIC: u32 = 10
+
+priv const SENTENCE_STOP: u32 = 11
+
+priv const SENTENCE_CONTINUE: u32 = 12
+
+priv const SENTENCE_TERMINATOR: u32 = 13
+
+priv const SENTENCE_CLOSE: u32 = 14
+
+priv fn unpack_classes(text: str) -> BreakTable {
+  let numbers = unpack(text)
+  let starts = Vec.with_capacity<u32>(numbers.len() / 2)
+  let classes = Vec.with_capacity<u8>(numbers.len() / 2)
+  let start: u32 = 0
+  for i in 0..numbers.len() / 2 {
+    starts.push(start)
+    classes.push(numbers[i * 2 + 1].to_u8())
+    start += numbers[i * 2]
+  }
+  BreakTable { starts, classes }
+}
+
+priv fn prepare_breaks(mut vm: Vm) {
+  if !vm.breaks.is_empty() { return }
+  vm.breaks = [unpack_classes(GRAPHEME_CLASSES), unpack_classes(WORD_CLASSES), unpack_classes(SENTENCE_CLASSES)]
+}
+
+priv fn break_class(vm: Vm, text: Value, at: u64, granularity: u64) -> BreakClass {
+  let id = text.id().to_u64()
+  let length = vm.heap.strings[id].length.to_u64()
+  let first = vm.heap.strings[id].unit(at)
+  let second = if at + 1 < length { vm.heap.strings[id].unit(at + 1) } else { 0 }
+  let paired = first >= 0xd800 && first < 0xdc00 && second >= 0xdc00 && second < 0xe000
+  let point = if paired { 0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00) } else { first }
+  let low: u64 = 0
+  let high = vm.breaks[granularity].starts.len()
+  while high - low > 1 {
+    let middle = (low + high) / 2
+    if vm.breaks[granularity].starts[middle] <= point { low = middle } else { high = middle }
+  }
+  BreakClass { value: vm.breaks[granularity].classes[low].to_u32(), width: if paired { 2 } else { 1 } }
+}
+
+priv fn segment_end(vm: Vm, text: Value, at: u64, granularity: u64) -> (u64, bool) {
+  match granularity {
+    0 => (grapheme_end(vm, text, at), false)
+    1 => word_end(vm, text, at)
+    _ => (sentence_end(vm, text, at), false)
+  }
+}
+
+priv fn joins_hangul(left: u32, right: u32) -> bool {
+  match left {
+    GRAPHEME_L => right == GRAPHEME_L || right == GRAPHEME_V || right == GRAPHEME_LV || right == GRAPHEME_LVT
+    GRAPHEME_LV | GRAPHEME_V => right == GRAPHEME_V || right == GRAPHEME_T
+    GRAPHEME_LVT | GRAPHEME_T => right == GRAPHEME_T
+    _ => false
+  }
+}
+
+priv fn grapheme_end(vm: Vm, text: Value, start: u64) -> u64 {
+  let length = vm.heap.length_of(text).to_u64()
+  let first = break_class(vm, text, start, 0)
+  let at = start + first.width
+  let left = first.value & 15
+  let pictograph = first.value & 64 != 0
+  let consonant = first.value >> 4 & 3 == 1
+  let linked = false
+  let regionals: u64 = 1
+  while at < length {
+    let next = break_class(vm, text, at, 0)
+    let right = next.value & 15
+    let conjunct = next.value >> 4 & 3
+    if left == CLASS_CR && right == CLASS_LF { return at + 1 }
+    if left >= CLASS_CR && left <= GRAPHEME_CONTROL || right >= CLASS_CR && right <= GRAPHEME_CONTROL { return at }
+    let extends = right == GRAPHEME_EXTEND || right == GRAPHEME_ZWJ
+    let emoji = left == GRAPHEME_ZWJ && pictograph && next.value & 64 != 0
+    let cluster = consonant && linked && conjunct == 1
+    let flag = left == GRAPHEME_REGIONAL && right == GRAPHEME_REGIONAL && regionals % 2 == 1
+    if !(extends || right == GRAPHEME_SPACING || left == GRAPHEME_PREPEND || emoji || cluster || flag || joins_hangul(left, right)) { return at }
+    pictograph = next.value & 64 != 0 || pictograph && right == GRAPHEME_EXTEND || pictograph && right == GRAPHEME_ZWJ && left != GRAPHEME_ZWJ
+    linked = if conjunct == 1 { false } else { conjunct == 3 || linked && conjunct == 2 }
+    consonant = conjunct == 1 || consonant && conjunct > 1
+    regionals = if flag { regionals + 1 } else { 1 }
+    left = right
+    at += next.width
+  }
+  at
+}
+
+priv fn is_word_letter(class: u32) -> bool { class == WORD_LETTER || class == WORD_HEBREW }
+
+priv fn is_middle(class: u32, own: u32) -> bool { class == own || class == WORD_MID_BOTH || class == WORD_SINGLE_QUOTE }
+
+priv fn is_ignored(class: u32) -> bool { class >= WORD_EXTEND && class <= WORD_FORMAT }
+
+priv fn following_word(vm: Vm, text: Value, start: u64) -> u32 {
+  let at = start
+  while at < vm.heap.length_of(text).to_u64() {
+    let next = break_class(vm, text, at, 1)
+    if !is_ignored(next.value & 31) { return next.value & 31 }
+    at += next.width
+  }
+  0
+}
+
+priv fn is_worded(value: u32) -> bool {
+  let class = value & 31
+  class >= WORD_KATAKANA && class <= WORD_LETTER || class == WORD_NUMERIC || value & 64 != 0 && !is_ignored(class)
+}
+
+priv fn joins_words(before: u32, left: u32, right: u32, following: u32) -> bool {
+  if is_word_letter(right) {
+    if is_word_letter(left) || left == WORD_NUMERIC || left == WORD_JOINER { return true }
+    if is_middle(left, WORD_MID_LETTER) && is_word_letter(before) { return true }
+    return right == WORD_HEBREW && left == WORD_DOUBLE_QUOTE && before == WORD_HEBREW
+  }
+  if is_word_letter(left) && is_middle(right, WORD_MID_LETTER) && is_word_letter(following) { return true }
+  if left == WORD_HEBREW && (right == WORD_SINGLE_QUOTE || right == WORD_DOUBLE_QUOTE && following == WORD_HEBREW) { return true }
+  if right == WORD_NUMERIC { return left == WORD_NUMERIC || is_word_letter(left) || left == WORD_JOINER || is_middle(left, WORD_MID_NUMBER) && before == WORD_NUMERIC }
+  if left == WORD_NUMERIC && is_middle(right, WORD_MID_NUMBER) { return following == WORD_NUMERIC }
+  if right == WORD_KATAKANA { return left == WORD_KATAKANA || left == WORD_JOINER }
+  right == WORD_JOINER && (is_word_letter(left) || left == WORD_NUMERIC || left == WORD_KATAKANA || left == WORD_JOINER)
+}
+
+priv fn word_end(vm: Vm, text: Value, start: u64) -> (u64, bool) {
+  let length = vm.heap.length_of(text).to_u64()
+  let first = break_class(vm, text, start, 1)
+  let at = start + first.width
+  let last = first.value & 31
+  let left = last
+  let before: u32 = 0
+  let regionals: u64 = 1
+  let worded = is_worded(first.value)
+  if last == CLASS_CR && at < length && break_class(vm, text, at, 1).value & 31 == CLASS_LF { return (at + 1, false) }
+  if last >= CLASS_CR && last <= WORD_NEWLINE { return (at, false) }
+  while at < length {
+    let next = break_class(vm, text, at, 1)
+    let right = next.value & 31
+    if right >= CLASS_CR && right <= WORD_NEWLINE { break }
+    if is_ignored(right) {
+      last = right
+      at += next.width
+      continue
+    }
+    let middle = right >= WORD_SINGLE_QUOTE && right <= WORD_MID_NUMBER
+    let following = if middle { following_word(vm, text, at + next.width) } else { 0 }
+    let emoji = last == WORD_ZWJ && next.value & 32 != 0
+    let spaces = last == WORD_SPACE && right == WORD_SPACE
+    let flag = left == WORD_REGIONAL && right == WORD_REGIONAL && regionals % 2 == 1
+    if !(emoji || spaces || flag || joins_words(before, left, right, following)) { break }
+    regionals = if flag { regionals + 1 } else { 1 }
+    worded = worded || is_worded(next.value)
+    before = left
+    left = right
+    last = right
+    at += next.width
+  }
+  (at, worded)
+}
+
+priv fn is_ending(class: u32) -> bool { class == SENTENCE_STOP || class == SENTENCE_TERMINATOR }
+
+priv fn is_separator(class: u32) -> bool { class >= CLASS_CR && class <= SENTENCE_SEPARATOR }
+
+priv fn continues_lower(vm: Vm, text: Value, start: u64) -> bool {
+  let at = start
+  while at < vm.heap.length_of(text).to_u64() {
+    let next = break_class(vm, text, at, 2)
+    if next.value == SENTENCE_LOWER { return true }
+    if next.value == SENTENCE_LETTER || next.value == SENTENCE_UPPER || is_separator(next.value) || is_ending(next.value) { return false }
+    at += next.width
+  }
+  false
+}
+
+priv fn joins_sentence(vm: Vm, text: Value, at: u64, state: SentenceState, right: u32) -> bool {
+  if state.ending == 0 || right == SENTENCE_SPACE || is_separator(right) || right == SENTENCE_CONTINUE || is_ending(right) { return true }
+  if right == SENTENCE_CLOSE && state.phase < 2 { return true }
+  if state.ending == SENTENCE_TERMINATOR { return false }
+  if state.phase == 0 && right == SENTENCE_NUMERIC { return true }
+  if state.phase == 0 && right == SENTENCE_UPPER && (state.before == SENTENCE_UPPER || state.before == SENTENCE_LOWER) { return true }
+  continues_lower(vm, text, at)
+}
+
+priv fn advance_sentence(mut state: SentenceState, class: u32) {
+  if is_ending(class) {
+    state.before = state.left
+    state.ending = class
+    state.phase = 0
+  } else if state.ending != 0 && class == SENTENCE_CLOSE && state.phase < 2 {
+    state.phase = 1
+  } else if state.ending != 0 && class == SENTENCE_SPACE { state.phase = 2 } else { state.ending = 0 }
+  state.left = class
+}
+
+priv fn sentence_end(vm: Vm, text: Value, start: u64) -> u64 {
+  let length = vm.heap.length_of(text).to_u64()
+  let state = SentenceState {}
+  let at = start
+  while at < length {
+    let next = break_class(vm, text, at, 2)
+    let ignored = next.value == SENTENCE_EXTEND || next.value == SENTENCE_FORMAT
+    if !ignored && !joins_sentence(vm, text, at, state, next.value) { return at }
+    at += next.width
+    if ignored { continue }
+    if is_separator(next.value) {
+      if next.value == CLASS_CR && at < length && break_class(vm, text, at, 2).value == CLASS_LF { return at + 1 }
+      return at
+    }
+    advance_sentence(mut state, next.value)
+  }
+  at
+}

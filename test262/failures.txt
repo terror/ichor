@@ -248,6 +248,7 @@ intl402/DateTimeFormat/timezone-invalid.js
 intl402/DateTimeFormat/timezone-legacy-non-iana.js
 intl402/DateTimeFormat/timezone-not-canonicalized.js
 intl402/DateTimeFormat/timezone-utc.js
+intl402/DisplayNames/prototype/resolvedOptions/this-object-lacks-internal-throws.js
 intl402/DurationFormat/prototype/formatToParts/length.js
 intl402/FallbackSymbol/description.js
 intl402/FallbackSymbol/per-realm.js
@@ -256,7 +257,6 @@ intl402/Intl/supportedValuesOf/collations-accepted-by-Collator.js
 intl402/Intl/supportedValuesOf/numberingSystems-accepted-by-DateTimeFormat.js
 intl402/Intl/supportedValuesOf/timeZones-accepted-by-DateTimeFormat.js
 intl402/Locale/prototype/getCollations/collations-supported-by-collator.js
-intl402/Locale/prototype/getNumberingSystems/selected-outputs.js
 intl402/NumberFormat/this-value-ignored.js
 intl402/PluralRules/undefined-newtarget-throws.js
 intl402/String/prototype/localeCompare/default-options-object-prototype.js
