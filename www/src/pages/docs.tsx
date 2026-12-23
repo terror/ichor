@@ -38,7 +38,7 @@ export function DocsPage() {
   return (
     <Layout page='docs/'>
       <PageHeader
-        title='Docs'
+        title='Documentation'
         text='How to build Ichor, run programs with it and work on it.'
       />
       <Section

@@ -179,9 +179,9 @@ export function Home() {
             Ichor is young, and the command line does one thing: it runs
             JavaScript files. The{' '}
             <a href={pageUrl('docs/')} className={LINK}>
-              docs
+              documentation
             </a>{' '}
-            say what they can use, and the{' '}
+            says what they can use, and the{' '}
             <a href={REPOSITORY} className={LINK}>
               source
             </a>{' '}
