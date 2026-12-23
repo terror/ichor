@@ -337,7 +337,7 @@ priv fn collations_of(vm: Vm, chain: [str]) -> Vec<str> {
 
 priv fn supports_keyword(vm: Vm, chain: [str], key: str, value: str) -> bool {
   match key {
-    "ca" => value == "gregorian" || calendar_of_text(std.bytes.of_str(value)) is .Some(_)
+    "ca" => value == "gregorian" || value == "islamic" || calendar_of_text(std.bytes.of_str(value)) is .Some(_)
     "co" => is_collation(vm, chain, value)
     "hc" => value == "h11" || value == "h12" || value == "h23" || value == "h24"
     "kf" => value == "upper" || value == "lower" || value == "false"

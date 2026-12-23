@@ -180,7 +180,7 @@ priv fn read_date_format(mut vm: Vm, locales: Value, options: Value, need: DateN
   let _ = read_choice(mut vm, options, "formatMatcher", ["basic", "best fit"], 1)?
   let date_style = (read_choice(mut vm, options, "dateStyle", DATE_STYLES, 4)? + 1) % 5
   let time_style = (read_choice(mut vm, options, "timeStyle", DATE_STYLES, 4)? + 1) % 5
-  let calendar = if resolved.values[0] is .Some(name) { calendar_of_text(std.bytes.of_str(name)) ?? .Gregory } else { default_calendar(vm, resolved.locale) }
+  let calendar = if resolved.values[0] is .Some(name) { calendar_of_text(std.bytes.of_str(if name == "islamic" { "islamic-tbla" } else { name })) ?? .Gregory } else { default_calendar(vm, resolved.locale) }
   let system = resolved.values[1].clone() ?? inherited(vm, resolved.chain, "nu") ?? "latn"
   let table = load_skeletons(vm, resolved.chain, calendar_text(calendar))
   let natural = default_cycle(table)

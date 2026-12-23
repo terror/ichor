@@ -295,7 +295,7 @@ priv fn affix_parts(format: NumberRecord, affix: str, signs: [Piece], compact: b
     match scalar {
       '-' => { for sign in signs { parts.push(sign.clone()) } }
       '+' => push_trimmed(mut parts, "plusSign", format.symbols[SYMBOL_PLUS])
-      '%' => push_trimmed(mut parts, "percentSign", format.symbols[SYMBOL_PERCENT])
+      '%' => push_trimmed(mut parts, if format.style == "unit" { "unit" } else { "percentSign" }, format.symbols[SYMBOL_PERCENT])
       _ => push_part(mut parts, "currency", format.symbol)
     }
   }
@@ -358,7 +358,7 @@ priv fn layer_number(vm: Vm, format: NumberRecord, quantity: Quantity, about: bo
   let raised = format.notation == "scientific" || format.notation == "engineering"
   let whole = !raised && quantity.kind == .Finite && fraction_length(quantity) <= 0 && magnitude_of(quantity.decimal) == 0
   let single = whole && digit_at(quantity.decimal, 0) == 1
-  let category = plural_category(format.rules, if raised { flat_quantity(quantity) } else { quantity })
+  let category = plural_category(format.rules, quantity)
   let small = plural_category(format.rules, flat_quantity(quantity))
   let level = magnitude_of(quantity.decimal) + quantity.exponent
   let compact = format.notation == "compact" && quantity.exponent > 0
@@ -370,17 +370,18 @@ priv fn layer_number(vm: Vm, format: NumberRecord, quantity: Quantity, about: bo
   if sign == 1 { push_trimmed(mut signs, "plusSign", format.symbols[SYMBOL_PLUS]) }
   let marked = pattern.negative_prefix.contains("-") || pattern.negative_suffix.contains("-")
   let negative = pattern.explicit && (sign == 2 || marked && (sign == 1 || about))
-  let result = Layers { number: if compact && pattern.zeros == 0 { [] } else { number_parts(format, quantity) }, category, raised }
+  let result = Layers { number: if compact && pattern.zeros == 0 { [] } else { number_parts(format, quantity) }, category, raised: raised && quantity.kind == .Finite }
   if !negative { for part in signs { result.before.push(part.clone()) } }
   let before = affix_parts(format, if negative { pattern.negative_prefix } else { pattern.prefix }, signs, compact)
   let after = affix_parts(format, if negative { pattern.negative_suffix } else { pattern.suffix }, signs, compact)
-  if quantity.kind == .Finite && !before.is_empty() && before[before.len() - 1].kind == "currency" {
+  let spaced = quantity.kind == .Finite && format.system != "hanidec"
+  if spaced && !before.is_empty() && before[before.len() - 1].kind == "currency" {
     let last: u32 = 0
     for scalar in scalars_of(format.symbol) { last = scalar }
     if !is_symbol_scalar(last) { push_part(mut before, "literal", "\u{a0}") }
   }
   for part in before { result.before.push(part.clone()) }
-  if quantity.kind == .Finite && !after.is_empty() && after[0].kind == "currency" {
+  if spaced && !after.is_empty() && after[0].kind == "currency" {
     if !is_symbol_scalar(first_scalar(format.symbol)) { push_part(mut result.after, "literal", "\u{a0}") }
   }
   for part in after { result.after.push(part.clone()) }
@@ -391,7 +392,7 @@ priv fn layer_number(vm: Vm, format: NumberRecord, quantity: Quantity, about: bo
 priv fn wrap_outer(vm: Vm, format: NumberRecord, category: str, mut layers: Layers) {
   layers.outer_before = []
   layers.outer_after = []
-  if format.style == "unit" {
+  if !format.unit.is_empty() && !is_plain_percent(format) {
     let pattern = unit_pattern(vm, format, category)
     layers.bare = !pattern.contains("{0}")
     if layers.bare { push_part(mut layers.outer_before, "unit", pattern) }
@@ -492,15 +493,25 @@ priv fn currency_digits(vm: Vm, code: str) -> i32 {
   (digits.parse_u64() ?? 2).to_i32()
 }
 
+priv fn is_plain_percent(format: NumberRecord) -> bool { format.unit == "percent" && format.unit_display != "long" && format.notation != "compact" }
+
 priv fn prepare_number(vm: Vm, mut format: NumberRecord) {
   format.zeros = system_digits(vm, format.system)
   format.symbols = (system_record(vm, format.chain, "y", format.system, "") ?? ".|,|+|-|%|~|E|∞|NaN|:|.|,").split("|")
   format.rules = inherited(vm, format.chain, "pl") ?? ""
   format.least_group = (inherited(vm, format.chain, "mg") ?? "1").parse_i64() ?? 1
   let patterns = (system_record(vm, format.chain, "d", format.system, "") ?? "#,##0.###|#,##0%|¤ #,##0.00|¤ #,##0.00|{0}–{1}").split("|")
+  let own = if inherited(vm, format.chain, "d/${format.system}") is .None { inherited(vm, format.chain, "e/${format.system}") ?? "" } else { "" }
+  let patterns = if own.is_empty() { patterns } else { "${patterns[0]}|$own".split("|") }
   let named = format.currency_display == "name"
+  let measured = format.style == "percent" && format.notation == "compact"
+  if measured {
+    format.unit = "percent"
+    format.unit_display = "short"
+  }
   let index: u64 = match format.style {
-    "percent" => 1
+    "percent" => if measured { 0 } else { 1 }
+    "unit" => if is_plain_percent(format) { 1 } else { 0 }
     "currency" => if named { 0 } else if format.accounting { 3 } else { 2 }
     _ => 0
   }

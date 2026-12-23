@@ -215,7 +215,7 @@ priv fn operands_of(quantity: Quantity) -> Operands {
 priv fn relation_holds(operands: Operands, relation: str) -> bool {
   let tokens = relation.split(" ")
   if tokens.len() < 3 { return false }
-  let whole = tokens[0] != "n" || operands.trimmed == 0
+  let whole = tokens[0] != "n" || operands.significant == 0
   let value = match tokens[0] {
     "n" | "i" => operands.whole
     "v" => operands.visible
@@ -239,7 +239,9 @@ priv fn relation_holds(operands: Operands, relation: str) -> bool {
 priv fn plural_category(rules: str, quantity: Quantity) -> str {
   if rules.is_empty() || quantity.kind != .Finite { return "other" }
   let operands = operands_of(quantity)
-  for rule in rules.split("|") {
+  let rules = rules.split("|")
+  for i in 0..rules.len() {
+    let rule = rules[rules.len() - 1 - i].clone()
     let at = rule.find(":") ?? 0
     let body = rule[at + 1..rule.len()].clone()
     for choice in body.split(" or ") {

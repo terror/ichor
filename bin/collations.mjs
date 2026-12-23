@@ -70,6 +70,8 @@ class Weight {
 
 const SEPARATOR = '\u{10ffff}'
 
+const SPACE = /[\t-\r \u0085\u200e\u200f\u2028\u2029]/
+
 const ESCAPE = /\\(?:u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|([\s\S]))/g
 
 const unescape = (text) => text.replace(ESCAPE, (_, short, long, plain) => plain ?? String.fromCodePoint(parseInt(short ?? long, 16)))
@@ -712,7 +714,7 @@ class Reader {
 
   skip() {
     for (;;) {
-      while (/[\s\u200e\u200f]/.test(this.peek() ?? '')) {
+      while (SPACE.test(this.peek() ?? '')) {
         this.at++
       }
 
@@ -756,7 +758,7 @@ class Reader {
     for (;;) {
       const character = this.peek()
 
-      if (character === undefined || /[\s<=&/|#[]/.test(character)) {
+      if (character === undefined || SPACE.test(character) || /[<=&/|#[]/.test(character)) {
         return result
       }
 

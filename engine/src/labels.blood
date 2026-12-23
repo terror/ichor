@@ -69,11 +69,14 @@ priv fn language_name(vm: Vm, names: NamesRecord, tag: LocaleTag) -> Option<str>
   if base is .None && !names.fallback { return .None }
   let base = base ?? tag.language.clone()
   let details: Vec<str> = []
-  if !rest.script.is_empty() { details.push(styled_name(vm, names, "ns/${rest.script}") ?? rest.script.clone()) }
-  if !rest.territory.is_empty() { details.push(styled_name(vm, names, "nr/${rest.territory}") ?? rest.territory.clone()) }
-  for variant in rest.variants {
-    let code = ascii_upper(variant)
-    details.push(styled_name(vm, names, "nv/$code") ?? code)
+  let parts: Vec<(str, str)> = []
+  if !rest.script.is_empty() { parts.push(("ns", rest.script.clone())) }
+  if !rest.territory.is_empty() { parts.push(("nr", rest.territory.clone())) }
+  for variant in rest.variants { parts.push(("nv", ascii_upper(variant))) }
+  for part in parts {
+    let name = styled_name(vm, names, "${part.0}/${part.1}")
+    if name is .None && !names.fallback { return .None }
+    details.push(name ?? part.1.clone())
   }
   if details.is_empty() { return .Some(base) }
   let patterns = inherited(vm, names.chain, "np") ?? "pattern={0} ({1})|separator={0}, {1}"

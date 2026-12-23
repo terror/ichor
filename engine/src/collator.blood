@@ -23,8 +23,9 @@ priv fn read_collator(mut vm: Vm, locales: Value, options: Value) -> CollatorRec
   let numeric: Option<str> = if numeric is .Some(value) { .Some(if value { "true" } else { "false" }) } else { .None }
   let first = read_word(mut vm, options, "caseFirst", ["upper", "lower", "false"], "")?
   let first: Option<str> = if first.is_empty() { .None } else { .Some(first) }
-  let resolved = resolve_locale(mut vm, requested, ["co", "kf", "kn"], [collation, first, numeric])
-  let kind = if usage == "search" { "search" } else { resolved.values[0].clone() ?? "" }
+  let search = usage == "search"
+  let resolved = resolve_locale(mut vm, requested, [if search { "" } else { "co" }, "kf", "kn"], [collation, first, numeric])
+  let kind = if search { "search" } else { resolved.values[0].clone() ?? "" }
   let name = collation_name(mut vm, resolved.chain, kind)
   let table = load_collation(mut vm, name)
   let sensitivity = read_choice(mut vm, options, "sensitivity", SENSITIVITIES, 3)?

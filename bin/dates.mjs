@@ -212,10 +212,10 @@ function join1(values) {
 
 const patternOf = (value) => (typeof value === 'string' ? value : value._value)
 
-function formats(set, name, calendar, shared, times = STYLES.map((style) => calendar.timeFormats[style])) {
+function formats(set, name, calendar, shared, glued, times = STYLES.map((style) => calendar.timeFormats[style])) {
   const dates = STYLES.map((style) => calendar.dateFormats[style])
   const glue = calendar.dateTimeFormats
-  const at = shared['dateTimeFormats-atTime'].standard
+  const at = glued === undefined ? glue : glued['dateTimeFormats-atTime'].standard
   const styles = STYLES.flatMap((_, i) => [patternOf(dates[i]), patternOf(times[i])])
   const { intervalFormatFallback, ...intervals } = glue.intervalFormats
 
@@ -340,6 +340,20 @@ export function dateSections(json, common, parent) {
     return start !== -1 && text.slice(start, text.indexOf('</calendar>', start)).includes('<dateFormats>')
   }
 
+  const glued = (locale, kind) => {
+    for (let name = locale; name !== 'root' && name !== 'und'; name = parent(name)) {
+      const path = join(common, `main/${name.replaceAll('-', '_')}.xml`)
+      const text = existsSync(path) ? readFileSync(path, 'utf8') : ''
+      const start = text.indexOf(`<calendar type="${kind}">`)
+
+      if (start !== -1 && text.slice(start, text.indexOf('</calendar>', start)).includes('<dateTimeFormat type="atTime">')) {
+        return true
+      }
+    }
+
+    return false
+  }
+
   const lunar = (locale) => {
     for (let name = locale; name !== 'root' && name !== 'und'; name = parent(name)) {
       if (dated(name, 'chinese')) {
@@ -370,13 +384,14 @@ export function dateSections(json, common, parent) {
     }
 
     const { gregorian } = main('dates', locale, 'ca-gregorian').calendars
+    const joined = glued(locale, 'gregorian') ? gregorian : undefined
     const source = lunar(locale)
     const shared = source === undefined ? root : main('dates', source, 'ca-gregorian').calendars.gregorian
     const times = STYLES.map((style) => patternOf(shared.timeFormats[style]))
 
     for (const [name, [folder, kind]] of Object.entries(SOURCES)) {
       const calendar = main(folder, locale, `ca-${kind}`).calendars[kind]
-      formats(share, name, calendar, gregorian, name === 'chinese' || name === 'dangi' ? times : undefined)
+      formats(share, name, calendar, gregorian, glued(locale, kind) ? calendar : joined, name === 'chinese' || name === 'dangi' ? times : undefined)
       names(share, name, calendar)
 
       if (name === 'gregory') {
@@ -384,7 +399,7 @@ export function dateSections(json, common, parent) {
       }
     }
 
-    formats(share, 'iso8601', locale === 'zh' || locale.startsWith('zh-') ? chinese : root, gregorian)
+    formats(share, 'iso8601', locale === 'zh' || locale.startsWith('zh-') ? chinese : root, gregorian, joined)
 
     for (const suffix of ['fa', 'fw', 'fn', 'sa', 'sw', 'sn']) {
       set(`m/iso8601/${suffix}`, '@gregory')

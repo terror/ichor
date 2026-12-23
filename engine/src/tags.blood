@@ -334,8 +334,8 @@ priv fn likely_match(vm: Vm, tag: LocaleTag) -> Option<LocaleTag> {
   let territory = if tag.territory == "ZZ" { "" } else { ascii_lower(std.bytes.of_str(tag.territory)) }
   let names: Vec<str> = []
   if !script.is_empty() && !territory.is_empty() { names.push("${tag.language}-$script-$territory") }
-  if !territory.is_empty() { names.push("${tag.language}-$territory") }
   if !script.is_empty() { names.push("${tag.language}-$script") }
+  if !territory.is_empty() { names.push("${tag.language}-$territory") }
   names.push(tag.language.clone())
   for name in names {
     if record(vm, "@l/$name") is .Some(found) {

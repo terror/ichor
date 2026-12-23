@@ -127,9 +127,7 @@ priv fn region_record(vm: Vm, tag: LocaleTag, table: str) -> str {
     if record(vm, "$table/${regions[i]}") is .Some(value) { return value }
     if i > 0 { break }
   }
-  if table == "@h" {
-    if record(vm, "@h/${tag.language}-001") is .Some(value) { return value }
-  }
+  if table == "@h" { return "h23" }
   record(vm, "$table/001") ?? ""
 }
 

@@ -179,7 +179,7 @@ priv fn load_section(vm: Vm, chain: [str], section: str, calendar: str) -> str {
 priv fn load_names(vm: Vm, chain: [str], section: str, calendar: str, width: str) -> Vec<str> {
   let value = inherited(vm, chain, "$section/$calendar/$width") ?? ""
   let value = if value.starts_with("@") { inherited(vm, chain, "$section/${value[1..value.len()]}/$width") ?? "" } else { value }
-  value.split("|")
+  value.replace("\u{202f}", " ").split("|")
 }
 
 priv fn hour_letter(items: [DateItem]) -> u8 {

@@ -75,7 +75,7 @@ priv fn letter_widths(text: str) -> [i64; 58] {
 
 priv fn single_period(skeleton: Skeleton) -> Skeleton {
   let result = skeleton
-  if result.counts[SLOT_PERIOD] > 1 { result.counts[SLOT_PERIOD] = 1 }
+  if result.counts[SLOT_PERIOD] == 4 { result.counts[SLOT_PERIOD] = 1 }
   result
 }
 

@@ -524,6 +524,71 @@ function symbols() {
   }
 }
 
+const PATTERNS = { percent: '', currency: ' type="standard"', accounting: ' type="accounting"' }
+
+const sheet = (locale) => {
+  const path = join(common, 'main', `${locale === 'und' ? 'root' : locale.replaceAll('-', '_')}.xml`)
+  return existsSync(path) ? readFileSync(path, 'utf8') : ''
+}
+
+const SYMBOLS = ['decimal', 'group', 'plusSign', 'minusSign', 'percentSign', 'approximatelySign', 'exponential', 'infinity', 'nan', 'timeSeparator', 'currencyDecimal', 'currencyGroup']
+
+function signs(text) {
+  const systems = new Map()
+
+  for (const [, system, body] of text.matchAll(/<symbols numberSystem="(\w+)">([^]*?)<\/symbols>/g)) {
+    const found = SYMBOLS.map((name) => [name, body.match(new RegExp(`<${name}>(.*?)</${name}>`))?.[1]]).filter(([, value]) => value !== undefined && value !== '↑↑↑')
+
+    if (found.length > 0) {
+      systems.set(system, Object.fromEntries(found))
+    }
+  }
+
+  return systems
+}
+
+function explicit(text) {
+  const systems = new Map()
+
+  for (const [name, type] of Object.entries(PATTERNS)) {
+    const element = name === 'percent' ? 'percent' : 'currency'
+
+    for (const [, system, body] of text.matchAll(new RegExp(`<${element}Formats numberSystem="(\\w+)">([^]*?)</${element}Formats>`, 'g'))) {
+      const pattern = body.match(new RegExp(`<${element}Format${type}>\\s*<pattern>(.*?)</pattern>`))?.[1]
+
+      if (pattern !== undefined && !pattern.includes('↑')) {
+        systems.set(system, { ...systems.get(system), [name]: pattern })
+      }
+    }
+  }
+
+  return systems
+}
+
+const rooted = explicit(sheet('und'))
+const marked = signs(sheet('und'))
+
+function patterns(locale, set) {
+  const { numbers } = main('numbers', locale, 'numbers')
+  const { standard, accounting } = numbers['currencyFormats-numberSystem-latn']
+
+  for (const [system, found] of signs(sheet(locale))) {
+    if (numbers[`symbols-numberSystem-${system}`] === undefined) {
+      const symbols = { ...numbers['symbols-numberSystem-latn'], ...marked.get(system), ...found }
+      set(`y/${system}`, fields(...SYMBOLS.map((name) => symbols[name] ?? symbols[name === 'currencyDecimal' ? 'decimal' : 'group'])))
+    }
+  }
+
+  const latin = { percent: numbers['percentFormats-numberSystem-latn'].standard, currency: standard, accounting }
+
+  for (const [system, found] of explicit(sheet(locale))) {
+    if (numbers[`percentFormats-numberSystem-${system}`] === undefined) {
+      const { percent, currency, accounting } = { ...latin, ...rooted.get(system), ...found }
+      set(`e/${system}`, fields(percent, currency, found.accounting ?? (found.currency ? currency : accounting), numbers['miscPatterns-numberSystem-latn'].range))
+    }
+  }
+}
+
 const cardinals = supplemental('plurals')['plurals-type-cardinal']
 const ordinals = supplemental('ordinals')['plurals-type-ordinal']
 const ranges = supplemental('pluralRanges').plurals
@@ -600,7 +665,7 @@ function currencies() {
 }
 
 function perLocale() {
-  const sections = [numbers, grammar, durations, relative, lists, names, ...dateSections(json, common, parent)]
+  const sections = [numbers, patterns, grammar, durations, relative, lists, names, ...dateSections(json, common, parent)]
   const values = new Map([['und', new Map()]])
 
   for (const locale of ['und', ...locales]) {
