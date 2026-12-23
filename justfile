@@ -74,7 +74,17 @@ fetch-locales:
   mkdir -p vendor/cldr
   npm install --prefix vendor/cldr --no-audit --no-fund --ignore-scripts \
     cldr-bcp47@{{ cldr-version }}.0 \
-    cldr-cal-{buddhist,chinese,coptic,dangi,ethiopic,hebrew,indian,islamic,japanese,persian,roc}-full@{{ cldr-version }}.0 \
+    cldr-cal-buddhist-full@{{ cldr-version }}.0 \
+    cldr-cal-chinese-full@{{ cldr-version }}.0 \
+    cldr-cal-coptic-full@{{ cldr-version }}.0 \
+    cldr-cal-dangi-full@{{ cldr-version }}.0 \
+    cldr-cal-ethiopic-full@{{ cldr-version }}.0 \
+    cldr-cal-hebrew-full@{{ cldr-version }}.0 \
+    cldr-cal-indian-full@{{ cldr-version }}.0 \
+    cldr-cal-islamic-full@{{ cldr-version }}.0 \
+    cldr-cal-japanese-full@{{ cldr-version }}.0 \
+    cldr-cal-persian-full@{{ cldr-version }}.0 \
+    cldr-cal-roc-full@{{ cldr-version }}.0 \
     cldr-core@{{ cldr-version }}.0 \
     cldr-dates-full@{{ cldr-version }}.0 \
     cldr-localenames-full@{{ cldr-version }}.0 \
