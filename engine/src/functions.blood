@@ -104,8 +104,7 @@ priv fn parameters_and_body(mut c: Compiler, e: ichor.syntax.Node, scope: u32, f
   if kind != .Arrow { bind_this(mut c, flags.has(ichor.syntax.SCOPE_THIS_CAPTURED) || flags.has(ichor.syntax.SCOPE_EVAL)) }
   if e.kind == .FunctionExpression && e.a != 0 { bind_own_name(mut c, scope - 1) }
   let body = node(c, e.c)
-  let inner = if body.kind == .Block { scope_of(c, e.c) } else { 0 }
-  let simple = inner == 0
+  let simple = !flags.has(ichor.syntax.SCOPE_SEPARATE)
   if kind == .Class {
     let register = allocate(mut c)
     emit_one(mut c, .Callee, register)
@@ -129,13 +128,13 @@ priv fn parameters_and_body(mut c: Compiler, e: ichor.syntax.Node, scope: u32, f
     store_target(mut c, id, first + i.to_u16(), true)?
   }
   if c.states[at].code.generator { emit_one(mut c, .CreateGenerator, 0) }
+  if !simple { open_body(mut c, scope, scope + 1) }
   if body.kind != .Block {
     let register = allocate(mut c)
     if can_replace(c) { tail_expression(mut c, e.c, register)? } else { expression(mut c, e.c, register)? }
     emit_one(mut c, .Return, register)
     return
   }
-  if inner != 0 { open_body(mut c, scope, inner) }
   statements(mut c, body.a)?
   let register = allocate(mut c)
   emit_one(mut c, .Undefined, register)

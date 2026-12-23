@@ -485,7 +485,7 @@ priv fn may_be_uninitialized(mut c: Compiler, id: u32, variable: u32) -> bool {
   if info.kind == .Parameter && !(locate(mut c, variable) is .Captured(_)) {
     return node(c, id).span.start < declaration_end(c, info.node)
   }
-  if info.kind == .Parameter { return scope_of(c, node(c, scope.node).c) != 0 }
+  if info.kind == .Parameter { return scope.has(ichor.syntax.SCOPE_SEPARATE) }
   if locate(mut c, variable) is .Captured(_) { return true }
   if scope.kind == .Catch { return node(c, id).span.start < node(c, node(c, scope.node).a).span.end }
   scope.kind == .Switch || node(c, id).span.start <= declaration_end(c, info.node)

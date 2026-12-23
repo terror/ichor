@@ -359,14 +359,11 @@ priv fn visit_function(tree: Tree, mut s: Analyzer, id: u32, outer: u32) {
   for parameter in tree.list(node.b) { bind_pattern(tree, mut s, parameter, scope, .Parameter) }
   later_list(tree, mut s, node.b, scope)
   let body = tree.node(node.c)
-  if body.kind != .Block {
-    later(mut s, node.c, scope)
-    return
-  }
+  let block = body.kind == .Block
   let separate = has_expressions(tree, node.b)
   if separate { s.scopes[scope.to_u64()].flags |= SCOPE_SEPARATE }
-  let inner = if separate { open_scope(mut s, .Body, scope, node.c, 0) } else { scope }
-  later_list(tree, mut s, body.a, inner)
+  let inner = if separate { open_scope(mut s, .Body, scope, if block { node.c } else { NONE }, 0) } else { scope }
+  if block { later_list(tree, mut s, body.a, inner) } else { later(mut s, node.c, inner) }
 }
 
 priv fn visit_function_declaration(tree: Tree, mut s: Analyzer, id: u32, scope: u32) {

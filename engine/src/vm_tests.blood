@@ -37,7 +37,7 @@ priv fn text_of(lines: Vec<Line>) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 168] = [
+  let cases: [(str, str); 169] = [
     ("let foo = { bar: 1, baz: 2 }; let bar; ({ bar: foo, baz: bar } = foo); var bob = { bar: 3, bob: 4 }; var { bar: bob, bob: baz } = bob; console.log(foo, bar, bob, baz)", "1 2 3 4"),
     ("function foo() { var bar = 1; try { bar = baz } catch {} try { var bar = baz; let baz } catch (e) { console.log(e.message) } return bar } console.log(foo()); try { try { throw {} } catch ({ foo = foo }) {} } catch (e) { console.log(e.message) }", "Cannot access 'baz' before initialization\n1\nCannot access 'foo' before initialization"),
     ("const foo = { toString() { console.log('foo') } }; let bar; try { delete bar[foo] } catch (e) { console.log(e.message) } try { bar[foo] = 1 } catch (e) { console.log(e.message) }", "Cannot convert undefined or null to object\nCannot set properties of undefined"),
@@ -113,6 +113,7 @@ test "programs" {
     ("function f(a, b) { arguments[0] = 'foo'; b = 'bar'; return [a, ...arguments] } console.log(f(1, 2), f(1)); function g(a) { Object.defineProperty(arguments, '0', { writable: false }); a = 2; return arguments[0] } console.log(g(1))", "[ 'foo', 'foo', 'bar' ] [ 'foo', 'foo' ]\n1"),
     ("'use strict'; const f = (n, a) => n ? f(n - 1, a) : a; console.log(f(50000, 'foo')); function* g() { [{}[yield]] = { [Symbol.iterator]: () => ({ next: () => ({}), return: () => (console.log('bar'), {}) }) } } const i = g(); i.next(); i.return()", "foo\nbar"),
     ("'use strict'; try { foo = (globalThis.foo = 1) } catch (e) { console.log(e.message) } try { ((x = x) => x)() } catch (e) { console.log(e.message) } console.log('prototype' in { m() {} }.m, NaN % 2, { ...new Proxy({ foo: 1 }, {}) })", "foo is not defined\nCannot access 'x' before initialization\nfalse NaN { foo: 1 }"),
+    ("for (const foo of ['((bar = baz, baz) => bar)()', '((bar = (() => baz)(), baz) => bar)()', '((bar = eval(\"var bar\")) => bar)()', '((bar = 1) => eval(\"var bar = 2; bar\"))()']) try { console.log((0, eval)(foo)) } catch (e) { console.log(e.message) }", "Cannot access 'baz' before initialization\nCannot access 'baz' before initialization\n`bar` has already been declared\n2"),
     ("console.log([...Iterator.zip([[1, 2], ['foo']], { mode: 'longest', padding: ['bar', 'baz'] })], [...Iterator.zipKeyed({ foo: [1], bar: [2] })], [...Iterator.concat([1], [2])]); try { [...Iterator.zip([[1], []], { mode: 'strict' })] } catch (e) { console.log(e.message) }", "[ [ 1, 'foo' ], [ 2, 'baz' ] ] [ [Object: null prototype] { foo: 1, bar: 2 } ] [ 1, 2 ]\nIterators have different lengths"),
     ("const i = () => [1, 2, 3].values(); console.log([...i().chunks(2)], [...i().windows(2)], [...i().windows(4, 'allow-partial')], i().includes(1), i().includes(1, 1))", "[ [ 1, 2 ], [ 3 ] ] [ [ 1, 2 ], [ 2, 3 ] ] [ [ 1, 2, 3 ] ] true false"),
     ("console.log('foo'.anchor('\"'), escape('é€ '), unescape('%E9%u20AC%'), RegExp.escape('foo.-\\n'), /a/.compile('b', 'g'), Error.isError(new Error), Error.isError({}), new Date(2000, 0).setYear(99) === +new Date(1999, 0))", "<a name=\"&quot;\">foo</a> %E9%u20AC%20 é€% \\x66oo\\.\\x2d\\n /b/g true false true"),
