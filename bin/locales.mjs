@@ -676,6 +676,18 @@ const quote = (part) =>
     .replaceAll('\t', '\\t')
     .replaceAll('\n', '\\n')
 
+const english = lines.filter((line) => {
+  const [owner, name] = line.toString('utf8').split(/[/\t]/)
+
+  if (['@i', '@p'].includes(owner)) {
+    return /^en(-|$)/.test(name)
+  }
+
+  return !['@o', '@r', '@u', '@v'].includes(owner) && /^(@|und$|en(-|$))/.test(owner)
+})
+
+writeFileSync(join(output, 'english.blood'), `namespace ichor.locales\n\npub const ENGLISH: str = "${quote(english)}"\n`)
+
 for (const file of readdirSync(output).filter((name) => /^part_\d+\.blood$/.test(name))) {
   rmSync(join(output, file))
 }
