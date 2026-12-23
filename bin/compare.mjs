@@ -54,6 +54,7 @@ const dated = lists.slice(1).map((list) => [...list].some((line) => line.startsW
 const EXPLAINED = [
   [/ Number\.prototype\.toString /, /=> "-?[\da-z.]{12,}"/],
   [/America\/Sao_Paulo/],
+  [/ call syntax .*@.* => accepted$/],
   [/^\d+ call (sloppy|strict) .*\bwith \(/],
   [/ DisplayNames\.of .*"region".*\("(AN|DD|FX|NT|SU|TP|YU|CS)"\)/],
   [/ Segmenter\..*granularity: "word".*[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff]/],
