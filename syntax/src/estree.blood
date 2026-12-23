@@ -200,6 +200,7 @@ priv fn estree_type(kind: NodeKind) -> str {
     .Method => "MethodDefinition"
     .Field => "PropertyDefinition"
     .StaticBlock => "StaticBlock"
+    .Decorator => "Decorator"
     .Unary => "UnaryExpression"
     .Update => "UpdateExpression"
     .Binary => "BinaryExpression"
@@ -296,7 +297,7 @@ priv fn write_node(tree: Tree, mut w: EstreeWriter, id: u32) {
     return
   }
   let node = tree.node(id)
-  open_node(mut w, estree_type(node.kind), node.span)
+  open_node(mut w, if node.kind == .Field && node.has(FLAG_ACCESSOR) { "AccessorProperty" } else { estree_type(node.kind) }, node.span)
   match node.kind {
     .None | .Error | .Empty | .Debugger | .This | .Super => {}
     .Null | .Boolean | .Number | .String | .BigInt | .Regex => write_literal(tree, mut w, node)
@@ -387,6 +388,8 @@ priv fn write_node(tree: Tree, mut w: EstreeWriter, id: u32) {
       child(mut w, "body", node.c)
     }
     .ClassDeclaration | .ClassExpression => {
+      let decorators = tree.node(node.c).b
+      if decorators != 0 { children(mut w, "decorators", decorators) }
       child(mut w, "id", node.a)
       child(mut w, "superClass", node.b)
       child(mut w, "body", node.c)
@@ -448,6 +451,7 @@ priv fn write_node(tree: Tree, mut w: EstreeWriter, id: u32) {
       child(mut w, "value", node.b)
     }
     .Method => {
+      if node.c != 0 { children(mut w, "decorators", node.c) }
       flag_field(mut w, "static", node.has(FLAG_STATIC))
       flag_field(mut w, "computed", node.has(FLAG_COMPUTED))
       text_field(mut w, "kind", node.op.text())
@@ -455,6 +459,7 @@ priv fn write_node(tree: Tree, mut w: EstreeWriter, id: u32) {
       child(mut w, "value", node.b)
     }
     .Field => {
+      if node.c != 0 { children(mut w, "decorators", node.c) }
       flag_field(mut w, "static", node.has(FLAG_STATIC))
       flag_field(mut w, "computed", node.has(FLAG_COMPUTED))
       child(mut w, "key", node.a)
@@ -495,7 +500,7 @@ priv fn write_node(tree: Tree, mut w: EstreeWriter, id: u32) {
       child(mut w, "callee", node.a)
       children(mut w, "arguments", node.b)
     }
-    .Chain => child(mut w, "expression", node.a)
+    .Chain | .Decorator => child(mut w, "expression", node.a)
     .ImportCall => {
       phase_field(mut w, node)
       child(mut w, "source", node.a)

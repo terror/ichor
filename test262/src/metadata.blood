@@ -14,11 +14,10 @@ pub struct Metadata {
 
 pub fn Metadata.has(metadata: Metadata, flag: str) -> bool { metadata.flags.contains(flag) }
 
-priv const PROPOSALS: [str; 4] = [
+priv const PROPOSALS: [str; 3] = [
   "Intl.Era-monthcode",
   "Intl.Locale-info",
   "Intl.NumberFormat-v3",
-  "decorators",
 ]
 
 pub fn Metadata.is_proposal(metadata: Metadata) -> bool {

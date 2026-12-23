@@ -62,6 +62,7 @@ pub enum NodeKind {
   Method
   Field
   StaticBlock
+  Decorator
   Unary
   Update
   Binary
@@ -158,6 +159,7 @@ pub const FLAG_TRAILING_COMMA: u16 = 1024
 pub const FLAG_METHOD: u16 = 1024
 pub const FLAG_DEFER: u16 = 512
 pub const FLAG_SOURCE: u16 = 1024
+pub const FLAG_ACCESSOR: u16 = 1024
 pub const FLAG_DERIVED: u16 = 2048
 
 pub const NONE: u32 = 0

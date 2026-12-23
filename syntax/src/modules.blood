@@ -171,12 +171,20 @@ priv fn finish_exports(mut p: Parser) {
 priv fn parse_export(mut p: Parser) -> u32 fails { Bail } {
   let start = p.token.start
   advance(mut p)?
+  if p.decorators != 0 && !at(p, .Default) { require_class(mut p)? }
   match p.token.kind {
     .Star => parse_export_all(mut p, start)?
     .Default => parse_export_default(mut p, start)?
     .LeftBrace => parse_export_list(mut p, start)?
     _ => parse_export_declaration(mut p, start)?
   }
+}
+
+priv fn parse_export_class(mut p: Parser, optional: bool) -> u32 fails { Bail } {
+  let start = p.token.start
+  if at(p, .At) { open_decorators(mut p)? }
+  require_class(mut p)?
+  parse_class(mut p, start, .ClassDeclaration, optional)?
 }
 
 priv fn parse_export_all(mut p: Parser, start: u32) -> u32 fails { Bail } {
@@ -202,9 +210,10 @@ priv fn parse_export_default(mut p: Parser, start: u32) -> u32 fails { Bail } {
   add_export(mut p, token.atom, Span { start: token.start, end: token.end })
   advance(mut p)?
   let inner = p.token.start
+  if p.decorators != 0 { require_class(mut p)? }
   let a = match p.token.kind {
     .Function => parse_function_declaration(mut p, inner, false, true, false)?
-    .Class => parse_class(mut p, inner, .ClassDeclaration, true)?
+    .Class | .At => parse_export_class(mut p, true)?
     _ => {
       let next = if at_name(p, ATOM_ASYNC) { peek(mut p) } else { p.token }
       if next.kind == .Function && next.flags & TOKEN_NEWLINE == 0 {
@@ -268,7 +277,7 @@ priv fn export_source(mut p: Parser, source: u32, attributes: u32) -> u32 {
 
 priv fn parse_export_declaration(mut p: Parser, start: u32) -> u32 fails { Bail } {
   let declares = match p.token.kind {
-    .Var | .Const | .Function | .Class => true
+    .Var | .Const | .Function | .Class | .At => true
     .Identifier => at_name(p, ATOM_LET) || at_name(p, ATOM_ASYNC)
     _ => false
   }
@@ -276,7 +285,7 @@ priv fn parse_export_declaration(mut p: Parser, start: u32) -> u32 fails { Bail 
     unexpected(mut p)
     fail Bail {}
   }
-  let a = parse_statement_at(mut p, .List)?
+  let a = if at(p, .At) { parse_export_class(mut p, false)? } else { parse_statement_at(mut p, .List)? }
   let node = node_at(p, a)
   match node.kind {
     .FunctionDeclaration | .ClassDeclaration => {

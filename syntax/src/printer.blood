@@ -275,6 +275,7 @@ priv fn print_expression(tree: Tree, mut w: Printer, id: u32, node: Node, no_in:
       }
     }
     .ClassExpression | .ClassDeclaration => {
+      put_decorators(tree, mut w, tree.node(node.c).b)
       put(mut w, "class ")
       if node.a != NONE {
         put_node(mut w, node.a)
@@ -423,6 +424,22 @@ priv fn print_property(tree: Tree, mut w: Printer, node: Node) {
     put(mut w, ": ")
   }
   put_expression(mut w, node.b, LEVEL_ASSIGN, false)
+}
+
+priv fn is_plain_decorator(tree: Tree, id: u32) -> bool {
+  let node = tree.node(id)
+  let node = if node.kind == .Call { tree.node(node.a) } else { node }
+  while node.kind == .Member { node = tree.node(node.a) }
+  node.kind == .Identifier
+}
+
+priv fn put_decorators(tree: Tree, mut w: Printer, list: u32) {
+  for id in tree.list(list) {
+    put(mut w, "@")
+    let a = tree.node(id).a
+    put_wrapped(mut w, a, !is_plain_decorator(tree, a), LEVEL_MEMBER, false)
+    put(mut w, " ")
+  }
 }
 
 priv fn put_attributes(tree: Tree, mut w: Printer, list: u32) {
@@ -619,11 +636,14 @@ priv fn print_statement(tree: Tree, mut w: Printer, id: u32, node: Node) {
       put_body(mut w, node.b)
     }
     .Method => {
+      put_decorators(tree, mut w, node.c)
       if node.has(FLAG_STATIC) { put(mut w, "static ") }
       print_method(tree, mut w, node)
     }
     .Field => {
+      put_decorators(tree, mut w, node.c)
       if node.has(FLAG_STATIC) { put(mut w, "static ") }
+      if node.has(FLAG_ACCESSOR) { put(mut w, "accessor ") }
       print_key(mut w, node)
       if node.b != NONE {
         put(mut w, " = ")

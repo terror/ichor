@@ -124,6 +124,7 @@ pub enum Opcode {
   IteratorCloseQuietly
   Dispose
   AddResource
+  Decorate
   ForIn
   ForInNext
   Template

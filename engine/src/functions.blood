@@ -232,7 +232,8 @@ priv fn open_body(mut c: Compiler, parameters: u32, body: u32) {
 priv struct Element {
   id: u32
   key: u32
-  method: u32
+  method: u32 = 0
+  plan: u16 = 0
 }
 
 priv fn default_constructor(mut c: Compiler, name: Value, derived: bool, span: ichor.syntax.Span) -> u16 fails { CompileError } {
@@ -261,6 +262,9 @@ priv fn class(mut c: Compiler, id: u32, name: Value, target: u16) fails { Compil
   let e = node(c, id)
   let top = mark(c)
   let base = allocate_many(mut c, 2)
+  let planned = is_planned(c, node(c, e.c))
+  let list = if planned { allocate_many(mut c, 2) } else { 0 }
+  if planned { decorator_list(mut c, node(c, e.c).b, list + 1)? }
   let scope = scope_of(c, id)
   c.states[state(c)].strict_parts += 1
   open_scope(mut c, scope)
@@ -289,6 +293,12 @@ priv fn class(mut c: Compiler, id: u32, name: Value, target: u16) fails { Compil
     store_variable(mut c, prototype_home, base + 1)
     store_variable(mut c, static_home, base)
   }
+  let plan = if planned { new_captured(mut c) } else { 0 }
+  if planned {
+    let _ = emit_full(mut c, .Decorate, PLAN_NEW, list, 0, 0)
+    store_variable(mut c, plan, list)
+  }
+  let place = PLAN_FIRST.to_u16()
   let instance: Vec<Element> = []
   let statics: Vec<Element> = []
   for i in 0..count(c, elements) {
@@ -297,7 +307,12 @@ priv fn class(mut c: Compiler, id: u32, name: Value, target: u16) fails { Compil
     c.position = element.span.start
     let is_static = element.has(ichor.syntax.FLAG_STATIC) || element.kind == .StaticBlock
     if is_static { c.homes.push(static_home) }
-    if element.kind == .Method && element.op != .Constructor {
+    if planned && element.op != .Constructor && (element.kind == .Method || element.kind == .Field && (element.c != 0 || element.has(ichor.syntax.FLAG_ACCESSOR))) {
+      let key = plan_member(mut c, element, list)?
+      if element.kind == .Field && is_static { statics.push(Element { id, key, plan: place }) }
+      if element.kind == .Field && !is_static { instance.push(Element { id, key, plan: place }) }
+      place += 1
+    } else if element.kind == .Method && element.op != .Constructor {
       class_method(mut c, id, element, if is_static { base } else { base + 1 }, is_static, mut instance)?
     } else if element.kind == .Field || element.kind == .StaticBlock {
       let key = if element.kind == .Field && element.has(ichor.syntax.FLAG_COMPUTED) {
@@ -311,29 +326,31 @@ priv fn class(mut c: Compiler, id: u32, name: Value, target: u16) fails { Compil
       } else {
         0
       }
-      if is_static { statics.push(Element { id, key, method: 0 }) } else { instance.push(Element { id, key, method: 0 }) }
+      if is_static { statics.push(Element { id, key }) } else { instance.push(Element { id, key }) }
     }
     if is_static { let _ = c.homes.try_pop() }
   }
+  let value = allocate(mut c)
+  if planned || !instance.is_empty() {
+    let index = initializer(mut c, instance, e.span, plan, false)?
+    emit(mut c, .Closure, value, index, 0)
+    emit(mut c, .SetFields, base, value, 0)
+  }
+  if planned { let _ = emit_full(mut c, .Decorate, PLAN_APPLY, base, list, list + 1) }
   if e.a != 0 {
     let variable = c.scopes.scopes[scope.to_u64()].first
     store_variable(mut c, variable, base)
   }
-  let value = allocate(mut c)
-  if !instance.is_empty() {
-    let index = initializer(mut c, instance, e.span)?
-    emit(mut c, .Closure, value, index, 0)
-    emit(mut c, .SetFields, base, value, 0)
-  }
-  if !statics.is_empty() {
+  if planned || !statics.is_empty() {
     c.homes.push(static_home)
-    let index = initializer(mut c, statics, e.span)?
+    let index = initializer(mut c, statics, e.span, plan, true)?
     let _ = c.homes.try_pop()
     let call = allocate_many(mut c, 2)
     emit(mut c, .Closure, call, index, 0)
     emit_move(mut c, call + 1, base)
     emit(mut c, .Call, value, call, 0)
   }
+  if planned { let _ = emit_full(mut c, .Decorate, PLAN_CLASS, base, list, 0) }
   let _ = c.homes.try_pop()
   let _ = c.privates.try_pop()
   c.states[state(c)].strict_parts -= 1
@@ -393,7 +410,7 @@ priv fn define_private_method(mut c: Compiler, op: ichor.syntax.Op, target: u16,
   let _ = emit_full(mut c, .DefinePrivate, x, target, key, value)
 }
 
-priv fn initializer(mut c: Compiler, elements: Vec<Element>, span: ichor.syntax.Span) -> u16 fails { CompileError } {
+priv fn initializer(mut c: Compiler, elements: Vec<Element>, span: ichor.syntax.Span, plan: u32, is_static: bool) -> u16 fails { CompileError } {
   let name = c.heap.string("<instance_members_initializer>")
   let name = Value.string(c.heap.intern(name))
   let captured = false
@@ -409,6 +426,12 @@ priv fn initializer(mut c: Compiler, elements: Vec<Element>, span: ichor.syntax.
   let value = allocate(mut c)
   let receiver = allocate(mut c)
   load_this(mut c, receiver)
+  let slots = if plan == 0 { 0 } else { allocate_many(mut c, 3) }
+  if plan != 0 {
+    emit_move(mut c, slots, receiver)
+    load_variable(mut c, slots + 1, plan)
+    let _ = emit_full(mut c, .Decorate, PLAN_PREPARE, slots, if is_static { 1 } else { 0 }, 0)
+  }
   for i in 0..elements.len() {
     if elements[i].method == 0 { continue }
     let element = node(c, elements[i].id)
@@ -436,11 +459,20 @@ priv fn initializer(mut c: Compiler, elements: Vec<Element>, span: ichor.syntax.
       property_key(mut c, element, key)?
     }
     if element.b == 0 { emit_one(mut c, .Undefined, value) } else { named_by_register(mut c, element.b, value, key)? }
-    if private {
+    let place = elements[i].plan
+    if place != 0 {
+      emit_move(mut c, slots + 2, value)
+      let _ = emit_full(mut c, .Decorate, PLAN_INITIALIZE, slots, place, 0)
+      emit_move(mut c, value, slots + 2)
+    }
+    if element.has(ichor.syntax.FLAG_ACCESSOR) {
+      let _ = emit_full(mut c, .Decorate, PLAN_STORE, slots, place, 0)
+    } else if private {
       emit(mut c, .DefinePrivate, receiver, key, value)
     } else {
       let _ = emit_full(mut c, .Define, DEFAULT_FLAGS, receiver, key, value)
     }
+    if place != 0 { let _ = emit_full(mut c, .Decorate, PLAN_FINISH, slots, place, 0) }
     release(mut c, top)
   }
   emit_one(mut c, .Undefined, value)

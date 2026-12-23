@@ -95,6 +95,7 @@ priv struct Parser {
   depth: u32
   halted: bool
   scope_count: u32
+  decorators: u32 = 0
   nodes: Vec<Node>
   extra: Vec<u32>
   pending: Vec<u32>

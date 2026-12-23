@@ -469,6 +469,11 @@ priv fn parse_primary(mut p: Parser) -> u32 fails { Bail } {
     .LeftBrace => return parse_object(mut p)?
     .Function => return parse_function_expression(mut p, token.start, false)?
     .Class => return parse_class(mut p, token.start, .ClassExpression, false)?
+    .At => {
+      open_decorators(mut p)?
+      require_class(mut p)?
+      return parse_class(mut p, token.start, .ClassExpression, false)?
+    }
     .New => return parse_new(mut p)?
     .Super => return parse_super(mut p)?
     .Import => return parse_import_expression(mut p)?

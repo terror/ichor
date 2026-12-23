@@ -578,6 +578,7 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
             }
           }
         }
+        .Decorate => decorate(mut vm, i.x, a, b, c, i.b.to_u64())?
         .AddResource => add_resource(mut vm, vm.stack[a], vm.stack[b], i.x == 1)?
         .IteratorCloseQuietly => {
           let thrown = vm.thrown

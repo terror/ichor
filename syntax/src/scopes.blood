@@ -389,6 +389,7 @@ priv fn visit_function_declaration(tree: Tree, mut s: Analyzer, id: u32, scope: 
 
 priv fn visit_class(tree: Tree, mut s: Analyzer, id: u32, outer: u32) {
   let node = tree.node(id)
+  later_list(tree, mut s, tree.node(node.c).b, outer)
   let scope = open_scope(mut s, .Class, outer, id, SCOPE_STRICT)
   if node.a != NONE {
     let name = tree.node(node.a).a
@@ -461,13 +462,19 @@ priv fn visit_node(tree: Tree, mut s: Analyzer, id: u32, scope: u32) {
       later_list(tree, mut s, node.a, inner)
     }
     .Field => {
+      later_list(tree, mut s, node.c, scope)
       if node.has(FLAG_COMPUTED) { later(mut s, node.a, scope) }
       if node.b != NONE {
         let inner = open_scope(mut s, .Initializer, scope, id, 0)
         later(mut s, node.b, inner)
       }
     }
-    .Property | .Method => {
+    .Property => {
+      if node.has(FLAG_COMPUTED) { later(mut s, node.a, scope) }
+      later(mut s, node.b, scope)
+    }
+    .Method => {
+      later_list(tree, mut s, node.c, scope)
       if node.has(FLAG_COMPUTED) { later(mut s, node.a, scope) }
       later(mut s, node.b, scope)
     }
@@ -540,7 +547,7 @@ priv fn visit_node(tree: Tree, mut s: Analyzer, id: u32, scope: u32) {
     .Member => later(mut s, node.a, scope)
     .ClassBody | .Array | .Object | .ArrayPattern | .ObjectPattern | .Sequence => later_list(tree, mut s, node.a, scope)
     .Template => later_list(tree, mut s, node.b, scope)
-    .ExpressionStatement | .Return | .Throw | .Spread | .Rest | .Await | .Yield | .Unary | .Update | .Chain => later(mut s, node.a, scope)
+    .ExpressionStatement | .Decorator | .Return | .Throw | .Spread | .Rest | .Await | .Yield | .Unary | .Update | .Chain => later(mut s, node.a, scope)
     .While | .DoWhile | .Declarator | .TaggedTemplate | .Binary | .Logical | .Assign | .AssignPattern | .Index | .ImportCall => {
       later(mut s, node.a, scope)
       later(mut s, node.b, scope)

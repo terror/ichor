@@ -157,6 +157,14 @@ priv fn parse_statement_at(mut p: Parser, position: Position) -> u32 fails { Bai
       require_list(mut p, position)
       parse_class(mut p, start, .ClassDeclaration, false)?
     }
+    .At => {
+      require_list(mut p, position)
+      open_decorators(mut p)?
+      if at(p, .Export) { parse_statement_at(mut p, position)? } else {
+        require_class(mut p)?
+        parse_class(mut p, start, .ClassDeclaration, false)?
+      }
+    }
     .If => parse_if(mut p)?
     .For => parse_for(mut p)?
     .While => {

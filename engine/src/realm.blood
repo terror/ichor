@@ -61,6 +61,7 @@ priv enum Native {
   ModuleSettled
   ModuleNamespace
   ModuleSource
+  Decorators
   ShadowConstructor
   ShadowMethod
   ShadowImported
@@ -165,6 +166,7 @@ priv struct Realm {
   module_settled: Value = UNDEFINED
   module_namespace: Value = UNDEFINED
   module_source: Value = UNDEFINED
+  decorators: Value = UNDEFINED
   shadow_realm: Value = UNDEFINED
   shadow_imported: Value = UNDEFINED
   wrapped_function: Value = UNDEFINED
@@ -259,8 +261,9 @@ pub const SYMBOL_SPREADABLE: u32 = 6
 pub const SYMBOL_UNSCOPABLES: u32 = 7
 pub const SYMBOL_DISPOSE: u32 = 13
 pub const SYMBOL_ASYNC_DISPOSE: u32 = 14
+pub const SYMBOL_METADATA: u32 = 15
 
-priv const WELL_KNOWN: [str; 15] = [
+priv const WELL_KNOWN: [str; 16] = [
   "iterator",
   "asyncIterator",
   "hasInstance",
@@ -276,6 +279,7 @@ priv const WELL_KNOWN: [str; 15] = [
   "split",
   "dispose",
   "asyncDispose",
+  "metadata",
 ]
 
 priv fn make_names(mut heap: Heap) -> Names {
@@ -669,6 +673,7 @@ priv fn view_realm(realm: Realm) -> Vec<Value> {
     realm.module_settled,
     realm.module_namespace,
     realm.module_source,
+    realm.decorators,
     realm.shadow_realm,
     realm.shadow_imported,
     realm.wrapped_function,
@@ -935,6 +940,7 @@ priv fn build_collections(mut vm: Vm) {
   }
   build_weak(mut vm)
   build_shadow(mut vm)
+  build_decorators(mut vm)
   vm.realm.promise = new_object(mut vm, object)
   let prototype = vm.realm.promise
   let function = constructor(mut vm, "Promise", 1, .PromiseConstructor, 0, prototype)

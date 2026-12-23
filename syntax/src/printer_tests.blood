@@ -7,6 +7,7 @@ test "printing" {
     ("(-a)**b", "(-a) ** b;\n"),
     ("(a??b)||c", "(a ?? b) || c;\n"),
     ("- -a", "- -a;\n"),
+    ("@a.b@c()@(1,d)class A{@e static accessor f;@g h(){}}", "@a.b @c() @(1, d) class A {\n  @e static accessor f;\n  @g h() {}\n}\n"),
     ("import.defer(a),import.source(b)", "import.defer(a), import.source(b);\n"),
     ("(a?.b).c", "(a?.b).c;\n"),
     ("new (a().b)", "new (a().b)();\n"),

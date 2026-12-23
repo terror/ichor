@@ -1,0 +1,386 @@
+namespace ichor
+
+priv const PLAN_NEW: u8 = 0
+priv const PLAN_ADD: u8 = 1
+priv const PLAN_APPLY: u8 = 2
+priv const PLAN_DECORATOR: u8 = 3
+priv const PLAN_INITIALIZE: u8 = 5
+priv const PLAN_FINISH: u8 = 6
+priv const PLAN_PREPARE: u8 = 7
+priv const PLAN_CLASS: u8 = 8
+priv const PLAN_STORE: u8 = 9
+
+priv const ELEMENT_METHOD: i32 = 0
+priv const ELEMENT_GETTER: i32 = 1
+priv const ELEMENT_SETTER: i32 = 2
+priv const ELEMENT_FIELD: i32 = 3
+priv const ELEMENT_ACCESSOR: i32 = 4
+priv const ELEMENT_CLASS: i32 = 5
+priv const ELEMENT_STATIC: i32 = 8
+priv const ELEMENT_PRIVATE: i32 = 16
+
+priv const PLAN_FIRST: u64 = 3
+
+priv const ELEMENT_NAMES: [str; 6] = ["method", "getter", "setter", "field", "accessor", "class"]
+
+@derive(Copy)
+priv struct PlanElement {
+  kind: i32
+  is_static: bool
+  private: bool
+  decorators: Value
+  key: Value
+  value: Value
+  setter: Value
+  storage: Value
+  initializers: Value
+  extras: Value
+}
+
+priv fn plan_element(vm: Vm, plan: Value, index: u64) -> PlanElement {
+  let record = vm.heap.objects[plan.id().to_u64()].elements[index]
+  let slots: view Vec<Value> = vm.heap.objects[record.id().to_u64()].elements
+  let flags = slots[0].to_integer()
+  PlanElement {
+    kind: flags & 7,
+    is_static: flags & ELEMENT_STATIC != 0,
+    private: flags & ELEMENT_PRIVATE != 0,
+    decorators: slots[1],
+    key: slots[2],
+    value: slots[3],
+    setter: slots[4],
+    storage: slots[5],
+    initializers: slots[6],
+    extras: slots[7],
+  }
+}
+
+priv fn list_values(vm: Vm, list: Value) -> Vec<Value> { vm.heap.objects[list.id().to_u64()].elements.clone() }
+
+priv fn list_push(mut vm: Vm, list: Value, value: Value) {
+  vm.heap.allocated += 8
+  vm.heap.objects[list.id().to_u64()].elements.push(value)
+}
+
+priv fn decorator_function(mut vm: Vm, magic: u64, length: i32, inner: Value) -> Value {
+  let data = vm.heap.objects[vm.realm.decorators.id().to_u64()].data + magic
+  let prototype = vm.realm.function
+  let shape = vm.realm.function_shape
+  let slots: Vec<Value> = [Value.integer(length), Value.string(EMPTY_STRING)]
+  Value.object(vm.heap.add_object(Object { kind: .Native, prototype, shape, slots, data, inner }))
+}
+
+priv fn decorator_native(mut vm: Vm, call: Call) -> Value fails { Throw } {
+  let inner = vm.heap.objects[call.callee.id().to_u64()].inner
+  let first = argument(vm, call, 0)
+  match call.magic {
+    3 => {
+      if vm.heap.objects[inner.id().to_u64()].elements[1] != TRUE { fail type_error(mut vm, "addInitializer cannot be called after decoration has finished") }
+      if !is_callable(vm, first) { fail type_error(mut vm, "An initializer must be a function") }
+      let list = vm.heap.objects[inner.id().to_u64()].elements[0]
+      list_push(mut vm, list, first)
+      return UNDEFINED
+    }
+    4 => return get_private(mut vm, call.receiver, inner)?
+    5 => {
+      set_private(mut vm, call.receiver, inner, first)?
+      return UNDEFINED
+    }
+    _ => {}
+  }
+  if !first.is_object() { fail type_error(mut vm, "Decorator access requires an object") }
+  let private = inner.is_symbol() && vm.heap.symbols[inner.id().to_u64()].private
+  let key = to_key(mut vm, inner)?
+  match call.magic {
+    0 => if private { get_private(mut vm, first, inner)? } else { get(mut vm, first, key)? }
+    1 => {
+      let value = argument(vm, call, 1)
+      if private { set_private(mut vm, first, inner, value)? } else { set(mut vm, first, key, value, true)? }
+      UNDEFINED
+    }
+    _ => Value.boolean(if private { has_own(mut vm, first, key)? } else { has(mut vm, first, key)? })
+  }
+}
+
+priv fn build_decorators(mut vm: Vm) {
+  vm.realm.decorators = native(mut vm, "", 0, .Decorators, 0, false)
+  for magic in 1..6 {
+    vm.natives.push(NativeFunction { id: .Decorators, constructor: false, magic: magic.to_u8(), realm: vm.current })
+  }
+}
+
+priv fn add_field(mut vm: Vm, object: Value, name: str, value: Value) {
+  let key = vm.heap.name(name)
+  vm.heap.define(object.id(), key, value, DEFAULT_FLAGS)
+}
+
+priv fn decorator_context(mut vm: Vm, kind: i32, metadata: Value, state: Value) -> Value {
+  let context = plain_object(mut vm)
+  let text = vm.heap.string(ELEMENT_NAMES[kind.to_u64()])
+  add_field(mut vm, context, "kind", text)
+  let add = decorator_function(mut vm, 3, 1, state)
+  add_field(mut vm, context, "addInitializer", add)
+  add_field(mut vm, context, "metadata", metadata)
+  context
+}
+
+priv fn describe_element(mut vm: Vm, context: Value, element: PlanElement) {
+  let name = if element.private { vm.heap.symbols[element.key.id().to_u64()].description } else { element.key }
+  add_field(mut vm, context, "name", name)
+  add_field(mut vm, context, "static", Value.boolean(element.is_static))
+  add_field(mut vm, context, "private", Value.boolean(element.private))
+  let access = plain_object(mut vm)
+  if element.kind != ELEMENT_SETTER {
+    let function = decorator_function(mut vm, 0, 1, element.key)
+    add_field(mut vm, access, "get", function)
+  }
+  if element.kind >= ELEMENT_SETTER {
+    let function = decorator_function(mut vm, 1, 2, element.key)
+    add_field(mut vm, access, "set", function)
+  }
+  let function = decorator_function(mut vm, 2, 1, element.key)
+  add_field(mut vm, access, "has", function)
+  add_field(mut vm, context, "access", access)
+}
+
+priv fn call_decorator(mut vm: Vm, decorator: Value, receiver: Value, value: Value, context: Value, state: Value) -> Value fails { Throw } {
+  if !is_callable(vm, decorator) { fail type_error(mut vm, "A decorator must be a function") }
+  let result = invoke(mut vm, decorator, receiver, [value, context])?
+  vm.heap.objects[state.id().to_u64()].elements[1] = FALSE
+  result
+}
+
+priv fn accepted(mut vm: Vm, value: Value) -> bool fails { Throw } {
+  if value == UNDEFINED { return false }
+  if !is_callable(vm, value) { fail type_error(mut vm, "A decorator must return a function or undefined") }
+  true
+}
+
+priv fn accessor_part(mut vm: Vm, result: Value, name: str) -> Option<Value> fails { Throw } {
+  let value = get(mut vm, result, vm.heap.name(name))?
+  if accepted(mut vm, value)? { .Some(value) } else { .None }
+}
+
+priv fn decorate_element(mut vm: Vm, home: Value, plan: Value, index: u64, metadata: Value) fails { Throw } {
+  let element = plan_element(vm, plan, index)
+  let value = element.value
+  let setter = element.setter
+  let initializers: Vec<Value> = []
+  let decorators = list_values(vm, element.decorators)
+  let extras = if element.kind >= ELEMENT_FIELD { element.extras } else {
+    vm.heap.objects[plan.id().to_u64()].elements[if element.is_static { 1 } else { 0 }]
+  }
+  let left = decorators.len()
+  while left > 0 {
+    left -= 2
+    let state = new_array(mut vm, [extras, TRUE])
+    let context = decorator_context(mut vm, element.kind, metadata, state)
+    describe_element(mut vm, context, element)
+    let given = if element.kind == ELEMENT_FIELD { UNDEFINED } else if element.kind == ELEMENT_ACCESSOR {
+      let pair = plain_object(mut vm)
+      add_field(mut vm, pair, "get", value)
+      add_field(mut vm, pair, "set", setter)
+      pair
+    } else {
+      value
+    }
+    let result = call_decorator(mut vm, decorators[left], decorators[left + 1], given, context, state)?
+    if element.kind != ELEMENT_ACCESSOR {
+      if !accepted(mut vm, result)? { continue }
+      if element.kind == ELEMENT_FIELD { initializers.push(result) } else { value = result }
+      continue
+    }
+    if result == UNDEFINED { continue }
+    if !result.is_object() { fail type_error(mut vm, "An accessor decorator must return an object or undefined") }
+    if accessor_part(mut vm, result, "get")? is .Some(found) { value = found }
+    if accessor_part(mut vm, result, "set")? is .Some(found) { setter = found }
+    if accessor_part(mut vm, result, "init")? is .Some(found) { initializers.push(found) }
+  }
+  initializers.reverse()
+  let record = vm.heap.objects[plan.id().to_u64()].elements[index].id().to_u64()
+  vm.heap.objects[record].elements[3] = value
+  vm.heap.objects[record].elements[4] = setter
+  vm.heap.objects[element.initializers.id().to_u64()].elements = initializers
+  if element.kind == ELEMENT_FIELD || element.private && !element.is_static { return }
+  install_element(mut vm, home, plan_element(vm, plan, index))?
+}
+
+priv fn install_element(mut vm: Vm, home: Value, element: PlanElement) fails { Throw } {
+  if element.private {
+    match element.kind {
+      ELEMENT_METHOD => define_private(mut vm, home, element.key, element.value, 1)?
+      ELEMENT_GETTER => define_private(mut vm, home, element.key, element.value, 2)?
+      ELEMENT_SETTER => define_private(mut vm, home, element.key, element.value, 3)?
+      _ => {
+        define_private(mut vm, home, element.key, element.value, 2)?
+        define_private(mut vm, home, element.key, element.setter, 3)?
+      }
+    }
+    return
+  }
+  let key = to_key(mut vm, element.key)?
+  let descriptor = if element.kind == ELEMENT_METHOD {
+    Descriptor { value: .Some(element.value), flags: HIDDEN_FLAGS, mask: DEFAULT_FLAGS }
+  } else {
+    let setter = if element.kind == ELEMENT_SETTER { element.value } else { element.setter }
+    Descriptor {
+      getter: if element.kind == ELEMENT_SETTER { .None } else { .Some(element.value) },
+      setter: if element.kind == ELEMENT_GETTER { .None } else { .Some(setter) },
+      flags: CONFIGURABLE,
+      mask: ENUMERABLE | CONFIGURABLE,
+    }
+  }
+  define_or_throw(mut vm, home, key, descriptor)?
+}
+
+priv fn apply_plan(mut vm: Vm, class: Value, prototype: Value, plan: Value, decorators: Value) -> Value fails { Throw } {
+  let count = vm.heap.objects[plan.id().to_u64()].elements.len()
+  let given = list_values(vm, decorators)
+  let decorated = !given.is_empty()
+  for i in PLAN_FIRST..count {
+    if !list_values(vm, plan_element(vm, plan, i).decorators).is_empty() { decorated = true }
+  }
+  let metadata = if decorated {
+    let parent = prototype_of(mut vm, class)?
+    let parent = if parent.is_object() { get(mut vm, parent, Key.symbol(SYMBOL_METADATA))? } else { NULL }
+    new_object(mut vm, if parent.is_object() { parent } else { NULL })
+  } else {
+    UNDEFINED
+  }
+  for phase in 0..4 {
+    for i in PLAN_FIRST..count {
+      let element = plan_element(vm, plan, i)
+      let turn = (if element.kind == ELEMENT_FIELD { 2 } else { 0 }) + (if element.is_static { 0 } else { 1 })
+      if turn == phase { decorate_element(mut vm, if element.is_static { class } else { prototype }, plan, i, metadata)? }
+    }
+  }
+  let name = if raw_slot(mut vm, class.id(), vm.names.name) is .Some(slot) && slot.value.is_string() && slot.value != Value.string(EMPTY_STRING) { slot.value } else { UNDEFINED }
+  let result = class
+  let extras = vm.heap.objects[plan.id().to_u64()].elements[2]
+  let left = given.len()
+  while left > 0 {
+    left -= 2
+    let state = new_array(mut vm, [extras, TRUE])
+    let context = decorator_context(mut vm, ELEMENT_CLASS, metadata, state)
+    add_field(mut vm, context, "name", name)
+    let replaced = call_decorator(mut vm, given[left], given[left + 1], result, context, state)?
+    if accepted(mut vm, replaced)? { result = replaced }
+  }
+  if decorated {
+    let descriptor = Descriptor { value: .Some(metadata), flags: DEFAULT_FLAGS, mask: DEFAULT_FLAGS }
+    define_or_throw(mut vm, result, Key.symbol(SYMBOL_METADATA), descriptor)?
+  }
+  result
+}
+
+priv fn run_extras(mut vm: Vm, list: Value, receiver: Value) fails { Throw } {
+  for function in list_values(vm, list) { let _ = invoke(mut vm, function, receiver, [])? }
+}
+
+priv fn prepare_instance(mut vm: Vm, receiver: Value, plan: Value, is_static: bool) fails { Throw } {
+  let elements = list_values(vm, plan)
+  if !is_static {
+    for i in PLAN_FIRST..elements.len() {
+      let element = plan_element(vm, plan, i)
+      if element.private && !element.is_static && element.kind != ELEMENT_FIELD { install_element(mut vm, receiver, element)? }
+    }
+  }
+  let slot: u64 = if is_static { 1 } else { 0 }
+  run_extras(mut vm, elements[slot], receiver)?
+}
+
+priv fn decorate(mut vm: Vm, action: u8, a: u64, b: u64, c: u64, index: u64) fails { Throw } {
+  match action {
+    PLAN_NEW => {
+      let lists: Vec<Value> = []
+      for _ in 0..PLAN_FIRST { lists.push(new_array(mut vm, [])) }
+      vm.stack[a] = new_array(mut vm, move lists)
+    }
+    PLAN_ADD => {
+      let flags = vm.stack[b]
+      let key = vm.stack[b + 2]
+      let storage = vm.stack[b + 4]
+      let accessor = flags.to_integer() & 7 == ELEMENT_ACCESSOR
+      let value = if accessor { decorator_function(mut vm, 4, 0, storage) } else { vm.stack[b + 3] }
+      let setter = if accessor { decorator_function(mut vm, 5, 1, storage) } else { UNDEFINED }
+      if accessor {
+        name_function(mut vm, value, key, 1)
+        name_function(mut vm, setter, key, 2)
+      }
+      let initializers = new_array(mut vm, [])
+      let extras = new_array(mut vm, [])
+      let record = new_array(mut vm, [flags, vm.stack[b + 1], key, value, setter, storage, initializers, extras])
+      list_push(mut vm, vm.stack[a], record)
+    }
+    PLAN_APPLY => vm.stack[a] = apply_plan(mut vm, vm.stack[a], vm.stack[a + 1], vm.stack[b], vm.stack[c])?
+    PLAN_DECORATOR => {
+      let list = vm.stack[a]
+      list_push(mut vm, list, vm.stack[b])
+      list_push(mut vm, list, vm.stack[b + 1])
+    }
+    PLAN_INITIALIZE => {
+      let receiver = vm.stack[a]
+      let element = plan_element(vm, vm.stack[a + 1], index)
+      for function in list_values(vm, element.initializers) { vm.stack[a + 2] = invoke(mut vm, function, receiver, [vm.stack[a + 2]])? }
+    }
+    PLAN_STORE => {
+      let element = plan_element(vm, vm.stack[a + 1], index)
+      define_private(mut vm, vm.stack[a], element.storage, vm.stack[a + 2], 0)?
+    }
+    PLAN_FINISH => {
+      let element = plan_element(vm, vm.stack[a + 1], index)
+      run_extras(mut vm, element.extras, vm.stack[a])?
+    }
+    PLAN_PREPARE => prepare_instance(mut vm, vm.stack[a], vm.stack[a + 1], index == 1)?
+    _ => {
+      let list = vm.heap.objects[vm.stack[b].id().to_u64()].elements[2]
+      run_extras(mut vm, list, vm.stack[a])?
+    }
+  }
+}
+
+priv fn is_planned(c: Compiler, body: ichor.syntax.Node) -> bool {
+  if body.b != 0 { return true }
+  for i in 0..count(c, body.a) {
+    let element = node(c, item(c, body.a, i))
+    if element.kind == .Field && element.has(ichor.syntax.FLAG_ACCESSOR) { return true }
+    if (element.kind == .Field || element.kind == .Method) && element.c != 0 { return true }
+  }
+  false
+}
+
+priv fn decorator_list(mut c: Compiler, list: u32, target: u16) fails { CompileError } {
+  emit(mut c, .NewArray, target, 0, 0)
+  for i in 0..count(c, list) {
+    let top = mark(c)
+    let pair = allocate_many(mut c, 2)
+    let decorator = node(c, item(c, list, i))
+    c.position = decorator.span.start
+    callee(mut c, decorator.a, pair)?
+    let _ = emit_full(mut c, .Decorate, PLAN_DECORATOR, target, pair, 0)
+    release(mut c, top)
+  }
+}
+
+priv fn plan_member(mut c: Compiler, element: ichor.syntax.Node, plan: u16) -> u32 fails { CompileError } {
+  let top = mark(c)
+  let base = allocate_many(mut c, 5)
+  let accessor = element.has(ichor.syntax.FLAG_ACCESSOR) && element.kind == .Field
+  let private = node(c, element.a).kind == .PrivateName
+  let kind = if accessor { ELEMENT_ACCESSOR } else if element.kind == .Field { ELEMENT_FIELD } else if element.op == .Get { ELEMENT_GETTER } else if element.op == .Set { ELEMENT_SETTER } else { ELEMENT_METHOD }
+  let placement = if element.has(ichor.syntax.FLAG_STATIC) { ELEMENT_STATIC } else { 0 }
+  let hidden = if private { ELEMENT_PRIVATE } else { 0 }
+  load_constant(mut c, base, Value.integer(kind | placement | hidden))
+  decorator_list(mut c, element.c, base + 1)?
+  if private { load_private(mut c, node(c, element.a).a, base + 2) } else { property_key(mut c, element, base + 2)? }
+  if element.kind == .Method { method_closure(mut c, element, base + 2, base + 3)? }
+  if accessor {
+    let description = constant_text(mut c, "accessor storage")
+    emit(mut c, .NewPrivateName, base + 4, description, 0)
+  }
+  let _ = emit_full(mut c, .Decorate, PLAN_ADD, plan, base, 0)
+  let variable = if element.kind == .Field && element.has(ichor.syntax.FLAG_COMPUTED) { new_captured(mut c) } else { 0 }
+  if variable != 0 { store_variable(mut c, variable, base + 2) }
+  release(mut c, top)
+  variable
+}
