@@ -6,6 +6,7 @@ pub shareable service Machine {
   fn install(address: u64, code: [u8])
   fn objects_at(objects: [Object]) -> u64
   fn bytes_at(bytes: [u8]) -> u64
+  fn units_at(units: [u16]) -> u64
   fn caches_at(caches: [Cache]) -> u64
   fn closures_at(closures: [Closure]) -> u64
   fn targets_at(targets: [Target]) -> u64
@@ -22,6 +23,7 @@ pub layer Interpreted: Machine {
   fn install(address: u64, code: [u8]) {}
   fn objects_at(objects: [Object]) -> u64 { 0 }
   fn bytes_at(bytes: [u8]) -> u64 { 0 }
+  fn units_at(units: [u16]) -> u64 { 0 }
   fn caches_at(caches: [Cache]) -> u64 { 0 }
   fn closures_at(closures: [Closure]) -> u64 { 0 }
   fn targets_at(targets: [Target]) -> u64 { 0 }
@@ -86,8 +88,15 @@ priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
   vm.context.constructor = vm.realm.constructor_shape.to_u64()
   vm.context.arguments = vm.arguments_shape.to_u64()
   vm.context.values = vm.realm.array_values
+  vm.context.string = vm.realm.string
+  vm.context.elemental = if has_plain_elements(vm) { 1 } else { 0 }
   while vm.windows.len() < vm.views.len() { vm.windows.push(Window {}) }
-  let size = vm.caches.len() + vm.addresses.len() + vm.targets.len() + vm.windows.len() + vm.spare.len()
+  while vm.routes.len() < vm.natives.len() {
+    let routine = routine_of(vm.natives[vm.routes.len()])
+    let address = if vm.natives[vm.routes.len()].id == .FunctionCall { FORWARDS } else if routine < vm.routines.len() { vm.routines[routine] } else { 0 }
+    vm.routes.push(address)
+  }
+  let size = vm.routes.len() + vm.caches.len() + vm.addresses.len() + vm.targets.len() + vm.windows.len() + vm.spare.len()
   if size != vm.located || vm.heap.is_crowded() || vm.closures.len() > RESERVED_CLOSURES {
     vm.located = size
     locate_tables(mut vm)
@@ -99,6 +108,7 @@ priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
   vm.fuel = vm.context.fuel
   let i = vm.program.instructions[vm.context.pc]
   if i.op == .New || i.op == .NewObject || i.op == .NewArray || i.op == .NewCell || i.op == .WrapCell || i.op == .CopyCell || i.op == .Arguments { restock(mut vm) }
+  if i.op == .Call || i.op == .GetIndex { place_text(mut vm, vm.stack[vm.frames.list[index].base.to_u64() + i.b.to_u64() + (if i.op == .Call { 1 } else { 0 })]) }
   if i.op == .GetIndex || i.op == .SetIndex { open_window(mut vm, vm.stack[vm.frames.list[index].base.to_u64() + (if i.op == .GetIndex { i.b } else { i.a }).to_u64()]) }
   1
 }
@@ -111,6 +121,8 @@ priv fn locate_tables(mut vm: Vm) needs { Machine } {
   vm.context.targets = Machine.targets_at(vm.targets)
   vm.context.addresses = Machine.addresses_at(vm.addresses)
   vm.context.lengths = Machine.words_at(vm.heap.lengths)
+  vm.context.places = Machine.addresses_at(vm.heap.places)
+  vm.context.routes = Machine.addresses_at(vm.routes)
   vm.context.stubs = Machine.stubs_at(vm.stubs)
   vm.context.windows = Machine.windows_at(vm.windows)
   vm.context.spare = Machine.words_at(vm.spare)
@@ -144,6 +156,13 @@ priv fn restock_blocks(mut vm: Vm, class: u8, left: u64) -> u64 {
   SPARE_BLOCKS.to_u64()
 }
 
+priv fn place_text(mut vm: Vm, value: Value) needs { Machine } {
+  if !value.is_string() { return }
+  let id = value.id().to_u64()
+  if vm.heap.places[id] != 0 || vm.heap.lengths[id] == 0 || vm.heap.strings[id].left != 0 { return }
+  vm.heap.places[id] = if vm.heap.strings[id].units.is_empty() { Machine.bytes_at(vm.heap.strings[id].bytes) } else { Machine.units_at(vm.heap.strings[id].units) | 1 << 63 }
+}
+
 priv fn open_window(mut vm: Vm, value: Value) needs { Machine } {
   if kind_of(vm, value) != .TypedArray { return }
   let data = vm.heap.objects[value.id().to_u64()].data
@@ -167,8 +186,15 @@ priv fn install_machine_code(mut vm: Vm, code: u64) needs { Machine } {
     let bytes = trampoline()
     Machine.install(vm.code_start, bytes)
     vm.code_used = bytes.len()
+    if build_routines() is .Some(routines) {
+      let start = vm.code_start + vm.code_used
+      Machine.install(start, routines.code)
+      vm.code_used += routines.code.len()
+      for entry in routines.entries { vm.routines.push(start + entry.to_u64()) }
+      vm.context.character = vm.routines[ROUTINE_CHARACTER]
+    }
   }
-  if build_machine_code(vm.program, code, vm.names.length) is .Some(translation) {
+  if build_machine_code(vm.program, code, vm.names.length, vm.names.call) is .Some(translation) {
     if vm.code_used + translation.code.len() > CODE_BYTES { return }
     let start = vm.code_start + vm.code_used
     Machine.install(start, translation.code)
@@ -196,6 +222,8 @@ pub fn Vm.release_code(mut vm: Vm) needs { Machine } {
   vm.code_start = 0
   vm.addresses.clear()
   vm.targets.clear()
+  vm.routes.clear()
+  vm.routines.clear()
 }
 
 pub fn Vm.advance(mut vm: Vm, budget: u64) -> Status { provide { Machine = Interpreted } { vm.advance_compiled(budget) } }

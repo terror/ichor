@@ -6,6 +6,7 @@ pub shareable extern service Memory {
   fn copy(target: u64, source: [u8]) -> u64 = "memcpy";
   fn objects_at(objects: [ichor.Object], count: u64) -> u64 = "memset";
   fn bytes_at(bytes: [u8], count: u64) -> u64 = "memset";
+  fn units_at(units: [u16], count: u64) -> u64 = "memset";
   fn caches_at(caches: [ichor.Cache], count: u64) -> u64 = "memset";
   fn closures_at(closures: [ichor.Closure], count: u64) -> u64 = "memset";
   fn targets_at(targets: [ichor.Target], count: u64) -> u64 = "memset";
@@ -47,6 +48,7 @@ pub layer Native: ichor.Machine needs { Code, Memory } {
   }
   fn objects_at(objects: [ichor.Object]) -> u64 { Memory.objects_at(objects, 0) }
   fn bytes_at(bytes: [u8]) -> u64 { Memory.bytes_at(bytes, 0) }
+  fn units_at(units: [u16]) -> u64 { Memory.units_at(units, 0) }
   fn caches_at(caches: [ichor.Cache]) -> u64 { Memory.caches_at(caches, 0) }
   fn closures_at(closures: [ichor.Closure]) -> u64 { Memory.closures_at(closures, 0) }
   fn targets_at(targets: [ichor.Target]) -> u64 { Memory.targets_at(targets, 0) }

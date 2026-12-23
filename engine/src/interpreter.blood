@@ -1066,8 +1066,9 @@ priv fn stub_index(shape: u32, key: Key) -> u64 { ((shape ^ key.id() << 3 ^ key.
 priv fn fits(vm: Vm, id: u64, cache: Cache) -> bool { cache.epoch == vm.heap.epoch && vm.heap.objects[id].prototype == cache.prototype && vm.heap.objects[id].kind == cache.kind }
 
 priv fn get_cached(mut vm: Vm, object: Value, key: Key, pc: u64) -> Value fails { Throw } {
-  if object.is_object() {
-    let id = object.id().to_u64()
+  let source = if object.is_string() && key != vm.names.length && !key.is_index() { vm.realm.string } else { object }
+  if source.is_object() {
+    let id = source.id().to_u64()
     let stub = vm.stubs[stub_index(vm.heap.objects[id].shape, key)]
     if stub.key == key && stub.cache.shape == vm.heap.objects[id].shape && stub.cache.holder != LEXICAL {
       if stub.cache.holder == 0 {
@@ -1220,7 +1221,10 @@ priv fn derived_result(mut vm: Vm, value: Value, receiver: Value) -> Value fails
 }
 
 priv fn has_plain_prototype(vm: Vm, id: u64) -> bool {
-  if vm.heap.objects[id].prototype != vm.realm.array { return false }
+  vm.heap.objects[id].prototype == vm.realm.array && has_plain_elements(vm)
+}
+
+priv fn has_plain_elements(vm: Vm) -> bool {
   let parent = vm.realm.array.id().to_u64()
   let root = vm.realm.object.id().to_u64()
   !vm.heap.objects[parent].indexed && vm.heap.element_count(parent) == 0 && !vm.heap.objects[root].indexed && vm.heap.element_count(root) == 0

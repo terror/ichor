@@ -81,6 +81,7 @@ pub struct Heap {
   pub objects: Vec<Object>
   pub strings: Vec<Text>
   pub lengths: Vec<u32> = [0, 0]
+  pub places: Vec<u64> = [0, 0]
   pub symbols: Vec<Symbol>
   pub cells: Vec<Value>
   priv slots: Vec<Value> = [UNDEFINED, UNDEFINED]
@@ -171,6 +172,7 @@ pub fn Heap.new() -> Heap {
   for byte in 0u16..256 {
     heap.strings.push(Text { length: 1, bytes: [byte.to_u8()], units: [] })
     heap.lengths.push(1)
+    heap.places.push(0)
     let _ = heap.intern(Value.string(FIRST_SINGLE + byte.to_u32()))
   }
   heap
@@ -184,6 +186,7 @@ pub fn Heap.reserve(mut heap: Heap) {
   heap.objects.reserve(RESERVED_OBJECTS)
   heap.cell_ages.reserve(RESERVED_CELLS)
   heap.lengths.reserve(RESERVED_STRINGS)
+  heap.places.reserve(RESERVED_STRINGS)
 }
 
 pub fn Heap.empty() -> Heap {
@@ -434,6 +437,7 @@ pub fn Heap.free_string(mut heap: Heap, id: u32) -> u64 {
   let size = text_size(heap.strings[id.to_u64()])
   if heap.strings[id.to_u64()].interned { heap.forget_name(id) }
   heap.strings[id.to_u64()] = Text { length: 0, bytes: [], units: [] }
+  heap.places[id.to_u64()] = 0
   heap.free_strings.push(id)
   size
 }
