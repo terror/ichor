@@ -54,7 +54,11 @@ export function ComparePage({ results }: { results: Results }) {
             </a>{' '}
             is the test suite of the JavaScript standard. It covers features
             that an engine may not have shipped yet, and those count as failures
-            here.
+            here. Results for the other engines come from{' '}
+            <a href='https://test262.fyi' className={LINK}>
+              test262.fyi
+            </a>
+            , which runs the suite every day. Ichor&apos;s come from its own CI.
           </>
         }
       >
@@ -107,16 +111,11 @@ export function ComparePage({ results }: { results: Results }) {
         title='Check it yourself'
         text={
           engines.length === 0
-            ? 'Run the same tests in a copy of the repository. Other engines are given by name and command.'
-            : `Measured on ${describeDate(measured)} on ${machine}. Run the same tests in a copy of the repository. Other engines are given by name and command.`
+            ? 'Run the same tests in a copy of the repository.'
+            : `Measured on ${describeDate(measured)}${engines.some(({ octane }) => octane !== null) ? `, speed on ${machine}` : ''}. Run the same tests in a copy of the repository. The second command downloads the other engines and needs a Mac with Apple silicon.`
         }
       >
-        <Commands
-          lines={[
-            'just conformance',
-            "just benchmark 'v8=node' 'v8-jitless=node --jitless'",
-          ]}
-        />
+        <Commands lines={['just conformance', 'just benchmark-engines']} />
         {engines.length > 0 && (
           <ul
             aria-label='Versions'

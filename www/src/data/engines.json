@@ -1,5 +1,186 @@
 {
-  "measured": "",
-  "machine": "",
-  "engines": []
+  "measured": "2026-12-23",
+  "machine": "-",
+  "engines": [
+    {
+      "id": "ichor",
+      "name": "Ichor",
+      "version": "8417e20",
+      "mode": "jit",
+      "test262": {
+        "passed": 54111,
+        "total": 54111,
+        "revision": "3bdf15a"
+      },
+      "octane": null
+    },
+    {
+      "id": "boa-test262",
+      "name": "Boa",
+      "version": "b893192",
+      "mode": "interpreter",
+      "test262": {
+        "passed": 51626,
+        "total": 54111,
+        "revision": "3bdf15a"
+      },
+      "octane": null
+    },
+    {
+      "id": "jsc-test262",
+      "name": "JavaScriptCore",
+      "version": "330640",
+      "mode": "interpreter",
+      "test262": {
+        "passed": 53430,
+        "total": 54111,
+        "revision": "3bdf15a"
+      },
+      "octane": null
+    },
+    {
+      "id": "jsc_exp-test262",
+      "name": "JavaScriptCore, experimental features on",
+      "version": "330640",
+      "mode": "interpreter",
+      "test262": {
+        "passed": 53524,
+        "total": 54111,
+        "revision": "3bdf15a"
+      },
+      "octane": null
+    },
+    {
+      "id": "kiesel-test262",
+      "name": "Kiesel",
+      "version": "0.5.0-dev.55+fe04b0e2f",
+      "mode": "interpreter",
+      "test262": {
+        "passed": 51250,
+        "total": 54111,
+        "revision": "3bdf15a"
+      },
+      "octane": null
+    },
+    {
+      "id": "njs-test262",
+      "name": "njs",
+      "version": "e13bf96",
+      "mode": "interpreter",
+      "test262": {
+        "passed": 19111,
+        "total": 54111,
+        "revision": "3bdf15a"
+      },
+      "octane": null
+    },
+    {
+      "id": "nova-test262",
+      "name": "Nova",
+      "version": "726b174",
+      "mode": "interpreter",
+      "test262": {
+        "passed": 41543,
+        "total": 54111,
+        "revision": "3bdf15a"
+      },
+      "octane": null
+    },
+    {
+      "id": "porffor-test262",
+      "name": "Porffor",
+      "version": "alpha 28",
+      "mode": "interpreter",
+      "test262": {
+        "passed": 51699,
+        "total": 54111,
+        "revision": "3bdf15a"
+      },
+      "octane": null
+    },
+    {
+      "id": "qjs-test262",
+      "name": "QuickJS",
+      "version": "6daaa0f",
+      "mode": "interpreter",
+      "test262": {
+        "passed": 53488,
+        "total": 54111,
+        "revision": "3bdf15a"
+      },
+      "octane": null
+    },
+    {
+      "id": "qjs_ng-test262",
+      "name": "QuickJS-ng",
+      "version": "664effe",
+      "mode": "interpreter",
+      "test262": {
+        "passed": 45130,
+        "total": 54111,
+        "revision": "3bdf15a"
+      },
+      "octane": null
+    },
+    {
+      "id": "sm-test262",
+      "name": "SpiderMonkey",
+      "version": "164.0a1",
+      "mode": "interpreter",
+      "test262": {
+        "passed": 53280,
+        "total": 54111,
+        "revision": "3bdf15a"
+      },
+      "octane": null
+    },
+    {
+      "id": "sm_exp-test262",
+      "name": "SpiderMonkey, experimental features on",
+      "version": "164.0a1",
+      "mode": "interpreter",
+      "test262": {
+        "passed": 53504,
+        "total": 54111,
+        "revision": "3bdf15a"
+      },
+      "octane": null
+    },
+    {
+      "id": "v8-test262",
+      "name": "V8",
+      "version": "16.2.74",
+      "mode": "interpreter",
+      "test262": {
+        "passed": 52829,
+        "total": 54111,
+        "revision": "3bdf15a"
+      },
+      "octane": null
+    },
+    {
+      "id": "v8_exp-test262",
+      "name": "V8, experimental features on",
+      "version": "16.2.74",
+      "mode": "interpreter",
+      "test262": {
+        "passed": 53345,
+        "total": 54111,
+        "revision": "3bdf15a"
+      },
+      "octane": null
+    },
+    {
+      "id": "xs-test262",
+      "name": "XS",
+      "version": "5ecb509",
+      "mode": "interpreter",
+      "test262": {
+        "passed": 44002,
+        "total": 54111,
+        "revision": "3bdf15a"
+      },
+      "octane": null
+    }
+  ]
 }

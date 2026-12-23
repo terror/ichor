@@ -6,7 +6,7 @@ export type Engine = {
   version: string;
   mode: Mode;
   test262: { passed: number; total: number; revision: string } | null;
-  octane: { overall: number; tests: Record<string, number> } | null;
+  octane: { overall?: number; tests: Record<string, number> } | null;
 };
 
 export type Results = { measured: string; machine: string; engines: Engine[] };

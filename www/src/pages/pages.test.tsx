@@ -133,7 +133,7 @@ test('the comparison page groups engines and leaves gaps', async () => {
     'Ichor places 2 of 2 overall. Bar scores 2.5× as high.'
   );
 
-  expect(host.textContent).toContain('Measured on January 2, 2000 on foo.');
+  expect(host.textContent).toContain('Measured on January 2, 2000, speed on foo.');
 });
 
 test('the comparison page renders without results', async () => {

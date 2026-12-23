@@ -54,7 +54,7 @@ const CHECKS: [string, string][] = [
   ],
   [
     'Other engines',
-    'Random calls to built-in functions run in Ichor and in V8. When the answers differ, the text of the standard decides.',
+    'Random calls to built-in functions run in Ichor, V8 and JavaScriptCore. When the answers differ, the text of the standard decides.',
   ],
   [
     'Tests written by the standard',
@@ -127,9 +127,8 @@ export function Home() {
         <Anatomy module={module} />
         <Label>From text to machine code</Label>
         <p className='text-ink-2 mb-6 max-w-[620px] text-[15px] leading-[1.65]'>
-          All of it is written in Blood. Machine code needs a Mac with Apple
-          silicon for now. Everywhere else, this page included, Ichor
-          interprets.
+          All of it is written in Blood. Machine code runs on ARM64, on macOS
+          and Linux. Everywhere else, this page included, Ichor interprets.
         </p>
         <Points items={STAGES} />
         <Label>Hidden classes</Label>
