@@ -303,6 +303,14 @@ pub linear struct Vm {
   priv windows: Vec<Window> = []
   priv spare: Vec<u32> = []
   priv located: u64 = 0
+  priv sights: Vec<Sight> = []
+  priv tiers: Vec<Tier> = []
+  priv heads: Map<u32, Vec<u8>> = Map.new()
+  priv originals: Vec<Vec<u64>> = []
+  priv subject: u64 = 0
+  priv watching: u32 = 0
+  priv struck: bool = false
+  priv blamed: bool = false
   priv absent: u32 = 0
   priv located_realm: u32 = 0
   priv routes: Vec<u64> = []

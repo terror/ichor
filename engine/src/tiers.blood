@@ -1,0 +1,150 @@
+namespace ichor
+
+priv const STRUCK: u64 = 1 << 32
+priv const TURNED: u64 = 1 << 33
+priv const EXIT_PC: u64 = 0xffff_ffff
+
+priv const SAMPLE: u64 = 1500
+priv const WARM: u32 = 3
+priv const WATCHED: u32 = 3000
+priv const STRIKES: u32 = 24
+priv const MOST_ATTEMPTS: u32 = 10
+
+@derive(Copy)
+priv struct Patch {
+  pc: u64
+  original: u64
+  branch: bool
+}
+
+priv struct Tier {
+  samples: u32 = 0
+  attempts: u32 = 0
+  strikes: u32 = 0
+  optimized: bool = false
+  patches: Vec<Patch> = []
+}
+
+priv fn mask_of(value: Value) -> u8 { if value.is_integer() { SAW_INTEGER } else if value.is_number() { SAW_DOUBLE } else if value.is_object() { SAW_OBJECT } else { SAW_OTHER } }
+
+priv fn site_of(vm: Vm, value: Value, access: bool) -> u8 {
+  if !value.is_object() { return SITE_MIXED }
+  let id = value.id().to_u64()
+  match vm.heap.objects[id].kind {
+    .TypedArray => 1 + element_index(vm.views[vm.heap.objects[id].data].element).to_u8()
+    .Array => if access && vm.heap.objects[id].indexed { SITE_MIXED } else { SITE_LIST }
+    _ => if access && vm.heap.objects[id].indexed { SITE_MIXED } else { SITE_RECORD }
+  }
+}
+
+priv fn note(mut vm: Vm) -> u64 {
+  let index = vm.frames.len() - 1
+  let pc = vm.frames.list[index].pc.to_u64()
+  let base = vm.frames.list[index].base.to_u64()
+  let i = vm.program.instructions[pc]
+  let a = base + i.a.to_u64()
+  let b = base + i.b.to_u64()
+  let c = base + i.c.to_u64()
+  if vm.heads.get_view(pc.to_u32()) is .Some(hints) {
+    let hints: Vec<u8> = Vec.from_fn(hints.len(), |place| hints[place] | mask_of(vm.stack[base + place]))
+    vm.heads.insert(pc.to_u32(), hints)
+  }
+  let sight = vm.sights[pc]
+  let (left, right, site) = match i.op {
+    .GetIndex => (mask_of(vm.stack[c]), 0u8, site_of(vm, vm.stack[b], true))
+    .SetIndex => (mask_of(vm.stack[b]), mask_of(vm.stack[c]), if grows(vm, vm.stack[a], vm.stack[b]) { SITE_MIXED } else { site_of(vm, vm.stack[a], true) })
+    .GetProperty => (0u8, 0u8, site_of(vm, vm.stack[b], false))
+    .SetProperty => (0u8, mask_of(vm.stack[c]), site_of(vm, vm.stack[a], false))
+    .Add | .Subtract | .Multiply | .Divide | .Remainder | .ShiftLeft | .ShiftRight | .ShiftRightUnsigned | .BitAnd | .BitOr | .BitXor | .Equal | .NotEqual | .StrictEqual | .StrictNotEqual | .Less | .LessEqual | .Greater | .GreaterEqual => (mask_of(vm.stack[b]), mask_of(vm.stack[c]), 0u8)
+    .Move | .AddInteger | .SubtractInteger | .BitAndInteger | .BitOrInteger | .ShiftLeftInteger | .ShiftRightInteger | .ShiftRightUnsignedInteger | .Increment | .Decrement | .Negate | .ToNumeric | .ToNumber | .BitNot => (mask_of(vm.stack[b]), 0u8, 0u8)
+    .JumpTrue | .JumpFalse => (mask_of(vm.stack[a]), 0u8, 0u8)
+    _ => if is_test(i.op) { (mask_of(vm.stack[a]), if takes_integer(i.op) { 0u8 } else { mask_of(vm.stack[b]) }, 0u8) } else { (0u8, 0u8, 0u8) }
+  }
+  let site = if sight.site == 0 || sight.site == site { site } else { SITE_MIXED }
+  vm.sights[pc] = Sight { result: sight.result | SEEN, left: sight.left | left, right: sight.right | right, site }
+  pc
+}
+
+priv fn grows(vm: Vm, object: Value, key: Value) -> bool { object.is_object() && key.is_integer() && key.to_integer() >= 0 && kind_of(vm, object) == .Array && key.to_integer().to_u64() >= vm.heap.element_count(object.id().to_u64()) }
+
+priv fn note_result(mut vm: Vm, pc: u64, index: u64) {
+  if vm.frames.len() != index + 1 || !writes(vm.program.instructions[pc]) { return }
+  let i = vm.program.instructions[pc]
+  if i.op == .Call || i.op == .New { return }
+  vm.sights[pc].result |= mask_of(vm.stack[vm.frames.list[index].base.to_u64() + i.a.to_u64()])
+}
+
+priv fn same_sight(a: Sight, b: Sight) -> bool { a.result == b.result && a.left == b.left && a.right == b.right && a.site == b.site }
+
+priv fn prepare_sights(mut vm: Vm) {
+  while vm.sights.len() < vm.program.instructions.len() { vm.sights.push(Sight {}) }
+  while vm.tiers.len() < vm.program.codes.len() { vm.tiers.push(Tier {}) }
+}
+
+priv fn watch(mut vm: Vm, code: u64) {
+  prepare_sights(mut vm)
+  vm.subject = code
+  vm.watching = if vm.eager { 200 } else { WATCHED }
+  let first = vm.program.codes[code].entry.to_u64()
+  let end = first + vm.program.codes[code].size.to_u64()
+  let registers = vm.program.codes[code].registers.to_u64()
+  for pc in first..end {
+    let i = vm.program.instructions[pc]
+    if relocates(i.op) && i.target() <= pc && !vm.heads.contains(i.target().to_u32()) { vm.heads.insert(i.target().to_u32(), Vec.filled(registers, 0u8)) }
+  }
+}
+
+priv fn sample(mut vm: Vm, code: u64) {
+  prepare_sights(mut vm)
+  if vm.tiers[code].optimized || vm.tiers[code].attempts >= MOST_ATTEMPTS { return }
+  vm.tiers[code].samples += 1
+  if vm.tiers[code].samples >= (if vm.eager { 1 } else { WARM }) {
+    vm.tiers[code].samples = 0
+    watch(mut vm, code)
+  }
+}
+
+priv fn strike(mut vm: Vm, code: u64) needs { Machine } {
+  prepare_sights(mut vm)
+  vm.tiers[code].strikes += 1
+  if vm.tiers[code].strikes < (if vm.eager { 2 } else { STRIKES }) { return }
+  if vm.tiers[code].optimized { discard(mut vm, code) }
+  if vm.tiers[code].attempts < MOST_ATTEMPTS { watch(mut vm, code) }
+}
+
+priv fn word_bytes(word: u32) -> [u8; 4] { [(word & 0xff).to_u8(), (word >> 8 & 0xff).to_u8(), (word >> 16 & 0xff).to_u8(), (word >> 24).to_u8()] }
+
+priv fn discard(mut vm: Vm, code: u64) needs { Machine } {
+  for patch in vm.tiers[code].patches {
+    if patch.branch { Machine.install(patch.original, word_bytes(NOTHING)) } else { vm.addresses[patch.pc] = patch.original }
+  }
+  vm.tiers[code].patches.clear()
+  vm.tiers[code].optimized = false
+}
+
+priv fn promote(mut vm: Vm, code: u64) needs { Machine } {
+  vm.watching = 0
+  if code >= vm.originals.len() || vm.originals[code].is_empty() || vm.tiers[code].optimized { return }
+  vm.tiers[code].attempts += 1
+  vm.tiers[code].strikes = 0
+  let start = vm.code_start + vm.code_used
+  let first = vm.program.codes[code].entry.to_u64()
+  if optimize(vm, code, start) is .Some(optimized) {
+    if vm.code_used + optimized.code.len() > CODE_BYTES { return }
+    Machine.install(start, optimized.code)
+    vm.code_used += optimized.code.len()
+    let patches: Vec<Patch> = []
+    for landing in optimized.landings {
+      if landing.pc - first >= vm.originals[code].len() { continue }
+      patches.push(Patch { pc: landing.pc, original: vm.originals[code][landing.pc - first], branch: false })
+      vm.addresses[landing.pc] = start + landing.offset
+    }
+    for head in optimized.heads {
+      let original = vm.originals[code][head.pc - first]
+      Machine.install(original, word_bytes(0x1400_0000 | ((start + head.offset).wrapping_sub(original) >> 2 & 0x3ff_ffff).to_u32()))
+      patches.push(Patch { pc: head.pc, original, branch: true })
+    }
+    vm.tiers[code].patches = patches
+    vm.tiers[code].optimized = true
+  }
+}

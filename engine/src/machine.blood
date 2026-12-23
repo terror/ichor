@@ -48,8 +48,8 @@ priv fn drive(mut vm: Vm, pending: bool) -> Signal needs { Machine } fails { Thr
     pending = false
     let signal: Option<Signal> = try {
       if vm.compiles && vm.heap.allocated >= vm.heap.threshold && checkpoint(mut vm)? { .Some(.Paused) } else {
-        let steps = if vm.compiles { run_machine_code(mut vm) } else { ENDLESS }
-        .Some(execute(mut vm, steps)?)
+        let steps = if !vm.compiles { ENDLESS } else if vm.watching > 0 { 1 } else { run_machine_code(mut vm) }
+        if vm.watching > 0 || vm.struck { .Some(observe(mut vm)?) } else { .Some(execute(mut vm, steps)?) }
       }
     } catch { Throw {} => .None }
     if signal is .Some(signal) {
@@ -59,6 +59,26 @@ priv fn drive(mut vm: Vm, pending: bool) -> Signal needs { Machine } fails { Thr
     pending = true
   }
   .Done
+}
+
+priv fn observe(mut vm: Vm) -> Signal needs { Machine } fails { Throw } {
+  let struck = vm.struck
+  let blamed = vm.blamed
+  vm.struck = false
+  if vm.watching > 0 {
+    vm.watching -= 1
+    if vm.watching == 0 { promote(mut vm, vm.subject) }
+  }
+  prepare_sights(mut vm)
+  let index = vm.frames.len() - 1
+  let old = vm.sights[vm.frames.list[index].pc.to_u64()]
+  let pc = note(mut vm)
+  let signal = execute(mut vm, 1)?
+  if signal == .Stepped {
+    note_result(mut vm, pc, index)
+    if struck && blamed && same_sight(old, vm.sights[pc]) { vm.sights[pc].site = SITE_MIXED }
+  }
+  signal
 }
 
 priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
@@ -76,7 +96,8 @@ priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
     for _ in 0..std.num.min(vm.frames.list.len(), MAX_FRAMES - vm.frames.list.len()) { vm.frames.list.push(Frame {}) }
   }
   vm.context.base = vm.frames.list[index].base.to_u64()
-  vm.context.fuel = vm.fuel
+  let ration = std.num.min(vm.fuel, if vm.eager { 16 } else { SAMPLE })
+  vm.context.fuel = ration
   vm.context.epoch = vm.heap.epoch
   vm.context.color = vm.heap.color.to_u64()
   vm.context.undetectable = vm.undetectable
@@ -107,9 +128,17 @@ priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
   Machine.run(vm.code_start, mut vm.context, mut vm.stack, mut vm.heap.slots, mut vm.frames.list, mut vm.heap.cells)
   let index = vm.context.record
   vm.frames.count = index + 1
+  let struck = vm.context.pc & (STRUCK | TURNED) != 0
+  vm.blamed = vm.context.pc & STRUCK != 0
+  vm.context.pc = vm.context.pc & EXIT_PC
   vm.frames.list[index].pc = vm.context.pc.to_u32()
-  vm.fuel = vm.context.fuel
+  vm.fuel -= ration - vm.context.fuel
   let i = vm.program.instructions[vm.context.pc]
+  let code = vm.frames.list[index].code.to_u64()
+  if struck {
+    vm.struck = true
+    strike(mut vm, code)
+  } else if vm.context.fuel <= 1 && vm.fuel > 1 { sample(mut vm, code) }
   if i.op == .New || i.op == .NewObject || i.op == .NewArray || i.op == .NewCell || i.op == .WrapCell || i.op == .CopyCell || i.op == .Arguments { restock(mut vm) }
   if i.op == .Call || i.op == .GetIndex { place_text(mut vm, vm.stack[vm.frames.list[index].base.to_u64() + i.b.to_u64() + (if i.op == .Call { 1 } else { 0 })]) }
   if i.op == .StrictEqual || i.op == .StrictNotEqual || i.op == .Equal || i.op == .NotEqual || i.op == .TestEqual || i.op == .TestStrictEqual {
@@ -214,6 +243,8 @@ priv fn install_machine_code(mut vm: Vm, code: u64) needs { Machine } {
     while vm.addresses.len() < vm.program.instructions.len() { vm.addresses.push(0) }
     while vm.targets.len() < vm.program.codes.len() { vm.targets.push(Target {}) }
     let entry = vm.program.codes[code].entry.to_u64()
+    while vm.originals.len() < vm.program.codes.len() { vm.originals.push([]) }
+    vm.originals[code] = Vec.from_fn(translation.entries.len(), |i| start + translation.entries[i].to_u64())
     for i in 0..translation.entries.len() { vm.addresses[entry + i] = start + translation.entries[i].to_u64() }
     let source: view Code = vm.program.codes[code]
     vm.targets[code] = Target {
@@ -236,6 +267,8 @@ pub fn Vm.release_code(mut vm: Vm) needs { Machine } {
   vm.targets.clear()
   vm.routes.clear()
   vm.routines.clear()
+  vm.originals.clear()
+  vm.tiers.clear()
 }
 
 pub fn Vm.advance(mut vm: Vm, budget: u64) -> Status { provide { Machine = Interpreted } { vm.advance_compiled(budget) } }

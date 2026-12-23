@@ -1,0 +1,1214 @@
+namespace ichor
+
+priv const SEEN: u8 = 0x80
+priv const SAW_INTEGER: u8 = 1
+priv const SAW_DOUBLE: u8 = 2
+priv const SAW_NUMBER: u8 = 3
+priv const SAW_OBJECT: u8 = 4
+priv const SAW_OTHER: u8 = 8
+priv const SAW_ANY: u8 = 15
+
+priv const SITE_LIST: u8 = 16
+priv const SITE_RECORD: u8 = 17
+priv const SITE_MIXED: u8 = 0xff
+
+priv const IN_FRAME: u8 = 0
+priv const IN_INTEGER: u8 = 1
+priv const IN_DOUBLE: u8 = 2
+priv const IN_OBJECT: u8 = 3
+priv const KIND_BITS: u8 = 3
+priv const UNSAVED: u8 = 0x80
+
+priv const GUESSES: u32 = 6
+priv const LARGEST_OPTIMIZED: u32 = 8000
+priv const MOST_REGISTERS: u32 = 600
+priv const NOWHERE: u32 = 0xffff_ffff
+
+priv const TO_DOUBLE_UNSIGNED: u32 = 0x1e63_0000
+priv const COPY_DOUBLE: u32 = 0x1e60_4000
+
+@derive(Copy)
+priv struct Sight {
+  result: u8 = 0
+  left: u8 = 0
+  right: u8 = 0
+  site: u8 = 0
+}
+
+priv struct Block {
+  start: u64
+  end: u64
+  head: bool = false
+  reached: bool = false
+  state: Vec<u8> = []
+  hints: Vec<u8> = []
+}
+
+priv struct Edge {
+  label: ichor.jit.Label
+  target: u64
+  state: Vec<u8>
+}
+
+@derive(Copy)
+priv struct Entry {
+  pc: u64
+  offset: u64
+}
+
+priv struct Optimized {
+  code: Vec<u8>
+  heads: Vec<Entry>
+  landings: Vec<Entry>
+}
+
+priv struct Optimizer {
+  m: Builder
+  end: u64
+  origin: u64
+  instructions: Vec<Instruction>
+  sights: Vec<Sight>
+  caches: Vec<Cache>
+  addresses: Vec<u64>
+  attempts: u32
+  blocks: Vec<Block> = []
+  block_of: Vec<u32> = []
+  edges: Vec<Edge> = []
+  landings: Vec<Entry> = []
+  heads: Vec<Entry> = []
+  pending: Option<u64> = .None
+  refusal: Option<ichor.jit.Label> = .None
+  changed: bool = false
+  box: ichor.jit.Label
+}
+
+priv fn is_test(op: Opcode) -> bool {
+  match op {
+    .TestLess | .TestLessEqual | .TestGreater | .TestGreaterEqual | .TestEqual | .TestStrictEqual | .TestLessInteger | .TestLessEqualInteger | .TestGreaterInteger | .TestGreaterEqualInteger | .TestEqualInteger | .TestStrictEqualInteger => true
+    _ => false
+  }
+}
+
+priv fn takes_integer(op: Opcode) -> bool {
+  match op {
+    .TestLessInteger | .TestLessEqualInteger | .TestGreaterInteger | .TestGreaterEqualInteger | .TestEqualInteger | .TestStrictEqualInteger | .AddInteger | .SubtractInteger | .BitAndInteger | .BitOrInteger | .ShiftLeftInteger | .ShiftRightInteger | .ShiftRightUnsignedInteger => true
+    _ => false
+  }
+}
+
+priv fn is_final(op: Opcode) -> bool { op == .Return || op == .Throw || op == .ThrowType }
+
+priv fn reads(program: Program, code: u64, i: Instruction) -> Option<Vec<u16>> {
+  match i.op {
+    .Constant | .Undefined | .Null | .False | .True | .Hole | .NewCell | .LoadCapture | .GetGlobal | .TypeofGlobal | .NewObject | .NewArray | .Callee | .NewTarget | .RegExp | .Template | .Jump | .ThrowType => .Some([])
+    .Move | .LoadCell | .Not | .BitNot | .ToNumber | .ToNumeric | .Negate | .Typeof | .Increment | .Decrement | .ToKey | .ToText | .GetProperty | .WrapCell | .StoreCapture | .SetGlobal | .ForIn | .AddInteger | .SubtractInteger | .BitAndInteger | .BitOrInteger | .ShiftLeftInteger | .ShiftRightInteger | .ShiftRightUnsignedInteger => .Some([i.b])
+    .CopyCell | .JumpTrue | .JumpFalse | .JumpNullish | .JumpDefined | .JumpHole | .CheckHole | .CheckThis | .RequireObject | .Throw | .ArrayHole | .TestLessInteger | .TestLessEqualInteger | .TestGreaterInteger | .TestGreaterEqualInteger | .TestEqualInteger | .TestStrictEqualInteger => .Some([i.a])
+    .Add | .Subtract | .Multiply | .Divide | .Remainder | .Exponent | .ShiftLeft | .ShiftRight | .ShiftRightUnsigned | .BitAnd | .BitOr | .BitXor | .Equal | .NotEqual | .StrictEqual | .StrictNotEqual | .Less | .LessEqual | .Greater | .GreaterEqual | .In | .Instanceof | .GetIndex | .DeleteIndex => .Some([i.b, i.c])
+    .StoreCell | .ArrayPush | .SetPrototype | .SetName | .TestLess | .TestLessEqual | .TestGreater | .TestGreaterEqual | .TestEqual | .TestStrictEqual => .Some([i.a, i.b])
+    .SetProperty | .DefineProperty => .Some([i.a, i.c])
+    .SetIndex | .Define | .DefineAccessor => .Some([i.a, i.b, i.c])
+    .Return => .Some(if i.x == 1 { [i.a, 0, i.b] } else { [i.a, 0] })
+    .Call | .New => .Some(Vec.from_fn(i.c.to_u64() + 2, |k| i.b + k.to_u16()))
+    .Arguments => if i.b == 0 { .None } else { .Some([]) }
+    .Closure => {
+      let function = program.codes[code].functions[i.b.to_u64()].to_u64()
+      let places: Vec<u16> = []
+      for capture in program.codes[function].captures {
+        if capture.local { places.push(capture.index) }
+      }
+      .Some(places)
+    }
+    _ => .None
+  }
+}
+
+priv fn writes(i: Instruction) -> bool {
+  match i.op {
+    .Constant | .Move | .Undefined | .Null | .False | .True | .Hole | .NewCell | .WrapCell | .CopyCell | .LoadCell | .LoadCapture | .GetGlobal | .TypeofGlobal | .NewObject | .NewArray | .Callee | .NewTarget | .RegExp | .Template | .Not | .BitNot | .ToNumber | .ToNumeric | .Negate | .Typeof | .Increment | .Decrement | .ToKey | .ToText | .GetProperty | .ForIn => true
+    .AddInteger | .SubtractInteger | .BitAndInteger | .BitOrInteger | .ShiftLeftInteger | .ShiftRightInteger | .ShiftRightUnsignedInteger => true
+    .Add | .Subtract | .Multiply | .Divide | .Remainder | .Exponent | .ShiftLeft | .ShiftRight | .ShiftRightUnsigned | .BitAnd | .BitOr | .BitXor | .Equal | .NotEqual | .StrictEqual | .StrictNotEqual | .Less | .LessEqual | .Greater | .GreaterEqual | .In | .Instanceof | .GetIndex | .DeleteIndex => true
+    .Call | .New | .Closure => true
+    .Arguments => i.b != 0
+    _ => false
+  }
+}
+
+priv fn stays_inline(op: Opcode) -> bool {
+  match op {
+    .Constant | .Move | .Undefined | .Null | .False | .True | .Hole | .LoadCell | .StoreCell | .LoadCapture | .StoreCapture | .Typeof | .NewCell | .WrapCell | .CopyCell | .ArrayPush | .DefineProperty | .Instanceof | .CheckHole | .GetGlobal => true
+    .Add | .Subtract | .Multiply | .Divide | .AddInteger | .SubtractInteger | .Increment | .Decrement | .Remainder | .BitAnd | .BitOr | .BitXor | .ShiftLeft | .ShiftRight | .ShiftRightUnsigned | .BitAndInteger | .BitOrInteger | .ShiftLeftInteger | .ShiftRightInteger | .ShiftRightUnsignedInteger | .BitNot | .ToNumeric | .ToNumber => true
+    .Less | .LessEqual | .Greater | .GreaterEqual | .StrictEqual | .StrictNotEqual | .Equal | .NotEqual | .Not | .JumpTrue | .JumpFalse | .JumpNullish | .JumpDefined | .JumpHole => true
+    .GetProperty | .SetProperty | .GetIndex | .SetIndex | .SetGlobal | .Negate | .RequireObject | .ToKey | .Callee | .NewTarget => true
+    _ => is_test(op)
+  }
+}
+
+pub fn Optimizer.at(o: Optimizer, pc: u64) -> Instruction { o.instructions[pc - o.m.first] }
+
+pub fn Optimizer.sight(o: Optimizer) -> Sight { o.sights[o.m.pc - o.m.first] }
+
+pub fn Builder.is_live(m: Builder, pc: u64, place: u64) -> bool { m.live[(pc - m.first) * m.width + place / 64] >> place % 64 & 1 == 1 }
+
+pub fn Optimizer.successors(o: Optimizer, pc: u64) -> Vec<u64> {
+  let i = o.at(pc)
+  if is_final(i.op) { return [] }
+  if i.op == .Jump { return [i.target()] }
+  if is_test(i.op) { return [o.at(pc + 1).target(), pc + 2] }
+  if relocates(i.op) { [i.target(), pc + 1] } else { [pc + 1] }
+}
+
+pub fn Optimizer.find_live(mut o: Optimizer, program: Program) {
+  let count = o.instructions.len()
+  let width = o.m.registers.to_u64() / 64 + 1
+  let code = o.m.code.to_u64()
+  let first = o.m.first
+  o.m.width = width
+  o.m.live = Vec.filled((count + 1) * width, 0)
+  let read: Vec<Option<Vec<u16>>> = []
+  for i in o.instructions { read.push(reads(program, code, i)) }
+  let changed = true
+  while changed {
+    changed = false
+    for back in 0..count {
+      let at = count - 1 - back
+      let i = o.instructions[at]
+      let set: Vec<u64> = Vec.filled(width, 0)
+      for successor in o.successors(first + at) {
+        if successor > first + count { continue }
+        for w in 0..width { set[w] |= o.m.live[(successor - first) * width + w] }
+      }
+      if writes(i) { set[i.a.to_u64() / 64] &= ~(1u64 << i.a.to_u64() % 64) }
+      match read[at] {
+        .Some(places) => {
+          for place in places { set[place.to_u64() / 64] |= 1u64 << place.to_u64() % 64 }
+        }
+        .None => {
+          for w in 0..width { set[w] = 0xffff_ffff_ffff_ffff }
+        }
+      }
+      for handler in program.codes[code].handlers {
+        if first + at < handler.start.to_u64() || first + at >= handler.end.to_u64() { continue }
+        for w in 0..width { set[w] |= o.m.live[(handler.target.to_u64() - first) * width + w] }
+      }
+      for w in 0..width {
+        if o.m.live[at * width + w] != set[w] {
+          o.m.live[at * width + w] = set[w]
+          changed = true
+        }
+      }
+    }
+  }
+}
+
+pub fn Optimizer.find_blocks(mut o: Optimizer) {
+  let count = o.instructions.len()
+  let first = o.m.first
+  let leaders: Vec<u8> = Vec.filled(count + 3, 0)
+  leaders[0] = 1
+  for at in 0..count {
+    let i = o.instructions[at]
+    if relocates(i.op) || is_final(i.op) || is_test(i.op) {
+      leaders[at + 1] |= 1
+      if is_test(i.op) { leaders[at + 2] |= 1 }
+    }
+    if relocates(i.op) {
+      let target = i.target() - first
+      leaders[target] |= if target <= at { 3 } else { 1 }
+    }
+  }
+  o.block_of = Vec.filled(count + 3, NOWHERE)
+  let start = 0u64
+  for at in 1..count + 1 {
+    if at < count && leaders[at] == 0 { continue }
+    o.block_of[start] = o.blocks.len().to_u32()
+    o.blocks.push(Block { start: first + start, end: first + at, head: leaders[start] & 2 != 0 })
+    start = at
+  }
+}
+
+pub fn Optimizer.operand_masks(o: Optimizer, at: u64) -> [(u16, u8); 3] {
+  let i = o.instructions[at]
+  let sight = o.sights[at]
+  let none = (0u16, 0u8)
+  match i.op {
+    .Add | .Subtract | .Multiply | .Divide | .Remainder | .ShiftLeft | .ShiftRight | .ShiftRightUnsigned | .BitAnd | .BitOr | .BitXor | .Equal | .NotEqual | .StrictEqual | .StrictNotEqual | .Less | .LessEqual | .Greater | .GreaterEqual => [(i.b, sight.left), (i.c, sight.right), none]
+    .Move | .AddInteger | .SubtractInteger | .BitAndInteger | .BitOrInteger | .ShiftLeftInteger | .ShiftRightInteger | .ShiftRightUnsignedInteger | .Increment | .Decrement | .Negate | .ToNumeric | .ToNumber | .BitNot => [(i.b, sight.left & SAW_NUMBER), none, none]
+    .GetIndex => [(i.b, SAW_OBJECT), (i.c, sight.left), none]
+    .SetIndex => [(i.a, SAW_OBJECT), (i.b, sight.left), (i.c, sight.right & SAW_NUMBER)]
+    .GetProperty => [(i.b, SAW_OBJECT), none, none]
+    .SetProperty => [(i.a, SAW_OBJECT), none, none]
+    .JumpTrue | .JumpFalse => [(i.a, sight.left & SAW_INTEGER), none, none]
+    _ => if is_test(i.op) { [(i.a, sight.left & SAW_NUMBER), if takes_integer(i.op) { none } else { (i.b, sight.right & SAW_NUMBER) }, none] } else { [none, none, none] }
+  }
+}
+
+pub fn Optimizer.assign_homes(mut o: Optimizer) {
+  let count = o.instructions.len()
+  let registers = o.m.registers.to_u64()
+  let depths: Vec<u8> = Vec.filled(count, 0)
+  for at in 0..count {
+    let i = o.instructions[at]
+    if !relocates(i.op) { continue }
+    let target = i.target() - o.m.first
+    if target > at { continue }
+    for k in target..at + 1 { depths[k] = std.num.min(depths[k] + 1, 6) }
+  }
+  let whole: Vec<u64> = Vec.filled(registers, 0)
+  let real: Vec<u64> = Vec.filled(registers, 0)
+  for at in 0..count {
+    let sight = o.sights[at]
+    if sight.result & SEEN == 0 { continue }
+    let weight = 1u64 << depths[at].to_u64() * 3
+    let i = o.instructions[at]
+    let masks = o.operand_masks(at)
+    for (place, mask) in masks {
+      if mask & (SAW_INTEGER | SAW_OBJECT) != 0 { whole[place.to_u64()] += weight }
+      if mask & SAW_DOUBLE != 0 { real[place.to_u64()] += weight }
+    }
+    if writes(i) {
+      if sight.result & SAW_ANY == SAW_INTEGER { whole[i.a.to_u64()] += weight }
+      if sight.result & SAW_DOUBLE != 0 { real[i.a.to_u64()] += weight }
+    }
+  }
+  o.m.homes = o.color(whole, [21, 22, 23, 24, 25, 29, 30])
+  o.m.reals = o.color(real, [4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31])
+}
+
+pub fn Optimizer.color(o: Optimizer, weights: Vec<u64>, homes: [u32]) -> Vec<u32> {
+  let points = o.instructions.len() + 1
+  let width = points / 64 + 1
+  let taken: Vec<Vec<u64>> = Vec.from_fn(homes.len(), |_| Vec.filled(width, 0u64))
+  let order: Vec<(u64, u64)> = []
+  for place in 0..weights.len() {
+    if weights[place] > 0 { order.push((0xffff_ffff_ffff_ffff - weights[place], place)) }
+  }
+  order.sort()
+  let assigned: Vec<u32> = Vec.filled(weights.len(), 0)
+  for (_, place) in order {
+    let range: Vec<u64> = Vec.filled(width, 0)
+    for at in 0..points {
+      if o.m.is_live(o.m.first + at, place) { range[at / 64] |= 1u64 << at % 64 }
+    }
+    for h in 0..homes.len() {
+      let free = true
+      for w in 0..width {
+        if taken[h][w] & range[w] != 0 { free = false }
+      }
+      if !free { continue }
+      for w in 0..width { taken[h][w] |= range[w] }
+      assigned[place] = homes[h]
+      break
+    }
+  }
+  assigned
+}
+
+pub fn Optimizer.kind(o: Optimizer, place: u16) -> u8 { o.m.state[place.to_u64()] & KIND_BITS }
+
+pub fn Optimizer.home(o: Optimizer, place: u16) -> u32 { o.m.homes[place.to_u64()] }
+
+pub fn Optimizer.real(o: Optimizer, place: u16) -> u32 { o.m.reals[place.to_u64()] }
+
+pub fn Optimizer.is_kept(o: Optimizer, place: u16) -> bool { o.m.is_live(o.m.pc + 1, place.to_u64()) }
+
+pub fn Optimizer.strike(mut o: Optimizer) -> ichor.jit.Label {
+  let label = o.m.exit()
+  let last = o.m.exits.len() - 1
+  o.m.exits[last].strike = true
+  label
+}
+
+pub fn Builder.spill(mut m: Builder, place: u64, state: u8, box: ichor.jit.Label) {
+  if state & UNSAVED == 0 { return }
+  if state & KIND_BITS == IN_INTEGER { m.a.three(COMBINE, 8, m.homes[place], INTEGER_BITS) } else {
+    m.a.two(COPY_DOUBLE, 0, m.reals[place])
+    m.a.emit(0x1000_0043)
+    m.a.jump(box)
+  }
+  m.write(8, place.to_u16())
+}
+
+pub fn Optimizer.flush(mut o: Optimizer, place: u16) {
+  let at = place.to_u64()
+  let state = o.m.state[at]
+  if state & UNSAVED == 0 { return }
+  if state & KIND_BITS == IN_INTEGER { o.m.write_integer(o.home(place), place) } else {
+    o.m.a.two(COPY_DOUBLE, 0, o.real(place))
+    o.m.write_double(place)
+  }
+  o.m.state[at] = state & KIND_BITS
+}
+
+pub fn Optimizer.flush_live(mut o: Optimizer) {
+  for place in 0..o.m.registers.to_u64() {
+    if o.m.is_live(o.m.pc, place) { o.flush(place.to_u16()) }
+  }
+}
+
+pub fn Optimizer.forget(mut o: Optimizer) {
+  for state in mut o.m.state { state = IN_FRAME }
+}
+
+pub fn Optimizer.restore_fixed(mut o: Optimizer) {
+  o.m.a.immediate(LOAD, TARGETS, CONTEXT, TABLE_TARGETS)
+  o.m.a.immediate(LOAD, ADDRESSES, CONTEXT, TABLE_ADDRESSES)
+  o.m.a.immediate(LOAD, STACK_START, CONTEXT, CONTEXT_STACK_START)
+  o.m.a.immediate(LOAD, STACK_LIMIT, CONTEXT, CONTEXT_STACK_LIMIT)
+  o.m.a.immediate(LOAD, RECORD_LIMIT, CONTEXT, CONTEXT_RECORD_LIMIT)
+}
+
+pub fn Optimizer.unbox(mut o: Optimizer, place: u16, kind: u8, exit: ichor.jit.Label) {
+  o.m.read(17, place)
+  if kind == IN_INTEGER {
+    o.m.require_integer(17, exit)
+    o.m.a.three(MOVE_WORD, o.home(place), 0, 17)
+  } else if kind == IN_DOUBLE {
+    o.m.to_double(o.real(place), 17, exit)
+  } else {
+    o.m.object(o.home(place), 17, exit)
+  }
+  o.m.state[place.to_u64()] = kind
+}
+
+pub fn Optimizer.meet(o: Optimizer, place: u64, have: u8, given: u8, loops: bool) -> u8 {
+  let unsaved = (have | given) & UNSAVED
+  let old = have & KIND_BITS
+  let new = given & KIND_BITS
+  if old == new { return if old == IN_FRAME || old == IN_OBJECT { old } else { old | unsaved } }
+  if new == IN_FRAME && loops { return have }
+  if (old == IN_INTEGER || old == IN_DOUBLE) && (new == IN_INTEGER || new == IN_DOUBLE) && o.m.reals[place] != 0 { return IN_DOUBLE | unsaved }
+  IN_FRAME
+}
+
+pub fn Optimizer.guess(o: Optimizer, place: u64, hint: u8) -> u8 {
+  let mask = hint & SAW_ANY
+  if mask == SAW_INTEGER && o.m.homes[place] != 0 { return IN_INTEGER }
+  if mask != 0 && mask & ~SAW_NUMBER == 0 && o.m.reals[place] != 0 { return IN_DOUBLE }
+  if mask == SAW_OBJECT && o.m.homes[place] != 0 { IN_OBJECT } else { IN_FRAME }
+}
+
+pub fn Optimizer.join(mut o: Optimizer, target: u64) {
+  let block = o.block_of[target - o.m.first].to_u64()
+  let registers = o.m.registers.to_u64()
+  let head = o.blocks[block].head
+  if !o.blocks[block].reached {
+    let state: Vec<u8> = Vec.filled(registers, IN_FRAME)
+    for place in 0..registers {
+      if !o.m.is_live(target, place) { continue }
+      let given = o.m.state[place]
+      state[place] = if head && place < o.blocks[block].hints.len() && o.guess(place, o.blocks[block].hints[place]) != IN_FRAME { o.meet(place, o.guess(place, o.blocks[block].hints[place]), given, true) } else { given }
+    }
+    o.blocks[block].state = state
+    o.blocks[block].reached = true
+    o.changed = true
+    return
+  }
+  let forward = head && o.m.pc < target
+  for place in 0..registers {
+    if !o.m.is_live(target, place) { continue }
+    let have = o.blocks[block].state[place]
+    let next = o.meet(place, have, o.m.state[place], forward)
+    if next != have {
+      o.blocks[block].state[place] = next
+      o.changed = true
+    }
+  }
+}
+
+pub fn Optimizer.convert(mut o: Optimizer, target: u64) {
+  let block = o.block_of[target - o.m.first].to_u64()
+  let registers = o.m.registers.to_u64()
+  for place in 0..registers {
+    if !o.m.is_live(target, place) { continue }
+    let want = o.blocks[block].state[place] & KIND_BITS
+    if want == IN_FRAME || o.m.state[place] & KIND_BITS != IN_FRAME { continue }
+    let exit = if o.refusal is .Some(refusal) { refusal } else {
+      let label = o.m.exit()
+      let last = o.m.exits.len() - 1
+      o.m.exits[last].pc = target.to_u32()
+      o.m.exits[last].turned = true
+      label
+    }
+    o.unbox(place.to_u16(), want, exit)
+  }
+  for place in 0..registers {
+    if !o.m.is_live(target, place) { continue }
+    let want = o.blocks[block].state[place] & KIND_BITS
+    let state = o.m.state[place]
+    if want == state & KIND_BITS { continue }
+    if want == IN_DOUBLE && state & KIND_BITS == IN_INTEGER {
+      o.m.a.two(TO_DOUBLE, o.m.reals[place], o.m.homes[place])
+    } else {
+      o.flush(place.to_u16())
+    }
+  }
+}
+
+pub fn Optimizer.continue_at(mut o: Optimizer, target: u64) {
+  o.join(target)
+  o.convert(target)
+}
+
+pub fn Optimizer.edge(mut o: Optimizer, target: u64) -> ichor.jit.Label {
+  o.join(target)
+  let block = o.block_of[target - o.m.first].to_u64()
+  let same = true
+  for place in 0..o.m.registers.to_u64() {
+    if o.m.is_live(target, place) && o.blocks[block].state[place] & KIND_BITS != o.m.state[place] & KIND_BITS { same = false }
+  }
+  if same { return o.m.at(target) }
+  let label = o.m.a.label()
+  o.edges.push(Edge { label, target, state: o.m.state.clone() })
+  label
+}
+
+priv fn numeric(kind: u8, mask: u8) -> u8 {
+  if kind == IN_INTEGER || kind == IN_DOUBLE { return kind }
+  let mask = mask & SAW_ANY
+  if mask == 0 || mask & ~SAW_NUMBER != 0 { return IN_FRAME }
+  if mask == SAW_INTEGER { IN_INTEGER } else { IN_DOUBLE }
+}
+
+pub fn Optimizer.take_integer(mut o: Optimizer, place: u16, spare: u32) -> u32 {
+  if o.kind(place) == IN_INTEGER { return o.home(place) }
+  let exit = o.strike()
+  if o.home(place) != 0 {
+    o.unbox(place, IN_INTEGER, exit)
+    return o.home(place)
+  }
+  o.m.read(spare, place)
+  o.m.require_integer(spare, exit)
+  o.m.a.three(MOVE_WORD, spare, 0, spare)
+  spare
+}
+
+pub fn Optimizer.take_double(mut o: Optimizer, place: u16, mask: u8, spare: u32) -> u32 {
+  if o.kind(place) == IN_DOUBLE { return o.real(place) }
+  if numeric(o.kind(place), mask) == IN_INTEGER {
+    let whole = o.take_integer(place, 1)
+    o.m.a.two(TO_DOUBLE, spare, whole)
+    return spare
+  }
+  let exit = o.strike()
+  if o.real(place) != 0 {
+    o.unbox(place, IN_DOUBLE, exit)
+    return o.real(place)
+  }
+  o.m.read(17, place)
+  o.m.to_double(spare, 17, exit)
+  spare
+}
+
+pub fn Optimizer.take_bits(mut o: Optimizer, place: u16, mask: u8, spare: u32) -> u32 {
+  if numeric(o.kind(place), mask) == IN_INTEGER { return o.take_integer(place, spare) }
+  let double = o.take_double(place, mask, 0)
+  o.m.a.two(TO_WRAPPED, spare, double)
+  spare
+}
+
+pub fn Optimizer.take_object(mut o: Optimizer, place: u16) -> u32 {
+  if o.kind(place) == IN_OBJECT { return o.home(place) }
+  let exit = o.strike()
+  if o.home(place) != 0 {
+    o.unbox(place, IN_OBJECT, exit)
+    return o.home(place)
+  }
+  o.m.read(17, place)
+  o.m.object(3, 17, exit)
+  3
+}
+
+pub fn Optimizer.keep_integer(mut o: Optimizer, place: u16, register: u32) {
+  if o.home(place) != 0 && o.is_kept(place) {
+    if o.home(place) != register { o.m.a.three(MOVE_WORD, o.home(place), 0, register) }
+    o.m.state[place.to_u64()] = IN_INTEGER | UNSAVED
+  } else {
+    o.m.write_integer(register, place)
+    o.m.state[place.to_u64()] = IN_FRAME
+  }
+}
+
+pub fn Optimizer.keep_double(mut o: Optimizer, place: u16, register: u32) {
+  if o.real(place) != 0 && o.is_kept(place) {
+    if o.real(place) != register { o.m.a.two(COPY_DOUBLE, o.real(place), register) }
+    o.m.state[place.to_u64()] = IN_DOUBLE | UNSAVED
+  } else {
+    if register != 0 { o.m.a.two(COPY_DOUBLE, 0, register) }
+    o.m.write_double(place)
+    o.m.state[place.to_u64()] = IN_FRAME
+  }
+}
+
+pub fn Optimizer.keep_value(mut o: Optimizer, place: u16, mask: u8) {
+  let mask = mask & SAW_ANY
+  if mask == SAW_INTEGER && o.home(place) != 0 && o.is_kept(place) {
+    let exit = o.strike()
+    o.m.require_integer(8, exit)
+    o.keep_integer(place, 8)
+  } else if mask != 0 && mask & ~SAW_NUMBER == 0 && o.real(place) != 0 && o.is_kept(place) {
+    let exit = o.strike()
+    o.m.to_double(0, 8, exit)
+    o.keep_double(place, 0)
+  } else {
+    o.m.write(8, place)
+    o.m.state[place.to_u64()] = IN_FRAME
+  }
+}
+
+pub fn Optimizer.keep_whole_double(mut o: Optimizer, place: u16, exit: ichor.jit.Label) {
+  let ready = o.m.a.label()
+  o.m.a.two(TO_WORD, 8, 0)
+  o.m.a.two(TO_DOUBLE, 2, 8)
+  o.m.a.three(COMPARE_DOUBLE, 0, 2, 0)
+  o.m.a.branch(.NotEqual, exit)
+  o.m.a.branch_nonzero(8, ready)
+  o.m.a.two(BITS_FROM_DOUBLE, 16, 0)
+  o.m.a.branch_nonzero(16, exit)
+  o.m.a.bind(ready)
+  o.keep_integer(place, 8)
+}
+
+pub fn Optimizer.arithmetic(mut o: Optimizer, i: Instruction) -> bool {
+  let sight = o.sight()
+  let fixed = takes_integer(i.op) || i.op == .Increment || i.op == .Decrement
+  let constant = if i.op == .Increment || i.op == .Decrement { 1 } else { i.integer() }
+  let op = plain_op(i.op)
+  let left = numeric(o.kind(i.b), sight.left)
+  let right = if fixed { IN_INTEGER } else { numeric(o.kind(i.c), sight.right) }
+  if left == IN_FRAME || right == IN_FRAME { return false }
+  let whole = sight.result & SAW_ANY == SAW_INTEGER
+  if whole && op != .Divide && left == IN_INTEGER && right == IN_INTEGER {
+    let x = o.take_integer(i.b, 1)
+    let y = if fixed { 3 } else { o.take_integer(i.c, 3) }
+    if fixed { o.m.a.load(3, Value.integer(constant).bits & 0xffff_ffff) }
+    let exit = o.strike()
+    if op == .Multiply {
+      let ready = o.m.a.label()
+      o.m.a.three(0x9b20_7c00, 8, x, y)
+      o.m.a.three(0xeb20_c01f, 0, 8, 8)
+      o.m.a.branch(.NotEqual, exit)
+      o.m.a.branch_nonzero(8, ready)
+      o.m.a.three(0x2a00_0000, 16, x, y)
+      o.m.a.three(COMPARE_WORD, 0, 16, ichor.jit.ZERO)
+      o.m.a.branch(.Less, exit)
+      o.m.a.bind(ready)
+      o.m.a.three(MOVE_WORD, 8, 0, 8)
+    } else {
+      o.m.a.three(if op == .Add { ADD_SETTING } else { SUBTRACT_SETTING }, 8, x, y)
+      o.m.a.branch(.Overflow, exit)
+    }
+    o.keep_integer(i.a, 8)
+    return true
+  }
+  let x = o.take_double(i.b, sight.left, 0)
+  let y = if fixed { 1 } else { o.take_double(i.c, sight.right, 1) }
+  if fixed {
+    o.m.a.load(3, Value.integer(constant).bits & 0xffff_ffff)
+    o.m.a.two(TO_DOUBLE, 1, 3)
+  }
+  let base: u32 = match op {
+    .Add => 0x1e60_2800
+    .Subtract => 0x1e60_3800
+    .Multiply => 0x1e60_0800
+    _ => 0x1e60_1800
+  }
+  if whole {
+    let exit = o.strike()
+    o.m.a.three(base, 0, x, y)
+    o.keep_whole_double(i.a, exit)
+  } else {
+    let result = if o.real(i.a) != 0 && o.is_kept(i.a) { o.real(i.a) } else { 0 }
+    o.m.a.three(base, result, x, y)
+    o.keep_double(i.a, result)
+  }
+  true
+}
+
+pub fn Optimizer.remainder(mut o: Optimizer, i: Instruction) -> bool {
+  let sight = o.sight()
+  if sight.result & SAW_ANY != SAW_INTEGER || numeric(o.kind(i.b), sight.left) != IN_INTEGER || numeric(o.kind(i.c), sight.right) != IN_INTEGER { return false }
+  let x = o.take_integer(i.b, 1)
+  let y = o.take_integer(i.c, 3)
+  let exit = o.strike()
+  o.m.a.three(COMPARE_WORD, 0, x, ichor.jit.ZERO)
+  o.m.a.branch(.Less, exit)
+  o.m.a.three(COMPARE_WORD, 0, y, ichor.jit.ZERO)
+  o.m.a.branch(.LessEqual, exit)
+  o.m.a.three(0x1ac0_0800, 16, x, y)
+  o.m.a.emit(0x1b00_8000 | y << 16 | x << 10 | 16 << 5 | 8)
+  o.keep_integer(i.a, 8)
+  true
+}
+
+pub fn Optimizer.bits(mut o: Optimizer, i: Instruction) -> bool {
+  let sight = o.sight()
+  let fixed = takes_integer(i.op)
+  let op = plain_op(i.op)
+  if numeric(o.kind(i.b), sight.left) == IN_FRAME || !fixed && numeric(o.kind(i.c), sight.right) == IN_FRAME { return false }
+  let x = o.take_bits(i.b, sight.left, 1)
+  let constant = Value.integer(i.integer()).bits & 0xffff_ffff
+  let shift = (constant & 31).to_u32()
+  if fixed && op == .ShiftLeft {
+    o.m.a.two(0x5300_0000 | ((32 - shift) & 31) << 16 | (31 - shift) << 10, 8, x)
+  } else if fixed && op == .ShiftRight {
+    o.m.a.two(0x1300_7c00 | shift << 16, 8, x)
+  } else if fixed && op == .ShiftRightUnsigned {
+    o.m.a.two(0x5300_7c00 | shift << 16, 8, x)
+  } else if fixed && op == .BitOr && constant == 0 {
+    o.m.a.three(MOVE_WORD, 8, 0, x)
+  } else {
+    let y = if fixed { 3 } else { o.take_bits(i.c, sight.right, 3) }
+    if fixed { o.m.a.load(3, constant) }
+    o.m.a.three(match op {
+      .BitAnd => 0x0a00_0000
+      .BitOr => 0x2a00_0000
+      .BitXor => 0x4a00_0000
+      .ShiftLeft => 0x1ac0_2000
+      .ShiftRight => 0x1ac0_2800
+      _ => 0x1ac0_2400
+    }, 8, x, y)
+  }
+  if op == .ShiftRightUnsigned {
+    if sight.result & SAW_ANY != SAW_INTEGER {
+      o.m.a.two(TO_DOUBLE_UNSIGNED, 0, 8)
+      o.keep_double(i.a, 0)
+      return true
+    }
+    let exit = o.strike()
+    o.m.a.three(COMPARE_WORD, 0, 8, ichor.jit.ZERO)
+    o.m.a.branch(.Less, exit)
+  }
+  o.keep_integer(i.a, 8)
+  true
+}
+
+pub fn Optimizer.negate(mut o: Optimizer, i: Instruction) -> bool {
+  let sight = o.sight()
+  let kind = numeric(o.kind(i.b), sight.left)
+  if kind == IN_FRAME { return false }
+  if kind == IN_INTEGER && sight.result & SAW_ANY == SAW_INTEGER {
+    let x = o.take_integer(i.b, 1)
+    let exit = o.strike()
+    o.m.a.branch_zero(x, exit)
+    o.m.a.three(SUBTRACT_SETTING, 8, ichor.jit.ZERO, x)
+    o.m.a.branch(.Overflow, exit)
+    o.keep_integer(i.a, 8)
+    return true
+  }
+  let x = o.take_double(i.b, sight.left, 0)
+  o.m.a.two(0x1e61_4000, 0, x)
+  o.keep_double(i.a, 0)
+  true
+}
+
+pub fn Optimizer.transfer(mut o: Optimizer, i: Instruction) -> bool {
+  let sight = o.sight()
+  let kind = o.kind(i.b)
+  if i.a == i.b { return kind != IN_FRAME || i.op == .Move }
+  if kind == IN_INTEGER {
+    let home = o.home(i.b)
+    o.keep_integer(i.a, home)
+    return true
+  }
+  if kind == IN_DOUBLE {
+    let home = o.real(i.b)
+    o.keep_double(i.a, home)
+    return true
+  }
+  if i.op != .Move { return false }
+  o.m.read(8, i.b)
+  o.keep_value(i.a, if sight.left & SAW_ANY == sight.result & SAW_ANY { sight.result } else { SAW_ANY })
+  true
+}
+
+pub fn Optimizer.constant(mut o: Optimizer, i: Instruction, value: Value) -> bool {
+  if value.is_integer() && o.home(i.a) != 0 && o.is_kept(i.a) {
+    o.m.a.load(o.home(i.a), value.bits & 0xffff_ffff)
+    o.m.state[i.a.to_u64()] = IN_INTEGER | UNSAVED
+    return true
+  }
+  if value.is_number() && o.real(i.a) != 0 && o.is_kept(i.a) {
+    o.m.a.load(8, value.to_double().to_bits())
+    o.m.a.two(DOUBLE_FROM_BITS, o.real(i.a), 8)
+    o.m.state[i.a.to_u64()] = IN_DOUBLE | UNSAVED
+    return true
+  }
+  false
+}
+
+pub fn Optimizer.compare(mut o: Optimizer, i: Instruction) -> Option<ichor.jit.Condition> {
+  let sight = o.sight()
+  let tests = is_test(i.op)
+  let fixed = takes_integer(i.op)
+  let first = if tests { i.a } else { i.b }
+  let second = if tests { i.b } else { i.c }
+  let left = numeric(o.kind(first), sight.left)
+  let right = if fixed { IN_INTEGER } else { numeric(o.kind(second), sight.right) }
+  if left == IN_FRAME || right == IN_FRAME { return .None }
+  let whole = left == IN_INTEGER && right == IN_INTEGER
+  if whole {
+    let x = o.take_integer(first, 1)
+    let y = if fixed { 3 } else { o.take_integer(second, 3) }
+    if fixed { o.m.a.load(3, Value.integer(i.integer()).bits & 0xffff_ffff) }
+    o.m.a.three(COMPARE_WORD, 0, x, y)
+  } else {
+    let x = o.take_double(first, sight.left, 0)
+    let y = if fixed { 1 } else { o.take_double(second, sight.right, 1) }
+    if fixed {
+      o.m.a.load(3, Value.integer(i.integer()).bits & 0xffff_ffff)
+      o.m.a.two(TO_DOUBLE, 1, 3)
+    }
+    o.m.a.three(COMPARE_DOUBLE, 0, x, y)
+  }
+  match i.op {
+    .Equal | .StrictEqual | .TestEqual | .TestStrictEqual | .TestEqualInteger | .TestStrictEqualInteger => .Some(.Equal)
+    .NotEqual | .StrictNotEqual => .Some(.NotEqual)
+    _ => {
+      let (integer, fraction) = conditions(i.op)
+      .Some(if whole { integer } else { fraction })
+    }
+  }
+}
+
+pub fn Optimizer.boolean(mut o: Optimizer, i: Instruction, condition: ichor.jit.Condition) {
+  let truthy = o.m.a.label()
+  let done = o.m.a.label()
+  o.m.a.branch(condition, truthy)
+  o.m.write_boolean(i.a, false)
+  o.m.a.jump(done)
+  o.m.a.bind(truthy)
+  o.m.write_boolean(i.a, true)
+  o.m.a.bind(done)
+  o.m.state[i.a.to_u64()] = IN_FRAME
+}
+
+pub fn Optimizer.find_window(mut o: Optimizer, object: u32, index: u32, element: u32) {
+  let exit = o.strike()
+  let outside = o.m.exit()
+  o.m.a.immediate(LOAD_BYTE, 16, object, OBJECT_KIND)
+  o.m.a.immediate(COMPARE_BYTE, 0, 16, KIND_TYPED_ARRAY)
+  o.m.a.branch(.NotEqual, exit)
+  o.m.a.immediate(LOAD, 16, object, OBJECT_DATA)
+  o.m.a.three(ADD | 1 << 10, 16, 16, 16)
+  o.m.a.immediate(LOAD, 17, CONTEXT, TABLE_WINDOWS)
+  o.m.a.three(ADD | 3 << 10, 17, 17, 16)
+  o.m.a.immediate(LOAD, 16, 17, 1)
+  o.m.a.three(COMPARE, 0, index, 16)
+  o.m.a.branch(.HigherSame, outside)
+  o.m.a.immediate(LOAD_WORD, 16, 17, 4)
+  o.m.a.immediate(COMPARE_BYTE, 0, 16, element)
+  o.m.a.branch(.NotEqual, exit)
+  o.m.a.immediate(LOAD, 17, 17, 0)
+}
+
+pub fn Optimizer.find_element(mut o: Optimizer, object: u32, index: u32) {
+  let outside = o.m.exit()
+  o.m.a.immediate(LOAD_WORD, 16, object, OBJECT_LENGTH)
+  o.m.a.three(COMPARE_WORD, 0, index, 16)
+  o.m.a.branch(.HigherSame, outside)
+  o.m.a.immediate(LOAD_WORD, 16, object, OBJECT_ELEMENTS)
+  o.m.a.three(ADD_WORD, 17, 16, index)
+  o.m.a.three(LOAD_INDEXED, 8, SLOTS, 17)
+}
+
+pub fn Optimizer.require_element(mut o: Optimizer) {
+  let outside = o.m.exit()
+  o.m.a.three(COMPARE, 0, 8, HOLES)
+  o.m.a.branch(.Equal, outside)
+  o.m.a.two(TAG_OF, 16, 8)
+  o.m.a.three(COMPARE_WORD, 0, 16, CELL_TAG)
+  o.m.a.branch(.Equal, outside)
+}
+
+pub fn Optimizer.get_index(mut o: Optimizer, i: Instruction) -> bool {
+  let sight = o.sight()
+  if sight.site == 0 || numeric(o.kind(i.c), sight.left) != IN_INTEGER || o.kind(i.b) == IN_INTEGER || o.kind(i.b) == IN_DOUBLE { return false }
+  if sight.site == SITE_LIST || sight.site == SITE_RECORD {
+    let object = o.take_object(i.b)
+    let index = o.take_integer(i.c, 1)
+    o.find_element(object, index)
+    let mask = sight.result & SAW_ANY
+    let guarded = mask & ~SAW_NUMBER == 0 && mask != 0 && o.is_kept(i.a) && (if mask == SAW_INTEGER { o.home(i.a) != 0 } else { o.real(i.a) != 0 })
+    if !guarded { o.require_element() }
+    o.keep_value(i.a, mask)
+    return true
+  }
+  let element = sight.site.to_u32() - 1
+  let words: [u32; 10] = [0x38e0_6800, 0x3860_6800, 0x3860_6800, 0x78e0_7800, 0x7860_7800, 0xb860_7800, 0xb860_7800, 0, 0xbc60_7800, 0xfc60_7800]
+  if element >= 10 || words[element.to_u64()] == 0 { return false }
+  let object = o.take_object(i.b)
+  let index = o.take_integer(i.c, 1)
+  o.find_window(object, index, element)
+  let word = words[element.to_u64()]
+  if element >= 8 {
+    let result = if o.real(i.a) != 0 && o.is_kept(i.a) { o.real(i.a) } else { 0 }
+    o.m.a.three(word, result, 17, index)
+    if element == 8 { o.m.a.two(0x1e22_c000, result, result) }
+    o.keep_double(i.a, result)
+    return true
+  }
+  o.m.a.three(word, 8, 17, index)
+  if element == 6 {
+    if sight.result & SAW_DOUBLE != 0 {
+      o.m.a.two(TO_DOUBLE_UNSIGNED, 0, 8)
+      o.keep_double(i.a, 0)
+      return true
+    }
+    let exit = o.strike()
+    o.m.a.three(COMPARE_WORD, 0, 8, ichor.jit.ZERO)
+    o.m.a.branch(.Less, exit)
+  }
+  o.keep_integer(i.a, 8)
+  true
+}
+
+pub fn Optimizer.load_boxed(mut o: Optimizer, place: u16) {
+  let kind = o.kind(place)
+  if kind == IN_INTEGER { o.m.a.three(COMBINE, 8, o.home(place), INTEGER_BITS) } else if kind == IN_DOUBLE {
+    o.m.a.two(COPY_DOUBLE, 0, o.real(place))
+    o.m.box_double()
+  } else {
+    o.m.read(8, place)
+  }
+}
+
+pub fn Optimizer.set_index(mut o: Optimizer, i: Instruction) -> bool {
+  let sight = o.sight()
+  if sight.site == 0 || numeric(o.kind(i.b), sight.left) != IN_INTEGER || o.kind(i.a) == IN_INTEGER || o.kind(i.a) == IN_DOUBLE { return false }
+  if sight.site == SITE_LIST || sight.site == SITE_RECORD {
+    let object = o.take_object(i.a)
+    let index = o.take_integer(i.b, 1)
+    let exit = o.m.exit()
+    o.find_element(object, index)
+    o.require_element()
+    o.m.check_barrier(object, exit)
+    o.load_boxed(i.c)
+    o.m.a.three(STORE_INDEXED, 8, SLOTS, 17)
+    return true
+  }
+  let element = sight.site.to_u32() - 1
+  let words: [u32; 10] = [0x3820_6800, 0x3820_6800, 0, 0x7820_7800, 0x7820_7800, 0xb820_7800, 0xb820_7800, 0, 0xbc20_7800, 0xfc20_7800]
+  if element >= 10 || words[element.to_u64()] == 0 || numeric(o.kind(i.c), sight.right) == IN_FRAME { return false }
+  let word = words[element.to_u64()]
+  let value = if element >= 8 { o.take_double(i.c, sight.right, 0) } else { o.take_bits(i.c, sight.right, INDEX_VALUE) }
+  let object = o.take_object(i.a)
+  let index = o.take_integer(i.b, 1)
+  o.find_window(object, index, element)
+  if element == 8 { o.m.a.two(0x1e62_4000, 1, value) }
+  o.m.a.three(word, if element == 8 { 1 } else { value }, 17, index)
+  true
+}
+
+pub fn Optimizer.require_shape(mut o: Optimizer, object: u32, shape: u32) {
+  let exit = o.strike()
+  o.m.a.immediate(LOAD_WORD, 16, object, OBJECT_SHAPE)
+  o.m.a.load(8, shape.to_u64())
+  o.m.a.three(COMPARE_WORD, 0, 16, 8)
+  o.m.a.branch(.NotEqual, exit)
+}
+
+pub fn Optimizer.find_slot(mut o: Optimizer, object: u32, slot: u32) {
+  o.m.a.immediate(LOAD_WORD, 17, object, OBJECT_START)
+  if slot > 0 { o.m.a.immediate(0x1100_0000, 17, 17, slot) }
+}
+
+pub fn Optimizer.get_property(mut o: Optimizer, i: Instruction, key: Key) -> bool {
+  let sight = o.sight()
+  let kind = o.kind(i.b)
+  if sight.site == 0 || kind == IN_INTEGER || kind == IN_DOUBLE { return false }
+  if key == o.m.length {
+    if sight.site != SITE_LIST { return false }
+    let object = o.take_object(i.b)
+    let exit = o.strike()
+    o.m.a.immediate(LOAD_BYTE, 16, object, OBJECT_KIND)
+    o.m.a.immediate(COMPARE_BYTE, 0, 16, KIND_ARRAY)
+    o.m.a.branch(.NotEqual, exit)
+    o.m.a.immediate(LOAD_BYTE, 16, object, OBJECT_INDEXED)
+    o.m.a.branch_nonzero(16, exit)
+    o.m.a.immediate(LOAD_WORD, 8, object, OBJECT_LENGTH)
+    o.keep_integer(i.a, 8)
+    return true
+  }
+  let cache = o.caches[o.m.pc - o.m.first]
+  if cache.shape == NOT_FOUND || cache.holder != 0 || cache.slot >= 4096 { return false }
+  let object = o.take_object(i.b)
+  o.require_shape(object, cache.shape)
+  o.find_slot(object, cache.slot)
+  o.m.a.three(LOAD_INDEXED, 8, SLOTS, 17)
+  o.keep_value(i.a, sight.result)
+  true
+}
+
+pub fn Optimizer.set_property(mut o: Optimizer, i: Instruction) -> bool {
+  let sight = o.sight()
+  let kind = o.kind(i.a)
+  let cache = o.caches[o.m.pc - o.m.first]
+  if sight.site == 0 || kind == IN_INTEGER || kind == IN_DOUBLE || cache.shape == NOT_FOUND || cache.holder != 0 || cache.slot >= 4096 { return false }
+  let object = o.take_object(i.a)
+  let exit = o.m.exit()
+  o.require_shape(object, cache.shape)
+  o.m.check_barrier(object, exit)
+  o.find_slot(object, cache.slot)
+  o.load_boxed(i.c)
+  o.m.a.three(STORE_INDEXED, 8, SLOTS, 17)
+  true
+}
+
+pub fn Optimizer.special(mut o: Optimizer, program: Program, i: Instruction) -> bool {
+  if o.sight().site == SITE_MIXED { return false }
+  match i.op {
+    .Add | .Subtract | .Multiply | .Divide | .AddInteger | .SubtractInteger | .Increment | .Decrement => o.arithmetic(i)
+    .Remainder => o.remainder(i)
+    .BitAnd | .BitOr | .BitXor | .ShiftLeft | .ShiftRight | .ShiftRightUnsigned | .BitAndInteger | .BitOrInteger | .ShiftLeftInteger | .ShiftRightInteger | .ShiftRightUnsignedInteger => o.bits(i)
+    .BitNot => {
+      let sight = o.sight()
+      if numeric(o.kind(i.b), sight.left) == IN_FRAME { return false }
+      let x = o.take_bits(i.b, sight.left, 1)
+      o.m.a.three(0x2a20_03e0, 8, 0, x)
+      o.keep_integer(i.a, 8)
+      true
+    }
+    .Negate => o.negate(i)
+    .Move | .ToNumber | .ToNumeric => o.transfer(i)
+    .Constant => o.constant(i, program.constants[i.target()])
+    .Less | .LessEqual | .Greater | .GreaterEqual | .Equal | .NotEqual | .StrictEqual | .StrictNotEqual => {
+      if o.compare(i) is .Some(condition) {
+        o.boolean(i, condition)
+        true
+      } else { false }
+    }
+    .GetIndex => o.get_index(i)
+    .SetIndex => o.set_index(i)
+    .GetProperty => o.get_property(i, program.keys[o.m.keys + i.c.to_u64()])
+    .SetProperty => o.set_property(i)
+    _ => false
+  }
+}
+
+pub fn Optimizer.land(mut o: Optimizer) { o.landings.push(Entry { pc: o.m.pc + 1, offset: o.m.a.words.len() * 4 }) }
+
+pub fn Optimizer.general(mut o: Optimizer, program: Program, i: Instruction) {
+  if reads(program, o.m.code.to_u64(), i) is .Some(places) {
+    for place in places { o.flush(place) }
+  }
+  let next = o.m.pc + 1 - o.m.first
+  let kept = o.m.labels[next]
+  let after = o.m.a.label()
+  o.m.labels[next] = after
+  translate(mut o.m, program, i)
+  o.m.a.bind(after)
+  o.m.labels[next] = kept
+  if writes(i) { o.m.state[i.a.to_u64()] = IN_FRAME }
+}
+
+pub fn Optimizer.branch(mut o: Optimizer, program: Program, i: Instruction) {
+  let truth = i.op == .JumpTrue || i.op == .JumpFalse
+  if truth && numeric(o.kind(i.a), o.sight().left) == IN_INTEGER {
+    let x = o.take_integer(i.a, 1)
+    let target = o.edge(i.target())
+    if i.op == .JumpTrue { o.m.a.branch_nonzero(x, target) } else { o.m.a.branch_zero(x, target) }
+    return
+  }
+  o.flush(i.a)
+  let at = i.target() - o.m.first
+  let kept = o.m.labels[at]
+  let target = o.edge(i.target())
+  o.m.labels[at] = target
+  o.general(program, i)
+  o.m.labels[at] = kept
+}
+
+pub fn Optimizer.test(mut o: Optimizer, program: Program, i: Instruction) {
+  let taken = o.at(o.m.pc + 1).target()
+  let rest = o.m.pc + 2
+  let condition = if o.sight().site == SITE_MIXED { Option.None<ichor.jit.Condition> } else { o.compare(i) }
+  if condition is .Some(condition) {
+    let target = o.edge(taken)
+    o.m.a.branch(if i.x == 1 { condition } else { condition.inverse() }, target)
+  } else {
+    o.flush(i.a)
+    if !takes_integer(i.op) { o.flush(i.b) }
+    let target = o.edge(taken)
+    let after = o.m.a.label()
+    let first = o.m.first
+    let kept = o.m.labels[taken - first]
+    let next = o.m.labels[rest - first]
+    o.m.labels[taken - first] = target
+    o.m.labels[rest - first] = after
+    translate(mut o.m, program, i)
+    o.m.a.bind(after)
+    o.m.labels[taken - first] = kept
+    o.m.labels[rest - first] = next
+  }
+  o.continue_at(rest)
+  o.pending = .Some(rest)
+}
+
+pub fn Optimizer.step(mut o: Optimizer, program: Program) -> bool {
+  let i = o.at(o.m.pc)
+  if o.sight().result & SEEN == 0 && o.attempts < GUESSES && i.op != .Jump {
+    let exit = o.strike()
+    o.m.a.jump(exit)
+    return false
+  }
+  if i.op == .Jump {
+    if i.target() <= o.m.pc {
+      let exit = o.m.exit()
+      o.m.spend(exit)
+    }
+    o.continue_at(i.target())
+    o.pending = .Some(i.target())
+    return false
+  }
+  if is_test(i.op) {
+    o.test(program, i)
+    return false
+  }
+  if i.op == .JumpTrue || i.op == .JumpFalse || i.op == .JumpNullish || i.op == .JumpDefined || i.op == .JumpHole {
+    o.branch(program, i)
+    return true
+  }
+  if o.special(program, i) { return true }
+  if stays_inline(i.op) {
+    o.general(program, i)
+    return true
+  }
+  o.flush_live()
+  if i.op == .NewObject || i.op == .NewArray {
+    o.general(program, i)
+    return true
+  }
+  o.forget()
+  if i.op == .Call || i.op == .New || i.op == .Return || i.op == .Arguments { o.restore_fixed() }
+  o.general(program, i)
+  if is_final(i.op) { return false }
+  o.land()
+  true
+}
+
+pub fn Optimizer.settle_pending(mut o: Optimizer, next: u64) {
+  if o.pending is .Some(target) {
+    if target != next { o.m.a.jump(o.m.at(target)) }
+  }
+  o.pending = .None
+}
+
+pub fn Optimizer.generate(mut o: Optimizer, program: Program) {
+  o.m.a = ichor.jit.Assembler.new()
+  o.m.labels.clear()
+  o.m.exits.clear()
+  o.m.snapshots.clear()
+  o.edges.clear()
+  o.landings.clear()
+  o.heads.clear()
+  o.changed = false
+  for _ in 0..o.instructions.len() + 3 { o.m.labels.push(o.m.a.label()) }
+  o.box = o.m.a.label()
+  let alive = false
+  for b in 0..o.blocks.len() {
+    let start = o.blocks[b].start
+    if alive { o.continue_at(start) }
+    alive = false
+    if !o.blocks[b].reached { continue }
+    o.settle_pending(start)
+    o.m.a.bind(o.m.at(start))
+    o.m.state = o.blocks[b].state.clone()
+    alive = true
+    for pc in start..o.blocks[b].end {
+      o.m.pc = pc
+      if !o.step(program) {
+        alive = false
+        break
+      }
+    }
+  }
+  o.settle_pending(0)
+  if alive {
+    o.flush_live()
+    o.m.leave(o.end.to_u32())
+  }
+  let edges: Vec<Edge> = []
+  std.mem.swap(mut edges, mut o.edges)
+  for edge in edges {
+    o.m.a.bind(edge.label)
+    o.m.state = edge.state.clone()
+    o.convert(edge.target)
+    o.m.a.jump(o.m.at(edge.target))
+  }
+  for b in 0..o.blocks.len() {
+    if !o.blocks[b].reached || !o.blocks[b].head && b > 0 { continue }
+    let start = o.blocks[b].start
+    let refusal = o.m.a.label()
+    o.heads.push(Entry { pc: start, offset: o.m.a.words.len() * 4 })
+    o.forget()
+    o.refusal = .Some(refusal)
+    o.convert(start)
+    o.refusal = .None
+    o.m.a.jump(o.m.at(start))
+    o.m.a.bind(refusal)
+    o.restore_fixed()
+    let here = o.origin + o.m.a.words.len() * 4
+    let away = o.addresses[start - o.m.first] + 4
+    o.m.a.emit(0x1400_0000 | (away.wrapping_sub(here) >> 2 & 0x3ff_ffff).to_u32())
+  }
+  o.m.a.bind(o.box)
+  o.m.box_double()
+  o.m.finish_routine()
+  for i in 0..o.m.exits.len() {
+    let exit: view Departure = o.m.exits[i]
+    let pc = exit.pc.to_u64()
+    let snapshot = exit.snapshot.to_u64()
+    let mark = (if exit.strike { STRUCK } else { 0 }) | (if exit.turned { TURNED } else { 0 })
+    o.m.a.bind(exit.label)
+    for place in 0..o.m.registers.to_u64() {
+      if o.m.is_live(pc, place) { o.m.spill(place, o.m.snapshots[snapshot][place], o.box) }
+    }
+    o.m.a.load(16, pc | mark)
+    o.m.a.immediate(STORE, 16, CONTEXT, CONTEXT_PC)
+    o.m.a.immediate(LOAD, 30, CONTEXT, CONTEXT_BACK)
+    o.m.a.emit(RETURN)
+  }
+}
+
+priv fn optimize(vm: Vm, code: u64, origin: u64) -> Option<Optimized> {
+  let source: view Code = vm.program.codes[code]
+  let first = source.entry.to_u64()
+  let end = first + source.size.to_u64()
+  if source.size == 0 || source.size > LARGEST_OPTIMIZED || source.registers > MOST_REGISTERS || source.generator || source.asynchronous { return .None }
+  let m = Builder { first, code: code.to_u32(), registers: source.registers, keys: source.keys.to_u64(), length: vm.names.length, call: vm.names.call, apply: vm.names.apply, plain: source.simple, optimizing: true }
+  let box = m.a.label()
+  let o = Optimizer {
+    m,
+    end,
+    origin,
+    instructions: vm.program.instructions[first..end].to_vec(),
+    sights: vm.sights[first..end].to_vec(),
+    caches: vm.caches[first..end].to_vec(),
+    addresses: vm.originals[code].clone(),
+    attempts: vm.tiers[code].attempts,
+    box,
+  }
+  o.find_live(vm.program)
+  o.find_blocks()
+  o.assign_homes()
+  for block in mut o.blocks {
+    if block.head && vm.heads.get_view(block.start.to_u32()) is .Some(hints) { block.hints = Vec.from_fn(hints.len(), |k| hints[k]) }
+  }
+  for b in 0..o.blocks.len() {
+    let start = o.blocks[b].start
+    if b > 0 && !o.blocks[b].head || o.sights[start - first].result & SEEN == 0 { continue }
+    o.forget_all()
+    o.m.pc = 0
+    o.join(start)
+  }
+  for _ in 0..24 {
+    o.generate(vm.program)
+    if !o.changed {
+      if !o.m.a.finish() { return .None }
+      return .Some(Optimized { code: o.m.a.bytes(), heads: o.heads.clone(), landings: o.landings.clone() })
+    }
+  }
+  .None
+}
+
+pub fn Optimizer.forget_all(mut o: Optimizer) { o.m.state = Vec.filled(o.m.registers.to_u64(), IN_FRAME) }
