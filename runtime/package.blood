@@ -5,5 +5,5 @@ Package {
   entry: "ichor.runtime.main"
   deps: [Dep { name: "ichor", caps: [] }, Dep { name: "ichor.locales", caps: [] }, Dep { name: "ichor.native", caps: [], allow_ffi: true }, Dep { name: "ichor-shell", caps: [.Clock, .Env, .Fs, .Stdio], allow_ffi: true }]
   caps: [.Clock, .Env, .Fs, .Net, .Random, .Stdio]
-  ffi: Ffi { symbols: ["@indirect", "ichor_compute", "memcpy", "memset", "mmap", "munmap", "pthread_jit_write_protect_np", "sys_icache_invalidate"] }
+  ffi: Ffi { symbols: ["@indirect", "__clear_cache", "getpagesize", "ichor_compute", "memcpy", "memset", "mmap", "mprotect", "munmap", "pthread_jit_write_protect_np", "sys_icache_invalidate"] }
 }

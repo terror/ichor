@@ -1,5 +1,17 @@
 namespace ichor
 
+test "views of missing memory are empty" {
+  let vm = Vm.new()
+  vm.define_host("foo", 1, 0)
+  let source = "const bar = new Uint8Array(new ArrayBuffer(4), 2); bar.buffer.transfer(); foo(bar); const baz = new ArrayBuffer(4, { maxByteLength: 8 }), bob = new Uint8Array(baz, 2, 2); baz.resize(1); foo(bob)"
+  assert vm.start("0", source, false) is .None
+  assert vm.advance(1000) is .Finished
+  let calls = vm.take_calls()
+  assert calls.len() == 2
+  for call in calls { assert call.arguments[0] is .Bytes(bytes) && bytes == [] }
+  vm.close()
+}
+
 test "host functions" {
   let vm = Vm.new()
   vm.define_host("foo", 1, 0)

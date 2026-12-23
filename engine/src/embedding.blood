@@ -131,9 +131,9 @@ priv fn to_host(mut vm: Vm, value: Value, depth: u64) -> HostValue fails { Throw
 
 priv fn typed_bytes(vm: Vm, value: Value) -> Vec<u8> {
   let view = view_of(vm, value)
-  let size = view_bytes(vm, view) ?? 0
+  let size = view_bytes(vm, view) ?? { return [] }
   let buffer: view Buffer = vm.buffers[view.buffer.to_u64()]
-  if buffer.memory != 0 { return [] }
+  if buffer.memory != 0 || view.offset + size > buffer.bytes.len() { return [] }
   std.slice.to_vec(buffer.bytes[view.offset..view.offset + size])
 }
 

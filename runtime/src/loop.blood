@@ -30,7 +30,7 @@ pub linear struct Runtime {
 pub fn open_runtime(path: str, source: [u8], module: bool) -> Runtime needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
   let poller = std.sys.Poll.open()?
   let vm = ichor.Vm.new()
-  vm.locales = ichor.locales.parts()
+  vm.set_locales(ichor.locales.chunks())
   vm.now = ichor.shell.milliseconds()
   vm.ticking = true
   vm.compiles = ichor.native.supported()
@@ -277,7 +277,7 @@ priv fn respond(mut runtime: Runtime, id: u32, rejected: bool, arguments: [ichor
   let body = if rejected { [] } else { body_of(arguments[0]) }
   if arguments[0] is .Record(fields) {
     for field in fields {
-      if field.0 == "status" && field.1 is .Number(number) { status = number.to_u64() }
+      if field.0 == "status" && field.1 is .Number(number) && number >= 200.0 && number < 600.0 { status = number.to_u64() }
       if field.0 == "body" { body = body_of(field.1) }
       if field.0 == "headers" && field.1 is .Record(items) {
         for item in items {
