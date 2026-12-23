@@ -65,8 +65,7 @@ priv fn mark_key(mut vm: Vm, mut m: Marker, key: Key) {
 }
 
 priv fn mark_roots(mut vm: Vm, mut m: Marker) {
-  trace(mut vm, mut m, Value.string(0))
-  trace(mut vm, mut m, Value.string(EMPTY_STRING))
+  for id in 0u32..FIRST_SINGLE + 256 { trace(mut vm, mut m, Value.string(id)) }
   for i in 0..vm.top { trace(mut vm, mut m, vm.stack[i]) }
   for i in 0..vm.roots.len() { trace(mut vm, mut m, vm.roots[i]) }
   for i in 0..vm.frames.len() {

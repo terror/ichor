@@ -72,6 +72,7 @@ priv struct RegexCompiler {
 @derive(Copy)
 priv struct Backtrack {
   pc: u32
+  hint: u32 = 0xffff_ffff
   position: u64
   trail: u64
   low: u64
@@ -84,11 +85,11 @@ priv struct Trail {
 }
 
 priv struct Matcher {
-  slots: Vec<i64>
-  branches: Vec<Backtrack>
-  trail: Vec<Trail>
-  position: u64
-  budget: u64
+  slots: Vec<i64> = []
+  branches: Vec<Backtrack> = []
+  trail: Vec<Trail> = []
+  position: u64 = 0
+  budget: u64 = 0
 }
 
 @derive(Copy)
@@ -148,6 +149,7 @@ priv fn find_first(steps: Vec<RegexStep>, sets: Vec<CharacterSet>, entry: u64, m
   }
 }
 
+@inline
 priv fn FirstUnits.contains(first: FirstUnits, unit: u32) -> bool {
   if unit < 64 { return first.low >> unit & 1 == 1 }
   if unit < 128 { return first.high >> (unit - 64) & 1 == 1 }
@@ -300,10 +302,14 @@ priv fn store_slot(mut m: Matcher, slot: u32, value: i64) {
   m.slots[slot.to_u64()] = value
 }
 
-priv fn backtrack(mut m: Matcher, floor: u64) -> Option<u64> {
+priv fn backtrack(text: Text, mut m: Matcher, floor: u64) -> Option<u64> {
   if m.branches.len() <= floor { return .None }
   let last = m.branches.len() - 1
   let branch = m.branches[last]
+  if branch.hint != 0xffff_ffff {
+    let length = text.length.to_u64()
+    while branch.position > branch.low && (branch.position >= length || text.unit(branch.position) != branch.hint) { branch.position -= 1 }
+  }
   while m.trail.len() > branch.trail {
     if m.trail.try_pop() is .Some(entry) { m.slots[entry.slot.to_u64()] = entry.value }
   }
@@ -395,38 +401,63 @@ priv fn folds_word(regex: Regex, options: u32) -> bool { options & STEP_IGNORE_C
 
 priv fn word_like(value: u32, extra: bool) -> bool { is_word(value) || extra && (value == 0x17f || value == 0x212a) }
 
-priv fn search_regex(regex: Regex, text: Text, start: u64) -> Option<Vec<i64>> fails { TooComplex } {
+priv fn search_regex(regex: Regex, text: Text, mut m: Matcher, start: u64, sticky: bool) -> bool fails { TooComplex } {
   let unicode = regex.flags.unicode || regex.flags.unicode_sets
-  let sticky = regex.flags.sticky
   let anchored = regex.steps[0].op == .Start && regex.steps[0].d & STEP_MULTILINE == 0
   let length = text.length.to_u64()
-  let m = Matcher { slots: Vec.filled(regex.slots.to_u64(), -1), branches: [], trail: [], position: start, budget: 0 }
+  m.branches.clear()
+  m.trail.clear()
+  m.slots.clear()
+  for _ in 0..regex.slots { m.slots.push(-1) }
   let at = start
   while at <= length {
     if regex.first.known {
-      if !sticky {
-        while at < length && !regex.first.contains(text.unit(at)) { at += 1 }
-      }
-      if at == length { return .None }
+      if !sticky { at = find_start(regex.first, text, at) }
+      if at == length { return false }
     }
-    if anchored && at > 0 { return .None }
+    if anchored && at > 0 { return false }
     m.position = at
     m.budget = 200_000_000
     if run_regex(regex, text, mut m, 0)? {
       m.slots[0] = at.to_i64()
       m.slots[1] = m.position.to_i64()
       m.slots.truncate((regex.pattern.captures.to_u64() + 1) * 2)
-      let Matcher { slots, .. } = move m
-      return .Some(slots)
+      return true
     }
-    if sticky { return .None }
-    if !m.trail.is_empty() {
-      m.trail.clear()
-      for slot in mut m.slots { slot = -1 }
-    }
-    at += std.num.max(read_forward(text, at, unicode).1, 1)
+    if sticky { return false }
+    while m.trail.try_pop() is .Some(entry) { m.slots[entry.slot.to_u64()] = entry.value }
+    at += if unicode { std.num.max(read_forward(text, at, true).1, 1) } else { 1 }
   }
-  .None
+  false
+}
+
+priv fn find_start(first: FirstUnits, text: Text, start: u64) -> u64 {
+  let at = start
+  if text.units.is_empty() {
+    let bytes: [u8] = text.bytes
+    while at < bytes.len() && !first.contains(bytes[at].to_u32()) { at += 1 }
+  } else {
+    let units: [u16] = text.units
+    while at < units.len() && !first.contains(units[at].to_u32()) { at += 1 }
+  }
+  at
+}
+
+priv fn run_end(regex: Regex, text: Text, item: RegexStep, start: u64, limit: u64) -> u64 {
+  let at = start
+  if item.op == .Character {
+    while at < limit && text.unit(at) == item.a { at += 1 }
+    return at
+  }
+  let set: view CharacterSet = regex.sets[item.a.to_u64()]
+  if text.units.is_empty() {
+    let bytes: [u8] = text.bytes
+    while at < limit && set_contains(set, bytes[at].to_u32()) { at += 1 }
+  } else {
+    let units: [u16] = text.units
+    while at < limit && set_contains(set, units[at].to_u32()) { at += 1 }
+  }
+  at
 }
 
 priv fn run_regex(regex: Regex, text: Text, mut m: Matcher, entry: u64) -> bool fails { TooComplex } {
@@ -444,6 +475,16 @@ priv fn run_regex(regex: Regex, text: Text, mut m: Matcher, entry: u64) -> bool 
         m.branches.truncate(floor)
         return true
       }
+      .Character if !unicode && step.d & STEP_BACKWARD == 0 => {
+        let matched = m.position < length && text.unit(m.position) == step.a
+        if matched { m.position += 1 }
+        matched
+      }
+      .Set if !unicode && step.d & STEP_BACKWARD == 0 => {
+        let matched = m.position < length && set_contains(regex.sets[step.a.to_u64()], text.unit(m.position))
+        if matched { m.position += 1 }
+        matched
+      }
       .Character | .Set => {
         let backward = step.d & STEP_BACKWARD != 0
         let (value, width) = if backward { read_backward(text, m.position, unicode) } else { read_forward(text, m.position, unicode) }
@@ -452,20 +493,31 @@ priv fn run_regex(regex: Regex, text: Text, mut m: Matcher, entry: u64) -> bool 
         matched
       }
       .Strings => match_strings(regex, text, mut m, step, pc, unicode)
+      .Run if !unicode => {
+        let start = m.position
+        let limit = if step.c.to_u64() < length - start { start + step.c.to_u64() } else { length }
+        let end = run_end(regex, text, regex.steps[pc], start, limit)
+        let low = start + step.b.to_u64()
+        pc += 1
+        if end > low {
+          let next = regex.steps[pc]
+          let hint = if next.op == .Character && next.d & STEP_BACKWARD == 0 { next.a } else { 0xffff_ffff }
+          m.branches.push(Backtrack { pc: pc.to_u32(), hint, position: end - 1, trail: m.trail.len(), low })
+        }
+        m.position = end
+        end >= low
+      }
       .Run => {
         let item = regex.steps[pc]
         pc += 1
         let count: u32 = 0
-        let low = m.position
         while count < step.c {
           let (value, width) = read_forward(text, m.position, unicode)
           if !step_matches(regex, item, value) { break }
-          if unicode && count >= step.b { m.branches.push(Backtrack { pc: pc.to_u32(), position: m.position, trail: m.trail.len(), low: m.position }) }
+          if count >= step.b { m.branches.push(Backtrack { pc: pc.to_u32(), position: m.position, trail: m.trail.len(), low: m.position }) }
           m.position += width
           count += 1
-          if count == step.b { low = m.position }
         }
-        if !unicode && count > step.b { m.branches.push(Backtrack { pc: pc.to_u32(), position: m.position - 1, trail: m.trail.len(), low }) }
         count >= step.b
       }
       .Start => m.position == 0 || step.d & STEP_MULTILINE != 0 && is_newline(text.unit(m.position - 1))
@@ -532,7 +584,7 @@ priv fn run_regex(regex: Regex, text: Text, mut m: Matcher, entry: u64) -> bool 
       .Fail => false
     }
     if matched { continue }
-    if backtrack(mut m, floor) is .Some(target) { pc = target } else { return false }
+    if backtrack(text, mut m, floor) is .Some(target) { pc = target } else { return false }
   }
   false
 }

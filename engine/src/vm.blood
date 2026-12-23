@@ -212,6 +212,9 @@ pub linear struct Vm {
   priv rejections: Vec<Value>
   priv kept: Vec<Value> = []
   priv arguments_shape: u32 = 0
+  priv regexp_shape: u32 = 0
+  priv match_shape: u32 = 0
+  priv matcher: Matcher = Matcher {}
   priv caches: Vec<Cache>
   priv stubs: Vec<Stub>
   priv staged: Call

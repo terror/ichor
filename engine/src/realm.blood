@@ -239,6 +239,7 @@ priv struct Realm {
   types: Vec<Value> = []
   has_instance: Value = UNDEFINED
   array_values: Value = UNDEFINED
+  regexp_slots: Value = UNDEFINED
   array_constructor: Value = UNDEFINED
   thrower: Value = UNDEFINED
   promise_constructor: Value = UNDEFINED
@@ -288,6 +289,8 @@ priv struct Names {
   groups: Key
   indices: Key
   last_index: Key
+  exec: Key
+  flags: Key
 }
 
 pub const SYMBOL_ITERATOR: u32 = 0
@@ -352,6 +355,8 @@ priv fn make_names(mut heap: Heap) -> Names {
     groups: heap.name("groups"),
     indices: heap.name("indices"),
     last_index: heap.name("lastIndex"),
+    exec: heap.name("exec"),
+    flags: heap.name("flags"),
   }
 }
 
@@ -684,7 +689,7 @@ priv fn collect_roots(mut vm: Vm) {
     vm.roots.push(entry.flags)
   }
   let names = vm.names
-  for key in [names.length, names.name, names.prototype, names.constructor, names.message, names.stack, names.cause, names.errors, names.done, names.value, names.next, names.return_key, names.throw_key, names.then, names.to_string, names.value_of, names.to_json, names.get, names.set, names.writable, names.enumerable, names.configurable, names.callee, names.raw, names.index, names.input, names.groups, names.indices, names.last_index] {
+  for key in [names.length, names.name, names.prototype, names.constructor, names.message, names.stack, names.cause, names.errors, names.done, names.value, names.next, names.return_key, names.throw_key, names.then, names.to_string, names.value_of, names.to_json, names.get, names.set, names.writable, names.enumerable, names.configurable, names.callee, names.raw, names.index, names.input, names.groups, names.indices, names.last_index, names.exec, names.flags] {
     vm.roots.push(Value.string(key.id()))
   }
 }
@@ -734,6 +739,7 @@ priv fn view_realm(realm: Realm) -> Vec<Value> {
     realm.abstract_source,
     realm.has_instance,
     realm.array_values,
+    realm.regexp_slots,
     realm.array_constructor,
     realm.thrower,
     realm.promise_constructor,

@@ -159,6 +159,8 @@ priv fn build_legacy(mut vm: Vm) {
   methods(mut vm, global, [("escape", 1), ("unescape", 1)], .Escape)
   let regexp = vm.realm.regexp
   method(mut vm, regexp, "compile", 2, .RegExpCompile, 0)
+  let slots = vm.heap.objects[regexp.id().to_u64()].slots.clone()
+  vm.realm.regexp_slots = new_array(mut vm, move slots)
   method(mut vm, constructor_of(vm, regexp), "escape", 1, .RegExpEscape, 0)
   let date = vm.realm.date
   if vm.heap.own_property(date.id(), vm.heap.name("toUTCString")) is .Some(slot) { hidden(mut vm, date, "toGMTString", slot.value) }

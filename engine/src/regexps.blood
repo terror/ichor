@@ -18,12 +18,53 @@ priv struct LegacyMatch {
   valid: bool = true
 }
 
+@derive(Copy)
+priv struct PlainPattern {
+  index: u64
+  captures: u64
+  global: bool
+  sticky: bool
+  unicode: bool
+  indices: bool
+  named: bool
+}
+
 priv const LEGACY_MATCHES: [(str, str); 4] = [("lastMatch", "$$&"), ("lastParen", "$$+"), ("leftContext", "$$`"), ("rightContext", "$$'")]
 
-priv fn remember_match(mut vm: Vm, regexp: Value, text: Value, slots: Vec<i64>) {
+priv fn plain_pattern(vm: Vm, regexp: Value) -> Option<PlainPattern> {
+  if !regexp.is_object() { return .None }
+  let object: view Object = vm.heap.objects[regexp.id().to_u64()]
+  if object.kind != .RegExp || object.prototype != vm.realm.regexp || object.shape != vm.regexp_shape || !object.slots[0].is_integer() || object.slots[0].to_integer() < 0 { return .None }
+  let current: view Vec<Value> = vm.heap.objects[vm.realm.regexp.id().to_u64()].slots
+  let original: view Vec<Value> = vm.heap.objects[vm.realm.regexp_slots.id().to_u64()].elements
+  if current[..] != original[..] { return .None }
+  let regex: view Regex = vm.patterns[object.data].regex
+  let flags = regex.flags
+  .Some(PlainPattern { index: object.data, captures: regex.pattern.captures.to_u64(), global: flags.global, sticky: flags.sticky, unicode: flags.unicode || flags.unicode_sets, indices: flags.indices, named: !regex.pattern.names.is_empty() })
+}
+
+priv fn find_match(mut vm: Vm, index: u64, text: Value, start: u64, sticky: bool) -> bool fails { Throw } {
+  let complex = false
+  let found = try { search_regex(vm.patterns[index].regex, vm.heap.strings[text.id().to_u64()], mut vm.matcher, start, sticky)? } catch {
+    TooComplex {} => {
+      complex = true
+      false
+    }
+  }
+  if complex { fail throw_error(mut vm, .Error, "Regular expression took too many steps") }
+  found
+}
+
+priv fn remember_match(mut vm: Vm, regexp: Value, text: Value) {
   let owner = vm.heap.objects[regexp.id().to_u64()].inner
   let realm = vm.current.to_u64()
-  if owner == vm.realm.regexp { vm.matches[realm] = LegacyMatch { text, input: text, slots: slots.clone() } } else if owner == UNDEFINED { vm.matches[realm] = LegacyMatch { input: HOLE, valid: false } }
+  if owner == vm.realm.regexp {
+    vm.matches[realm].text = text
+    vm.matches[realm].input = text
+    vm.matches[realm].valid = true
+    vm.matches[realm].slots.clear()
+    vm.matches[realm].slots.append_copy(vm.matcher.slots)
+  } else if owner == UNDEFINED { vm.matches[realm] = LegacyMatch { input: HOLE, valid: false } }
 }
 
 priv fn legacy_match(mut vm: Vm, call: Call) -> Value fails { Throw } {
@@ -96,8 +137,13 @@ priv fn compile_pattern(mut vm: Vm, source: Value, flags: Value) -> u64 fails { 
 priv fn new_regexp(mut vm: Vm, prototype: Value, source: Value, flags: Value) -> Value fails { Throw } {
   let data = compile_pattern(mut vm, source, flags)?
   let inner = vm.realm.regexp
+  if vm.regexp_shape != 0 {
+    let shape = vm.regexp_shape
+    return Value.object(vm.heap.add_object(Object { kind: .RegExp, prototype, inner, data, shape, slots: [Value.integer(0)] }))
+  }
   let id = vm.heap.add_object(Object { kind: .RegExp, prototype, inner, data })
   vm.heap.define(id, vm.names.last_index, Value.integer(0), WRITABLE)
+  vm.regexp_shape = vm.heap.objects[id.to_u64()].shape
   Value.object(id)
 }
 
@@ -136,56 +182,58 @@ priv fn regexp_exec(mut vm: Vm, call: Call) -> Value fails { Throw } {
 }
 
 priv fn exec_regexp(mut vm: Vm, regexp: Value, text: Value) -> Value fails { Throw } {
+  if !test_regexp(mut vm, regexp, text)? { return NULL }
+  match_result(mut vm, vm.heap.objects[regexp.id().to_u64()].data, text)
+}
+
+priv fn test_regexp(mut vm: Vm, regexp: Value, text: Value) -> bool fails { Throw } {
   if kind_of(vm, regexp) != .RegExp { fail incompatible(mut vm, "RegExp.prototype.exec", regexp) }
-  let last = get(mut vm, regexp, vm.names.last_index)?
-  let last = to_length(mut vm, last)?
-  let index = vm.heap.objects[regexp.id().to_u64()].data
-  let global = vm.patterns[index].regex.flags.global
-  let sticky = vm.patterns[index].regex.flags.sticky
-  let indices = vm.patterns[index].regex.flags.indices
-  let unicode = vm.patterns[index].regex.flags.unicode || vm.patterns[index].regex.flags.unicode_sets
-  let moves = global || sticky
+  let id = regexp.id().to_u64()
+  let last = vm.heap.objects[id].slots[0]
+  let last = if last.is_integer() && last.to_integer() >= 0 { last.to_integer().to_u64() } else { to_length(mut vm, last)? }
+  let index = vm.heap.objects[id].data
+  let flags = vm.patterns[index].regex.flags
+  let unicode = flags.unicode || flags.unicode_sets
+  let moves = flags.global || flags.sticky
   let start = if moves { last } else { 0 }
   vm.heap.flatten(text)
   let length = vm.heap.length_of(text).to_u64()
-  let complex = false
-  let found: Option<Vec<i64>> = try {
-    let at = if unicode && start > 0 && start < length && read_backward(vm.heap.strings[text.id().to_u64()], start + 1, true).1 == 2 { start - 1 } else { start }
-    search_regex(vm.patterns[index].regex, vm.heap.strings[text.id().to_u64()], at)?
-  } catch {
-    TooComplex {} => {
-      complex = true
-      .None
-    }
+  let at = if unicode && start > 0 && start < length && read_backward(vm.heap.strings[text.id().to_u64()], start + 1, true).1 == 2 { start - 1 } else { start }
+  let found = find_match(mut vm, index, text, at, flags.sticky)?
+  if found { remember_match(mut vm, regexp, text) }
+  if moves {
+    let next = Value.count(if found { vm.matcher.slots[1].to_u64() } else { 0 })
+    if vm.heap.objects[id].shape == vm.regexp_shape { vm.heap.objects[id].slots[0] = next } else { set(mut vm, regexp, vm.names.last_index, next, true)? }
   }
-  if complex { fail throw_error(mut vm, .Error, "Regular expression took too many steps") }
-  if found is .Some(slots) {
-    remember_match(mut vm, regexp, text, slots)
-    if moves { set(mut vm, regexp, vm.names.last_index, Value.count(slots[1].to_u64()), true)? }
-    return match_result(mut vm, index, text, slots, indices)
-  }
-  if moves { set(mut vm, regexp, vm.names.last_index, Value.integer(0), true)? }
-  NULL
+  found
 }
 
-priv fn match_result(mut vm: Vm, pattern: u64, text: Value, slots: Vec<i64>, indices: bool) -> Value {
-  let elements: Vec<Value> = []
-  let pairs: Vec<Value> = []
-  for i in 0..slots.len() / 2 {
-    if slots[i * 2] < 0 || slots[i * 2 + 1] < 0 {
-      elements.push(UNDEFINED)
-      pairs.push(UNDEFINED)
-      continue
-    }
-    elements.push(vm.heap.substring(text, slots[i * 2].to_u64(), slots[i * 2 + 1].to_u64()))
-    if indices { pairs.push(new_array(mut vm, [Value.count(slots[i * 2].to_u64()), Value.count(slots[i * 2 + 1].to_u64())])) }
-  }
+priv fn matched_range(mut vm: Vm, text: Value, group: u64) -> Value {
+  let start = vm.matcher.slots[group * 2]
+  let end = vm.matcher.slots[group * 2 + 1]
+  if start < 0 || end < 0 { UNDEFINED } else { vm.heap.substring(text, start.to_u64(), end.to_u64()) }
+}
+
+priv fn match_result(mut vm: Vm, pattern: u64, text: Value) -> Value {
+  let count = vm.patterns[pattern].regex.pattern.captures.to_u64() + 1
+  let elements = Vec.with_capacity<Value>(count)
+  for i in 0..count { elements.push(matched_range(mut vm, text, i)) }
   let groups = group_object(mut vm, pattern, elements)
+  let slots: Vec<Value> = [Value.count(vm.matcher.slots[0].to_u64()), text, groups]
+  if !vm.patterns[pattern].regex.flags.indices {
+    let prototype = vm.realm.array
+    if vm.match_shape != 0 { return Value.object(vm.heap.add_object(Object { kind: .Array, prototype, elements, shape: vm.match_shape, slots })) }
+  }
   let result = new_array(mut vm, move elements)
-  vm.heap.define(result.id(), vm.names.index, Value.count(slots[0].to_u64()), DEFAULT_FLAGS)
-  vm.heap.define(result.id(), vm.names.input, text, DEFAULT_FLAGS)
-  vm.heap.define(result.id(), vm.names.groups, groups, DEFAULT_FLAGS)
-  if indices {
+  for i in 0..3u64 { vm.heap.define(result.id(), [vm.names.index, vm.names.input, vm.names.groups][i], slots[i], DEFAULT_FLAGS) }
+  vm.match_shape = vm.heap.objects[result.id().to_u64()].shape
+  if vm.patterns[pattern].regex.flags.indices {
+    let pairs: Vec<Value> = []
+    for i in 0..count {
+      let start = vm.matcher.slots[i * 2]
+      let end = vm.matcher.slots[i * 2 + 1]
+      pairs.push(if start < 0 || end < 0 { UNDEFINED } else { new_array(mut vm, [Value.count(start.to_u64()), Value.count(end.to_u64())]) })
+    }
     let groups = group_object(mut vm, pattern, pairs)
     let pairs = new_array(mut vm, move pairs)
     vm.heap.define(pairs.id(), vm.names.groups, groups, DEFAULT_FLAGS)

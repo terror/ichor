@@ -101,6 +101,8 @@ pub struct Slot {
 
 pub const EMPTY_STRING: u32 = 1
 
+pub const FIRST_SINGLE: u32 = 2
+
 priv const DENSE_GAP: u64 = 1024
 
 pub fn Heap.new() -> Heap {
@@ -117,6 +119,10 @@ pub fn Heap.new() -> Heap {
     allocated: 0,
   }
   heap.intern(Value.string(EMPTY_STRING))
+  for byte in 0u16..256 {
+    heap.strings.push(Text { length: 1, bytes: [byte.to_u8()], units: [] })
+    let _ = heap.intern(Value.string(FIRST_SINGLE + byte.to_u32()))
+  }
   heap
 }
 

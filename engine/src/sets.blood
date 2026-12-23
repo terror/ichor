@@ -333,6 +333,7 @@ priv fn set_step(mut c: RegexCompiler, move set: CharacterSet, options: u32) -> 
   RegexStep { op, a: (c.sets_used.len() - 1).to_u32(), d: options }
 }
 
+@inline
 priv fn set_contains(set: CharacterSet, value: u32) -> bool {
   if value < 64 { return set.low >> value & 1 == 1 }
   if value < 128 { return set.high >> (value - 64) & 1 == 1 }

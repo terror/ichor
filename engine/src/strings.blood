@@ -23,6 +23,7 @@ priv fn text_of_units(move units: Vec<u16>) -> Text {
   Text { length, bytes, units: [] }
 }
 
+@inline
 pub fn Text.unit(text: Text, index: u64) -> u32 {
   if text.units.is_empty() { text.bytes[index].to_u32() } else { text.units[index].to_u32() }
 }
@@ -70,7 +71,42 @@ pub fn Heap.string(mut heap: Heap, source: [u8]) -> Value {
 
 pub fn Heap.string_of_units(mut heap: Heap, move units: Vec<u16>) -> Value {
   if units.is_empty() { return Value.string(EMPTY_STRING) }
+  if units.len() == 1 && units[0] < 256 { return Value.string(FIRST_SINGLE + units[0].to_u32()) }
   Value.string(heap.add_text(text_of_units(move units)))
+}
+
+pub struct TextBuilder {
+  bytes: Vec<u8> = []
+  units: Vec<u16> = []
+  wide: bool = false
+}
+
+pub fn TextBuilder.push(mut b: TextBuilder, text: Text, start: u64, end: u64) {
+  if start >= end { return }
+  if !b.wide {
+    if text.units.is_empty() {
+      b.bytes.push_bytes(text.bytes[start..end])
+      return
+    }
+    b.wide = true
+    for byte in b.bytes { b.units.push(byte.to_u16()) }
+    b.bytes = []
+  }
+  if text.units.is_empty() {
+    for i in start..end { b.units.push(text.bytes[i].to_u16()) }
+  } else {
+    for i in start..end { b.units.push(text.units[i]) }
+  }
+}
+
+pub fn TextBuilder.len(b: TextBuilder) -> u64 { b.bytes.len() + b.units.len() }
+
+pub fn Heap.build_text(mut heap: Heap, move b: TextBuilder) -> Value {
+  let TextBuilder { bytes, units, wide } = move b
+  if wide { return heap.string_of_units(move units) }
+  if bytes.is_empty() { return Value.string(EMPTY_STRING) }
+  if bytes.len() == 1 { return Value.string(FIRST_SINGLE + bytes[0].to_u32()) }
+  Value.string(heap.add_text(Text { length: bytes.len().to_u32(), bytes, units: [] }))
 }
 
 pub fn Heap.length_of(heap: Heap, string: Value) -> u32 { heap.strings[string.id().to_u64()].length }
@@ -78,7 +114,7 @@ pub fn Heap.length_of(heap: Heap, string: Value) -> u32 { heap.strings[string.id
 pub fn Heap.flatten(mut heap: Heap, string: Value) {
   let id = string.id().to_u64()
   if !is_rope(heap.strings[id]) { return }
-  let units = Vec.with_capacity<u16>(heap.strings[id].length.to_u64())
+  let built = TextBuilder {}
   let pending: Vec<u32> = [string.id()]
   while pending.try_pop() is .Some(id) {
     let part = id.to_u64()
@@ -86,12 +122,13 @@ pub fn Heap.flatten(mut heap: Heap, string: Value) {
       pending.push(heap.strings[part].right)
       pending.push(heap.strings[part].left)
     } else {
-      for i in 0..heap.strings[part].length.to_u64() { units.push(heap.strings[part].unit(i).to_u16()) }
+      let length = heap.strings[part].length.to_u64()
+      built.push(heap.strings[part], 0, length)
     }
   }
-  let flat = text_of_units(move units)
-  heap.strings[id].bytes = std.mem.take(mut flat.bytes)
-  heap.strings[id].units = std.mem.take(mut flat.units)
+  let TextBuilder { bytes, units, .. } = move built
+  heap.strings[id].bytes = bytes
+  heap.strings[id].units = units
   heap.strings[id].left = 0
   heap.strings[id].right = 0
 }
@@ -125,9 +162,12 @@ pub fn Heap.concat(mut heap: Heap, left: Value, right: Value) -> Value {
   if length >= ROPE_MINIMUM {
     return Value.string(heap.add_text(Text { length, bytes: [], units: [], left: left.id(), right: right.id() }))
   }
-  let units = heap.units(left)
-  for unit in heap.units(right) { units.push(unit) }
-  heap.string_of_units(move units)
+  heap.flatten(left)
+  heap.flatten(right)
+  let built = TextBuilder {}
+  built.push(heap.strings[left.id().to_u64()], 0, a.to_u64())
+  built.push(heap.strings[right.id().to_u64()], 0, b.to_u64())
+  heap.build_text(move built)
 }
 
 pub fn Heap.substring(mut heap: Heap, string: Value, start: u64, end: u64) -> Value {
@@ -135,8 +175,14 @@ pub fn Heap.substring(mut heap: Heap, string: Value, start: u64, end: u64) -> Va
   if start == 0 && end == heap.length_of(string).to_u64() { return string }
   heap.flatten(string)
   let id = string.id().to_u64()
+  if heap.strings[id].units.is_empty() {
+    if end == start + 1 { return Value.string(FIRST_SINGLE + heap.strings[id].bytes[start].to_u32()) }
+    let bytes = Vec.with_capacity<u8>(end - start)
+    bytes.push_bytes(heap.strings[id].bytes[start..end])
+    return Value.string(heap.add_text(Text { length: (end - start).to_u32(), bytes, units: [] }))
+  }
   let units = Vec.with_capacity<u16>(end - start)
-  for i in start..end { units.push(heap.strings[id].unit(i).to_u16()) }
+  for i in start..end { units.push(heap.strings[id].units[i]) }
   heap.string_of_units(move units)
 }
 
@@ -147,6 +193,7 @@ pub fn Heap.same_text(mut heap: Heap, left: Value, right: Value) -> bool {
   if heap.strings[a].length != heap.strings[b].length || heap.strings[a].interned && heap.strings[b].interned { return false }
   heap.flatten(left)
   heap.flatten(right)
+  if heap.strings[a].units.is_empty() && heap.strings[b].units.is_empty() { return heap.strings[a].bytes[..] == heap.strings[b].bytes[..] }
   for i in 0..heap.strings[a].length.to_u64() {
     if heap.strings[a].unit(i) != heap.strings[b].unit(i) { return false }
   }
