@@ -7,6 +7,7 @@ pub shareable service Machine {
   fn objects_at(objects: [Object]) -> u64
   fn bytes_at(bytes: [u8]) -> u64
   fn units_at(units: [u16]) -> u64
+  fn values_at(values: [Value]) -> u64
   fn caches_at(caches: [Cache]) -> u64
   fn closures_at(closures: [Closure]) -> u64
   fn targets_at(targets: [Target]) -> u64
@@ -24,6 +25,7 @@ pub layer Interpreted: Machine {
   fn objects_at(objects: [Object]) -> u64 { 0 }
   fn bytes_at(bytes: [u8]) -> u64 { 0 }
   fn units_at(units: [u16]) -> u64 { 0 }
+  fn values_at(values: [Value]) -> u64 { 0 }
   fn caches_at(caches: [Cache]) -> u64 { 0 }
   fn closures_at(closures: [Closure]) -> u64 { 0 }
   fn targets_at(targets: [Target]) -> u64 { 0 }
@@ -93,12 +95,13 @@ priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
   while vm.windows.len() < vm.views.len() { vm.windows.push(Window {}) }
   while vm.routes.len() < vm.natives.len() {
     let routine = routine_of(vm.natives[vm.routes.len()])
-    let address = if vm.natives[vm.routes.len()].id == .FunctionCall { FORWARDS } else if routine < vm.routines.len() { vm.routines[routine] } else { 0 }
+    let address = if vm.natives[vm.routes.len()].id == .FunctionCall { FORWARDS } else if vm.natives[vm.routes.len()].id == .FunctionApply { APPLIES } else if routine < vm.routines.len() { vm.routines[routine] } else { 0 }
     vm.routes.push(address)
   }
   let size = vm.routes.len() + vm.caches.len() + vm.addresses.len() + vm.targets.len() + vm.windows.len() + vm.spare.len()
-  if size != vm.located || vm.heap.is_crowded() || vm.closures.len() > RESERVED_CLOSURES {
+  if size != vm.located || vm.current != vm.located_realm || vm.heap.is_crowded() || vm.closures.len() > RESERVED_CLOSURES {
     vm.located = size
+    vm.located_realm = vm.current
     locate_tables(mut vm)
   }
   Machine.run(vm.code_start, mut vm.context, mut vm.stack, mut vm.heap.slots, mut vm.frames.list, mut vm.heap.cells)
@@ -109,6 +112,13 @@ priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
   let i = vm.program.instructions[vm.context.pc]
   if i.op == .New || i.op == .NewObject || i.op == .NewArray || i.op == .NewCell || i.op == .WrapCell || i.op == .CopyCell || i.op == .Arguments { restock(mut vm) }
   if i.op == .Call || i.op == .GetIndex { place_text(mut vm, vm.stack[vm.frames.list[index].base.to_u64() + i.b.to_u64() + (if i.op == .Call { 1 } else { 0 })]) }
+  if i.op == .StrictEqual || i.op == .StrictNotEqual || i.op == .Equal || i.op == .NotEqual || i.op == .TestEqual || i.op == .TestStrictEqual {
+    let base = vm.frames.list[index].base.to_u64()
+    let left = if i.op == .TestEqual || i.op == .TestStrictEqual { i.a } else { i.b }
+    let right = if i.op == .TestEqual || i.op == .TestStrictEqual { i.b } else { i.c }
+    place_text(mut vm, vm.stack[base + left.to_u64()])
+    place_text(mut vm, vm.stack[base + right.to_u64()])
+  }
   if i.op == .GetIndex || i.op == .SetIndex { open_window(mut vm, vm.stack[vm.frames.list[index].base.to_u64() + (if i.op == .GetIndex { i.b } else { i.a }).to_u64()]) }
   1
 }
@@ -122,6 +132,7 @@ priv fn locate_tables(mut vm: Vm) needs { Machine } {
   vm.context.addresses = Machine.addresses_at(vm.addresses)
   vm.context.lengths = Machine.words_at(vm.heap.lengths)
   vm.context.places = Machine.addresses_at(vm.heap.places)
+  vm.context.types = Machine.values_at(vm.realm.types)
   vm.context.routes = Machine.addresses_at(vm.routes)
   vm.context.stubs = Machine.stubs_at(vm.stubs)
   vm.context.windows = Machine.windows_at(vm.windows)
@@ -192,9 +203,10 @@ priv fn install_machine_code(mut vm: Vm, code: u64) needs { Machine } {
       vm.code_used += routines.code.len()
       for entry in routines.entries { vm.routines.push(start + entry.to_u64()) }
       vm.context.character = vm.routines[ROUTINE_CHARACTER]
+      vm.context.match_text = vm.routines[ROUTINE_MATCH]
     }
   }
-  if build_machine_code(vm.program, code, vm.names.length, vm.names.call) is .Some(translation) {
+  if build_machine_code(vm.program, code, vm.names.length, vm.names.call, vm.names.apply) is .Some(translation) {
     if vm.code_used + translation.code.len() > CODE_BYTES { return }
     let start = vm.code_start + vm.code_used
     Machine.install(start, translation.code)

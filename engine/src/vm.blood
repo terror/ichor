@@ -303,6 +303,7 @@ pub linear struct Vm {
   priv windows: Vec<Window> = []
   priv spare: Vec<u32> = []
   priv located: u64 = 0
+  priv located_realm: u32 = 0
   priv routes: Vec<u64> = []
   priv routines: Vec<u64> = []
   priv context: Context = Context {}

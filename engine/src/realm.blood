@@ -291,6 +291,7 @@ priv struct Names {
   last_index: Key
   exec: Key
   call: Key
+  apply: Key
   flags: Key
 }
 
@@ -358,6 +359,7 @@ priv fn make_names(mut heap: Heap) -> Names {
     last_index: heap.name("lastIndex"),
     exec: heap.name("exec"),
     call: heap.name("call"),
+    apply: heap.name("apply"),
     flags: heap.name("flags"),
   }
 }
