@@ -1,1 +1,2 @@
 *.blood linguist-language=Rust -linguist-detectable
+fuzz/synthesized.txt -text
