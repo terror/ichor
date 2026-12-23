@@ -14,6 +14,9 @@ priv struct Module {
   names: Vec<Key> = []
   table: Map<Key, Value>
   object: Value = UNDEFINED
+  deferred: Value = UNDEFINED
+  origin: Value = UNDEFINED
+  needs: Vec<u32> = []
   synthetic: bool = false
   broken: bool = false
   failed: bool = false
@@ -33,6 +36,7 @@ pub struct ModuleRequest {
   pub specifier: str
   pub referrer: str
   pub kind: ModuleType
+  pub phase: ImportPhase
 }
 
 @derive(Copy)
@@ -69,7 +73,7 @@ priv enum Lookup {
   Missing
   Ambiguous
   Found { cell: Value }
-  Whole { module: u32 }
+  Whole { module: u32, phase: ImportPhase }
 }
 
 @derive(Copy)
@@ -136,11 +140,11 @@ priv fn add_module(mut vm: Vm, name: str, source: [u8], kind: ModuleType) -> u32
   id
 }
 
-priv fn request_module(mut vm: Vm, module: u32, slot: u32, specifier: [u8], referrer: str, kind: ModuleType) -> u32 {
+priv fn request_module(mut vm: Vm, module: u32, slot: u32, specifier: [u8], referrer: str, kind: ModuleType, phase: ImportPhase) -> u32 {
   vm.next_request += 1
   let id = vm.next_request
   vm.wanted.push(Wanted { id, module, slot, kind })
-  vm.requests.push(ModuleRequest { id, specifier: std.text.from_utf8_lossy(specifier), referrer: referrer.clone(), kind })
+  vm.requests.push(ModuleRequest { id, specifier: std.text.from_utf8_lossy(specifier), referrer: referrer.clone(), kind, phase })
   id
 }
 
@@ -201,6 +205,21 @@ pub fn Vm.provide(mut vm: Vm, id: u32, name: str, source: [u8]) {
   supply(mut vm, id, module)
 }
 
+pub fn Vm.provide_source(mut vm: Vm, id: u32, name: str, class: str) {
+  if vm.reuse(id, name) { return }
+  let kind = wanted_type(vm, id)
+  let parent = vm.realm.module_source
+  let prototype = new_object(mut vm, parent)
+  let inner = vm.heap.string(class)
+  let record = blank_module(name)
+  record.synthetic = true
+  record.origin = Value.object(vm.heap.add_object(Object { kind: .ModuleSource, prototype, inner }))
+  vm.modules.push(move record)
+  let module = (vm.modules.len() - 1).to_u32()
+  vm.module_names.insert(module_key(name, kind), module)
+  supply(mut vm, id, module)
+}
+
 pub fn Vm.refuse(mut vm: Vm, id: u32, message: str) {
   let _ = type_error(mut vm, message)
   let error = vm.thrown
@@ -256,7 +275,17 @@ priv fn load_graph(mut vm: Vm, root: u32) -> GraphState {
     let count = vm.modules[index].loaded.len()
     for n in 0..count {
       let slot = count - 1 - n
-      if vm.modules[index].loaded[slot] != 0 { pending.push(vm.modules[index].loaded[slot]) }
+      let next = vm.modules[index].loaded[slot]
+      if next == 0 { continue }
+      if vm.modules[index].code.requests[slot].phase != .Source {
+        pending.push(next)
+        continue
+      }
+      if vm.modules[next.to_u64()].broken { return .Broken(vm.modules[next.to_u64()].error) }
+      if vm.modules[next.to_u64()].origin == UNDEFINED {
+        let _ = throw_error(mut vm, .SyntaxError, "Module '${vm.modules[next.to_u64()].name}' has no source phase")
+        return .Broken(vm.thrown)
+      }
     }
     for slot in 0..count {
       if vm.modules[index].loaded[slot] != 0 { continue }
@@ -271,7 +300,8 @@ priv fn load_graph(mut vm: Vm, root: u32) -> GraphState {
       let specifier = vm.modules[index].code.requests[slot].specifier.clone()
       let referrer = vm.modules[index].name.clone()
       let kind = vm.modules[index].code.requests[slot].kind
-      request_module(mut vm, id, slot.to_u32(), specifier, referrer, kind)
+      let phase = vm.modules[index].code.requests[slot].phase
+      request_module(mut vm, id, slot.to_u32(), specifier, referrer, kind, phase)
     }
   }
   if loading { .Loading } else { .Ready }
@@ -314,15 +344,26 @@ priv fn import_options(mut vm: Vm, options: Value) -> ModuleType fails { Throw }
   kind
 }
 
-priv fn import_call(mut vm: Vm, specifier: Value, options: Value, source: u64) -> Value fails { Throw } {
+priv fn import_call(mut vm: Vm, specifier: Value, options: Value, source: u64, phase: ImportPhase) -> Value fails { Throw } {
   let target = new_promise(mut vm)
   let threw = try {
     let specifier = to_utf8(mut vm, specifier)?
     let kind = import_options(mut vm, options)?
     let referrer = vm.program.sources[source].name.clone()
-    let id = request_module(mut vm, 0, 0, specifier, referrer, kind)
     let promise = new_promise(mut vm)
-    vm.loads.push(ModuleLoad { id, module: 0, promise, target, wants: true })
+    if phase == .Evaluation {
+      let id = request_module(mut vm, 0, 0, specifier, referrer, kind, phase)
+      vm.loads.push(ModuleLoad { id, module: 0, promise, target, wants: true })
+    } else {
+      let record = blank_module(referrer)
+      record.synthetic = true
+      record.code.requests.push(ImportRequest { specifier, kind, phase, unknown: "" })
+      record.loaded = [0]
+      record.asked = [false]
+      vm.modules.push(move record)
+      vm.loads.push(ModuleLoad { id: 0, module: (vm.modules.len() - 1).to_u32(), promise, target, wants: true })
+      advance_loads(mut vm)
+    }
     false
   } catch {
     Throw {} => true
@@ -357,7 +398,7 @@ priv fn resolve_export(mut vm: Vm, module: u32, name: Key, mut seen: Map<(u32, K
     return match entry.target {
       .Cell { index: cell } => .Found(vm.modules[index].cells[cell.to_u64()])
       .Name { request, name } => resolve_export(mut vm, requested(vm, module, request), name, mut seen)
-      .Namespace { request } => .Whole(requested(vm, module, request))
+      .Namespace { request } => .Whole { module: requested(vm, module, request), phase: vm.modules[index].code.requests[request.to_u64()].phase }
     }
   }
   if name == vm.heap.name("default") { return .Missing }
@@ -375,10 +416,10 @@ priv fn resolve_export(mut vm: Vm, module: u32, name: Key, mut seen: Map<(u32, K
           _ => return .Ambiguous
         }
       }
-      .Whole { module } => {
+      .Whole { module, phase } => {
         match result {
           .Missing => { result = found }
-          .Whole { module: other } => if module != other { return .Ambiguous }
+          .Whole { module: other, phase: known } => if module != other || phase != known { return .Ambiguous }
           _ => return .Ambiguous
         }
       }
@@ -423,8 +464,8 @@ priv fn namespace_of(mut vm: Vm, module: u32) -> Value {
     let seen: Map<(u32, Key), bool> = Map.new()
     let cell = match resolve_export(mut vm, module, name, mut seen) {
       .Found { cell } => cell
-      .Whole { module } => {
-        let value = namespace_of(mut vm, module)
+      .Whole { module, phase } => {
+        let value = phase_value(mut vm, module, phase)
         vm.heap.add_cell(value)
       }
       _ => continue
@@ -433,6 +474,99 @@ priv fn namespace_of(mut vm: Vm, module: u32) -> Value {
     vm.modules[index].table.insert(name, cell)
   }
   object
+}
+
+priv fn deferred_of(mut vm: Vm, module: u32) -> Value {
+  let index = module.to_u64()
+  if vm.modules[index].deferred != UNDEFINED { return vm.modules[index].deferred }
+  let _ = namespace_of(mut vm, module)
+  let id = vm.heap.add_object(Object { kind: .Namespace, extensible: false, inner: TRUE, data: index })
+  let tag = vm.heap.string("Deferred Module")
+  vm.heap.define(id, Key.symbol(SYMBOL_TO_STRING_TAG), tag, 0)
+  let object = Value.object(id)
+  vm.modules[index].deferred = object
+  object
+}
+
+priv fn phase_value(mut vm: Vm, module: u32, phase: ImportPhase) -> Value {
+  match phase {
+    .Evaluation => namespace_of(mut vm, module)
+    .Defer => deferred_of(mut vm, module)
+    .Source => vm.modules[module.to_u64()].origin
+  }
+}
+
+priv fn imported_value(mut vm: Vm, module: u32) -> Value {
+  let index = module.to_u64()
+  if !vm.modules[index].synthetic || vm.modules[index].loaded.is_empty() { return namespace_of(mut vm, module) }
+  phase_value(mut vm, vm.modules[index].loaded[0], vm.modules[index].code.requests[0].phase)
+}
+
+priv fn is_deferred(vm: Vm, object: u32) -> bool {
+  let id = object.to_u64()
+  vm.heap.objects[id].kind == .Namespace && vm.heap.objects[id].inner == TRUE
+}
+
+priv fn wake(mut vm: Vm, object: u32, key: Key) fails { Throw } {
+  if !is_deferred(vm, object) || key.is_symbol() || key == vm.names.then { return }
+  let module = vm.heap.objects[object.to_u64()].data.to_u32()
+  wake_module(mut vm, module)?
+}
+
+priv fn wake_module(mut vm: Vm, module: u32) fails { Throw } {
+  let index = module.to_u64()
+  if !has_finished(vm, module) {
+    let seen: Map<u32, bool> = Map.new()
+    if !runs_now(vm, module, mut seen) { fail type_error(mut vm, "Module '${vm.modules[index].name}' cannot be evaluated synchronously") }
+    let native = vm.realm.module_run
+    let _ = invoke(mut vm, native, UNDEFINED, [Value.count(index), UNDEFINED, FALSE])?
+  }
+  if vm.modules[index].failed { fail throw_value(mut vm, vm.modules[index].error) }
+}
+
+priv fn has_finished(vm: Vm, module: u32) -> bool { vm.modules[root_of(vm, module).to_u64()].state == .Evaluated }
+
+priv fn runs_now(vm: Vm, module: u32, mut seen: Map<u32, bool>) -> bool {
+  if seen.contains(module) { return true }
+  seen.insert(module, true)
+  let index = module.to_u64()
+  if has_finished(vm, module) { return true }
+  if vm.modules[index].state != .Linked || vm.modules[index].code.asynchronous { return false }
+  for i in 0..vm.modules[index].loaded.len() {
+    if vm.modules[index].code.requests[i].phase != .Source && !runs_now(vm, vm.modules[index].loaded[i], mut seen) { return false }
+  }
+  true
+}
+
+priv fn gather_waiting(vm: Vm, module: u32, mut seen: Map<u32, bool>, mut found: Vec<u32>) {
+  if seen.contains(module) { return }
+  seen.insert(module, true)
+  let index = module.to_u64()
+  if vm.modules[index].state == .Evaluating || has_finished(vm, module) { return }
+  if vm.modules[index].code.asynchronous {
+    if !found.contains(module) { found.push(module) }
+    return
+  }
+  for i in 0..vm.modules[index].loaded.len() {
+    if vm.modules[index].code.requests[i].phase != .Source { gather_waiting(vm, vm.modules[index].loaded[i], mut seen, mut found) }
+  }
+}
+
+priv fn needed_modules(vm: Vm, module: u32) -> Vec<u32> {
+  let index = module.to_u64()
+  let found: Vec<u32> = []
+  for i in 0..vm.modules[index].loaded.len() {
+    let next = vm.modules[index].loaded[i]
+    match vm.modules[index].code.requests[i].phase {
+      .Evaluation => if !found.contains(next) { found.push(next) }
+      .Defer => {
+        let seen: Map<u32, bool> = Map.new()
+        gather_waiting(vm, next, mut seen, mut found)
+      }
+      .Source => {}
+    }
+  }
+  found
 }
 
 priv fn link_module(mut vm: Vm, root: u32) fails { Throw } {
@@ -449,7 +583,7 @@ priv fn link_module(mut vm: Vm, root: u32) fails { Throw } {
     }
     path.push(Visited { module: place.module, next: place.next + 1 })
     let next = vm.modules[index].loaded[place.next.to_u64()]
-    if seen.contains(next) { continue }
+    if seen.contains(next) || vm.modules[index].code.requests[place.next.to_u64()].phase == .Source { continue }
     seen.insert(next, true)
     path.push(Visited { module: next, next: 0 })
   }
@@ -486,15 +620,15 @@ priv fn link_names(mut vm: Vm, module: u32) fails { Throw } {
     let import = vm.modules[index].code.imports[i]
     let target = requested(vm, module, import.request)
     let cell = if import.whole {
-      let value = namespace_of(mut vm, target)
+      let value = phase_value(mut vm, target, vm.modules[index].code.requests[import.request.to_u64()].phase)
       vm.heap.add_cell(value)
     } else {
       let seen: Map<(u32, Key), bool> = Map.new()
       let found = resolve_export(mut vm, target, import.name, mut seen)
       match found {
         .Found { cell } => cell
-        .Whole { module } => {
-          let value = namespace_of(mut vm, module)
+        .Whole { module, phase } => {
+          let value = phase_value(mut vm, module, phase)
           vm.heap.add_cell(value)
         }
         _ => fail link_error(mut vm, module, import.request, import.name, found is .Ambiguous)
@@ -527,6 +661,7 @@ priv fn visit_module(mut vm: Vm, mut traversal: Traversal, module: u32) {
   vm.modules[index].depth = traversal.index
   vm.modules[index].low = traversal.index
   vm.modules[index].pending = 0
+  vm.modules[index].needs = needed_modules(vm, module)
   traversal.index += 1
   traversal.stack.push(module)
   traversal.path.push(Visited { module, next: 0 })
@@ -593,8 +728,8 @@ priv fn module_run(mut vm: Vm, base: u64) -> Step fails { Throw } {
     let at = traversal.path.len() - 1
     let place = traversal.path[at]
     let index = place.module.to_u64()
-    if place.next.to_u64() < vm.modules[index].loaded.len() {
-      let next = vm.modules[index].loaded[place.next.to_u64()]
+    if place.next.to_u64() < vm.modules[index].needs.len() {
+      let next = vm.modules[index].needs[place.next.to_u64()]
       if vm.modules[next.to_u64()].state == .Linked {
         visit_module(mut vm, mut traversal, next)
         continue
@@ -638,6 +773,11 @@ priv fn module_run(mut vm: Vm, base: u64) -> Step fails { Throw } {
 priv fn finish_module(mut vm: Vm, base: u64) -> Step {
   let promise = vm.modules[counter(vm, base + OUTPUT)].promise
   let target = vm.stack[base + SECOND]
+  if target == UNDEFINED {
+    let index = promise_index(vm, promise)
+    vm.promises[index].handled = true
+    return finish(mut vm, UNDEFINED)
+  }
   let fulfilled = if vm.stack[base + THIRD] == TRUE {
     let native = vm.realm.module_namespace
     bound_native(mut vm, native, [UNDEFINED, vm.stack[base + FIRST]])
@@ -765,6 +905,8 @@ priv fn define_in_namespace(mut vm: Vm, object: u32, key: Key, descriptor: Descr
 priv fn mark_modules(mut vm: Vm, mut m: Marker) {
   for i in 0..vm.modules.len() {
     trace(mut vm, mut m, vm.modules[i].object)
+    trace(mut vm, mut m, vm.modules[i].deferred)
+    trace(mut vm, mut m, vm.modules[i].origin)
     trace(mut vm, mut m, vm.modules[i].error)
     trace(mut vm, mut m, vm.modules[i].promise)
     trace(mut vm, mut m, vm.modules[i].meta)

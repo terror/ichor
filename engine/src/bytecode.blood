@@ -279,9 +279,14 @@ pub struct Import {
 @derive(Copy, Eq)
 pub enum ModuleType { Script, Json, Text, Bytes }
 
+@repr(u8)
+@derive(Copy, Eq)
+pub enum ImportPhase { Evaluation, Defer, Source }
+
 pub struct ImportRequest {
   pub specifier: Vec<u8>
   pub kind: ModuleType
+  pub phase: ImportPhase
   pub unknown: str
 }
 

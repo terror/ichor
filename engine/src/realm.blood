@@ -60,6 +60,7 @@ priv enum Native {
   ModuleRun
   ModuleSettled
   ModuleNamespace
+  ModuleSource
   BigIntConstructor
   BigIntWrap
   BigIntMethod
@@ -159,6 +160,8 @@ priv struct Realm {
   module_run: Value = UNDEFINED
   module_settled: Value = UNDEFINED
   module_namespace: Value = UNDEFINED
+  module_source: Value = UNDEFINED
+  abstract_source: Value = UNDEFINED
   iterator: Value = UNDEFINED
   array_iterator: Value = UNDEFINED
   string_iterator: Value = UNDEFINED
@@ -492,6 +495,15 @@ priv fn build_globals(mut vm: Vm) {
   vm.realm.module_run = native(mut vm, "", 0, .ModuleRun, 0, false)
   vm.realm.module_settled = native(mut vm, "", 0, .ModuleSettled, 0, false)
   vm.realm.module_namespace = native(mut vm, "", 0, .ModuleNamespace, 0, false)
+  let object = vm.realm.object
+  vm.realm.module_source = new_object(mut vm, object)
+  vm.realm.abstract_source = native(mut vm, "AbstractModuleSource", 0, .ModuleSource, 0, true)
+  let prototype = vm.realm.module_source
+  vm.heap.define(vm.realm.abstract_source.id(), vm.names.prototype, prototype, 0)
+  vm.heap.define(prototype.id(), vm.names.constructor, vm.realm.abstract_source, HIDDEN_FLAGS)
+  let function = native(mut vm, "get [Symbol.toStringTag]", 0, .ModuleSource, 1, false)
+  let pair = accessor_pair(mut vm, function, UNDEFINED)
+  vm.heap.define(prototype.id(), Key.symbol(SYMBOL_TO_STRING_TAG), pair, CONFIGURABLE | ACCESSOR)
 }
 
 priv fn constructor_of(vm: Vm, prototype: Value) -> Value {
@@ -649,6 +661,8 @@ priv fn view_realm(realm: Realm) -> Vec<Value> {
     realm.module_run,
     realm.module_settled,
     realm.module_namespace,
+    realm.module_source,
+    realm.abstract_source,
     realm.has_instance,
     realm.array_values,
     realm.array_constructor,

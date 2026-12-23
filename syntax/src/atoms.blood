@@ -97,8 +97,10 @@ pub const ATOM_BOOLEAN: u32 = 84
 pub const ATOM_SYMBOL: u32 = 85
 pub const ATOM_BIGINT: u32 = 86
 pub const ATOM_UNDEFINED: u32 = 87
+pub const ATOM_DEFER: u32 = 88
+pub const ATOM_SOURCE: u32 = 89
 
-priv const KNOWN: [str; 88] = [
+priv const KNOWN: [str; 90] = [
   "",
   "break",
   "case",
@@ -187,6 +189,8 @@ priv const KNOWN: [str; 88] = [
   "symbol",
   "bigint",
   "undefined",
+  "defer",
+  "source",
 ]
 
 @overflow(wrap)

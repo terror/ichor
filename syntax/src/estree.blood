@@ -128,6 +128,11 @@ priv fn raw_field(mut w: EstreeWriter, key: str, value: str) {
 
 priv fn flag_field(mut w: EstreeWriter, key: str, value: bool) { raw_field(mut w, key, if value { "true" } else { "false" }) }
 
+priv fn phase_field(mut w: EstreeWriter, node: Node) {
+  if node.has(FLAG_DEFER) { text_field(mut w, "phase", "defer") }
+  if node.has(FLAG_SOURCE) { text_field(mut w, "phase", "source") }
+}
+
 priv fn child(mut w: EstreeWriter, key: str, id: u32) { w.fields.push(Step { kind: .Child, key: key.clone(), id }) }
 
 priv fn children(mut w: EstreeWriter, key: str, id: u32) { w.fields.push(Step { kind: .List, key: key.clone(), id }) }
@@ -387,6 +392,7 @@ priv fn write_node(tree: Tree, mut w: EstreeWriter, id: u32) {
       child(mut w, "body", node.c)
     }
     .Import => {
+      phase_field(mut w, node)
       children(mut w, "specifiers", node.a)
       child(mut w, "source", node.b)
       children(mut w, "attributes", node.c)
@@ -491,6 +497,7 @@ priv fn write_node(tree: Tree, mut w: EstreeWriter, id: u32) {
     }
     .Chain => child(mut w, "expression", node.a)
     .ImportCall => {
+      phase_field(mut w, node)
       child(mut w, "source", node.a)
       child(mut w, "options", node.b)
     }

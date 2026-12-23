@@ -5,7 +5,7 @@ priv fn key_of_node(mut c: Compiler, id: u32) -> Key {
   atom_key(mut c, atom)
 }
 
-priv fn add_request(mut c: Compiler, source: u32, attributes: u32) -> u32 {
+priv fn add_request(mut c: Compiler, source: u32, attributes: u32, phase: ImportPhase) -> u32 {
   let specifier = c.tree.text(node(c, source).a).to_vec()
   let kind: ModuleType = .Script
   let unknown = ""
@@ -17,9 +17,9 @@ priv fn add_request(mut c: Compiler, source: u32, attributes: u32) -> u32 {
     if name != "type" { unknown = name } else if kind == .Script { unknown = value }
   }
   for i in 0..c.module.requests.len() {
-    if c.module.requests[i].specifier == specifier && c.module.requests[i].kind == kind && c.module.requests[i].unknown == unknown { return i.to_u32() }
+    if c.module.requests[i].specifier == specifier && c.module.requests[i].kind == kind && c.module.requests[i].phase == phase && c.module.requests[i].unknown == unknown { return i.to_u32() }
   }
-  c.module.requests.push(ImportRequest { specifier, kind, unknown })
+  c.module.requests.push(ImportRequest { specifier, kind, phase, unknown })
   (c.module.requests.len() - 1).to_u32()
 }
 
@@ -36,18 +36,19 @@ priv fn collect_entries(mut c: Compiler, root: ichor.syntax.Node) -> (Vec<Import
     let s = node(c, item(c, root.a, i))
     match s.kind {
       .Import => {
-        let request = add_request(mut c, s.b, s.c)
+        let phase: ImportPhase = if s.has(ichor.syntax.FLAG_DEFER) { .Defer } else if s.has(ichor.syntax.FLAG_SOURCE) { .Source } else { .Evaluation }
+        let request = add_request(mut c, s.b, s.c, phase)
         for n in 0..count(c, s.a) {
           let specifier = node(c, item(c, s.a, n))
           let named = specifier.kind == .ImportSpecifier
           let name = if named { key_of_node(mut c, specifier.a) } else { atom_key(mut c, ichor.syntax.ATOM_DEFAULT) }
           let cell = variable_of(c, if named { specifier.b } else { specifier.a })
-          imports.push(Import { cell, request, name, whole: specifier.kind == .ImportNamespace })
+          imports.push(Import { cell, request, name, whole: specifier.kind == .ImportNamespace || phase == .Source })
         }
       }
       .ExportNamed => {
         if s.c != 0 {
-          let request = add_request(mut c, item(c, s.c, 0), item(c, s.c, 1))
+          let request = add_request(mut c, item(c, s.c, 0), item(c, s.c, 1), .Evaluation)
           for n in 0..count(c, s.b) {
             let specifier = node(c, item(c, s.b, n))
             let name = key_of_node(mut c, specifier.b)
@@ -85,7 +86,7 @@ priv fn collect_entries(mut c: Compiler, root: ichor.syntax.Node) -> (Vec<Import
         exposed.push(Exposed { name, variable })
       }
       .ExportAll => {
-        let request = add_request(mut c, s.b, s.c)
+        let request = add_request(mut c, s.b, s.c, .Evaluation)
         if s.a == 0 { c.module.stars.push(request) } else {
           let name = key_of_node(mut c, s.a)
           c.module.exports.push(Export { name, target: .Namespace(request) })

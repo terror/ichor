@@ -13,6 +13,8 @@ priv fn expose_object(mut vm: Vm, name: str) -> Value {
   hidden(mut vm, object, "IsHTMLDDA", vm.undetectable)
   let global = vm.realm.global
   hidden(mut vm, object, "global", global)
+  let source = vm.realm.abstract_source
+  hidden(mut vm, object, "AbstractModuleSource", source)
   methods(mut vm, object, [("evalScript", 1), ("gc", 0), ("detachArrayBuffer", 1), ("createRealm", 0)], .Internals)
   hidden(mut vm, global, name, object)
   object

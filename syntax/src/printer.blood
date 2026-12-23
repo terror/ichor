@@ -357,7 +357,7 @@ priv fn print_expression(tree: Tree, mut w: Printer, id: u32, node: Node, no_in:
     }
     .Chain => put_expression(mut w, node.a, LEVEL_MEMBER, no_in)
     .ImportCall => {
-      put(mut w, "import(")
+      put(mut w, if node.has(FLAG_DEFER) { "import.defer(" } else if node.has(FLAG_SOURCE) { "import.source(" } else { "import(" })
       put_expression(mut w, node.a, LEVEL_ASSIGN, false)
       if node.b != NONE {
         put(mut w, ", ")
@@ -433,7 +433,7 @@ priv fn put_attributes(tree: Tree, mut w: Printer, list: u32) {
 }
 
 priv fn print_import(tree: Tree, mut w: Printer, node: Node) {
-  put(mut w, "import ")
+  put(mut w, if node.has(FLAG_DEFER) { "import defer " } else if node.has(FLAG_SOURCE) { "import source " } else { "import " })
   let specifiers = tree.list(node.a)
   let open = false
   for i in 0..specifiers.len() {

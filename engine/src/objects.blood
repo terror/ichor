@@ -54,6 +54,7 @@ priv fn raw_slot(mut vm: Vm, object: u32, key: Key) -> Option<Slot> {
       .Some(Slot { value: vm.heap.substring(text, index, index + 1), flags: ENUMERABLE })
     }
     .Namespace => {
+      if key == vm.names.then && vm.heap.objects[id].inner == TRUE { return .None }
       let cell = vm.modules[vm.heap.objects[id].data].table.get(key) ?? return Option<Slot>.None
       .Some(Slot { value: vm.heap.cells[cell.id().to_u64()], flags: WRITABLE | ENUMERABLE })
     }
@@ -66,7 +67,10 @@ priv fn raw_keys(mut vm: Vm, object: u32) -> Vec<Key> {
   let keys = vm.heap.own_keys(object)
   let kind = vm.heap.objects[id].kind
   if kind == .Namespace {
-    let names = vm.modules[vm.heap.objects[id].data].names.clone()
+    let names: Vec<Key> = []
+    for name in vm.modules[vm.heap.objects[id].data].names {
+      if name != vm.names.then || vm.heap.objects[id].inner != TRUE { names.push(name) }
+    }
     names.append_copy(keys)
     return names
   }
@@ -144,6 +148,7 @@ priv fn get_from(mut vm: Vm, object: Value, key: Key, receiver: Value) -> Value 
   while current.is_object() {
     let id = current.id()
     if traps(vm, id, key) { return proxy_get(mut vm, id, key, receiver)? }
+    wake(mut vm, id, key)?
     if raw_slot(mut vm, id, key) is .Some(slot) {
       check_ready(mut vm, key, slot)?
       if slot.flags & ACCESSOR != 0 && is_restricted(vm, slot, receiver) { return calling_function(mut vm, receiver, key) }
@@ -184,6 +189,7 @@ priv fn has(mut vm: Vm, object: Value, key: Key) -> bool fails { Throw } {
   while current.is_object() {
     let id = current.id()
     if traps(vm, id, key) { return proxy_has(mut vm, id, key)? }
+    wake(mut vm, id, key)?
     if raw_slot(mut vm, id, key) is .Some(_) { return true }
     if typed_key(mut vm, id, key) is .Some(_) { return false }
     current = vm.heap.objects[id.to_u64()].prototype

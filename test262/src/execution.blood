@@ -53,6 +53,10 @@ priv struct Suite {
 
 priv fn load_modules(mut vm: ichor.Vm, suite: Suite) {
   for request in vm.take_requests() {
+    if request.specifier == "<module source>" {
+      vm.provide_source(request.id, request.specifier, "foo")
+      continue
+    }
     let path = ichor.resolve_path(request.referrer, request.specifier) ?? ""
     if vm.reuse(request.id, path) { continue }
     if suite.fixtures.lookup(path) is .Some(source) { vm.provide(request.id, path, source) } else { vm.refuse(request.id, "Cannot find module '${request.specifier}'") }

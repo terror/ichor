@@ -103,6 +103,7 @@ priv fn prevent_extensions(mut vm: Vm, object: Value) -> bool fails { Throw } {
 
 priv fn own_slot(mut vm: Vm, object: u32, key: Key) -> Option<Slot> fails { Throw } {
   if !traps(vm, object, key) {
+    wake(mut vm, object, key)?
     let slot = raw_slot(mut vm, object, key)
     if slot is .Some(slot) { check_ready(mut vm, key, slot)? }
     return slot
@@ -246,7 +247,10 @@ priv fn proxy_set(mut vm: Vm, proxy: u32, key: Key, value: Value, receiver: Valu
 }
 
 priv fn delete_own(mut vm: Vm, object: u32, key: Key) -> bool fails { Throw } {
-  if !traps(vm, object, key) { return raw_delete(mut vm, object, key) }
+  if !traps(vm, object, key) {
+    wake(mut vm, object, key)?
+    return raw_delete(mut vm, object, key)
+  }
   let (target, handler, trap) = proxy_trap(mut vm, object, "deleteProperty")?
   vm.nesting += 1
   let result = if trap == UNDEFINED { delete_own(mut vm, target.id(), key)? } else {
@@ -264,6 +268,7 @@ priv fn delete_own(mut vm: Vm, object: u32, key: Key) -> bool fails { Throw } {
 }
 
 priv fn own_keys(mut vm: Vm, object: u32) -> Vec<Key> fails { Throw } {
+  if is_deferred(vm, object) { wake_module(mut vm, vm.heap.objects[object.to_u64()].data.to_u32())? }
   if !is_proxy(vm, object) { return raw_keys(mut vm, object) }
   let (target, handler, trap) = proxy_trap(mut vm, object, "ownKeys")?
   vm.nesting += 1

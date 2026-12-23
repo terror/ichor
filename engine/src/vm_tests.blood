@@ -135,7 +135,7 @@ test "programs" {
 }
 
 test "modules" {
-  let cases: [([str; 3], str); 7] = [
+  let cases: [([str; 3], str); 8] = [
     (["import foo, { bar as baz, set } from '1'; import * as ns from '1'; console.log(foo, baz, ns); set(2); console.log(baz, Reflect.deleteProperty(ns, 'bar'), Reflect.set(ns, 'bar', 1))", "export let bar = 1; export default () => bar; export function set(x) { bar = x }", ""], "[Function: default] 1 [Module: null prototype] {\n  bar: 1,\n  default: [Function: default],\n  set: [Function: set]\n}\n2 false false"),
     (["console.log(foo(), typeof bar); import { foo } from '1'; import { bar } from '2'; export { foo as f }", "import { f } from '0'; export function foo() { return 'foo' } console.log(f === foo)", "await null; console.log('bar'); export const bar = 1"], "true\nbar\nfoo number"),
     (["import { foo } from '1'", "export * from '0'", ""], "Uncaught SyntaxError: The requested module '1' does not provide an export named 'foo'"),
@@ -143,6 +143,7 @@ test "modules" {
     (["import { foo } from '1'; console.log(foo)", "import '0'; export let foo = bar; import { bar } from '2'", "import { foo } from '1'; export const bar = 'bar'; try { foo } catch (e) { console.log(e.message) }"], "Cannot access 'foo' before initialization\nbar"),
     (["import foo from '1' with { type: 'json' }; import { bar } from '2'; try { bar = 1 } catch (e) { console.log(foo, e.message) }", "{ \"foo\": [1] }", "export * from '0'; export var bar"], "{ foo: [ 1 ] } Assignment to constant variable."),
     (["import foo from '1' with { type: 'text' }; import bar from '1' with { type: 'bytes' }; console.log(foo, bar, bar.buffer.immutable)", "foo", ""], "foo Uint8Array(3) [ 102, 111, 111 ] true"),
+    (["import defer * as foo from '1'; console.log('bar'); console.log(foo.baz, foo.then); import.source('1').catch((error) => console.log(error.message))", "console.log('foo'); export const baz = 1; export function then() {}", ""], "bar\nfoo\n1 undefined\nModule '1' has no source phase"),
   ]
   for case in cases { assert ran(case.0[0], case.0) == case.1 }
 }

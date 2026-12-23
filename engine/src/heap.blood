@@ -38,6 +38,7 @@ pub enum ObjectKind {
   BigInt
   Proxy
   Namespace
+  ModuleSource
   Scope
   RawJson
   DisposableStack

@@ -71,7 +71,7 @@ priv fn expression(mut c: Compiler, id: u32, target: u16) fails { CompileError }
       let values = allocate_many(mut c, 2)
       expression(mut c, e.a, values)?
       if e.b == 0 { emit_one(mut c, .Undefined, values + 1) } else { expression(mut c, e.b, values + 1)? }
-      emit(mut c, .ImportCall, target, values, 0)
+      emit(mut c, .ImportCall, target, values, if e.has(ichor.syntax.FLAG_DEFER) { 1 } else if e.has(ichor.syntax.FLAG_SOURCE) { 2 } else { 0 })
       release(mut c, top)
     }
     _ => unsupported<()>(e, "This syntax is not supported yet")?

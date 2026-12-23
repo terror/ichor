@@ -55,11 +55,48 @@ priv fn parse_import_binding(mut p: Parser) -> u32 fails { Bail } {
   id
 }
 
+priv fn names_source(mut p: Parser) -> bool {
+  let next = peek(mut p)
+  if next.kind != .Identifier { return false }
+  if next.atom != ATOM_FROM { return true }
+  let position = p.position
+  let token = p.token
+  let previous = p.previous_end
+  let after = try {
+    advance(mut p)?
+    peek(mut p)
+  } catch {
+    Bail {} => token
+  }
+  p.position = position
+  p.token = token
+  p.previous_end = previous
+  after.kind == .Identifier
+}
+
+priv fn parse_import_phase(mut p: Parser) -> u16 fails { Bail } {
+  let flag = if at_name(p, ATOM_DEFER) && peek(mut p).kind == .Star { FLAG_DEFER } else if at_name(p, ATOM_SOURCE) && names_source(mut p) { FLAG_SOURCE } else { 0 }
+  if flag != 0 { advance(mut p)? }
+  flag
+}
+
+priv fn parse_import_default(mut p: Parser) fails { Bail } {
+  let start = p.token.start
+  let a = parse_import_binding(mut p)?
+  let span = since(p, start)
+  let id = push_node(mut p, Node { kind: .ImportDefault, span, a })
+  p.pending.push(id)
+}
+
 priv fn parse_import(mut p: Parser) -> u32 fails { Bail } {
   let start = p.token.start
   let mark = p.pending.len()
   advance(mut p)?
-  if !at(p, .String) {
+  let flags = parse_import_phase(mut p)?
+  if flags == FLAG_SOURCE {
+    parse_import_default(mut p)?
+    expect_name(mut p, ATOM_FROM)?
+  } else if !at(p, .String) {
     parse_import_clause(mut p)?
     expect_name(mut p, ATOM_FROM)?
   }
@@ -68,16 +105,12 @@ priv fn parse_import(mut p: Parser) -> u32 fails { Bail } {
   let c = parse_attributes(mut p)?
   semicolon(mut p)?
   let span = since(p, start)
-  push_node(mut p, Node { kind: .Import, span, a, b, c })
+  push_node(mut p, Node { kind: .Import, flags, span, a, b, c })
 }
 
 priv fn parse_import_clause(mut p: Parser) fails { Bail } {
   if at(p, .Identifier) {
-    let start = p.token.start
-    let a = parse_import_binding(mut p)?
-    let span = since(p, start)
-    let id = push_node(mut p, Node { kind: .ImportDefault, span, a })
-    p.pending.push(id)
+    parse_import_default(mut p)?
     if !eat(mut p, .Comma)? { return }
   }
   let start = p.token.start

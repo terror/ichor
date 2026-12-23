@@ -39,6 +39,10 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
       }
       UNDEFINED
     }
+    .ModuleSource => {
+      if call.magic == 0 { fail type_error(mut vm, "AbstractModuleSource is not constructable") }
+      if kind_of(vm, call.receiver) == .ModuleSource { vm.heap.objects[call.receiver.id().to_u64()].inner } else { UNDEFINED }
+    }
     .ErrorStack => stack_accessor(mut vm, call)?
     .LegacyMatch => legacy_match(mut vm, call)?
     .ArrayConstructor => array_constructor(mut vm, call)?
@@ -124,7 +128,7 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
     .Proxy => proxy_function(mut vm, call)?
     .ModuleNamespace => {
       let module = argument(vm, call, 0).to_integer().to_u32()
-      namespace_of(mut vm, module)
+      imported_value(mut vm, module)
     }
     .BigIntConstructor => bigint_constructor(mut vm, call)?
     .BigIntWrap => bigint_wrap(mut vm, call)?

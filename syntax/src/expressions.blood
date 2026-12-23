@@ -858,7 +858,9 @@ priv fn parse_super(mut p: Parser) -> u32 fails { Bail } {
 priv fn parse_import_expression(mut p: Parser) -> u32 fails { Bail } {
   let start = p.token.start
   advance(mut p)?
-  if eat(mut p, .Dot)? {
+  let dotted = eat(mut p, .Dot)?
+  let flags = if dotted && at_name(p, ATOM_DEFER) { FLAG_DEFER } else if dotted && at_name(p, ATOM_SOURCE) { FLAG_SOURCE } else { 0 }
+  if flags != 0 { advance(mut p)? } else if dotted {
     expect_name(mut p, ATOM_META)?
     let span = since(p, start)
     if !p.context.module { report(mut p, span.start, span.end, "`import.meta` is only allowed in a module") }
@@ -875,5 +877,5 @@ priv fn parse_import_expression(mut p: Parser) -> u32 fails { Bail } {
   }
   expect(mut p, .RightParen)?
   let span = since(p, start)
-  push_node(mut p, Node { kind: .ImportCall, span, a, b })
+  push_node(mut p, Node { kind: .ImportCall, flags, span, a, b })
 }
