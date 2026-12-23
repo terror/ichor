@@ -280,7 +280,8 @@ function show(value, depth = 2) {
     if (value instanceof RegExp) return 'RegExp'
     const kind = typeof value === 'function' ? 'function' : Array.isArray(value) ? 'array' : 'object'
     if (depth === 0) return kind
-    const keys = Reflect.ownKeys(value).filter((key) => typeof value !== 'function' || !['arguments', 'caller', 'prototype'].includes(key)).slice(0, 8)
+    const own = Reflect.ownKeys(value)
+    const keys = (typeof value === 'function' ? ['length', 'name', ...own.filter((key) => !['arguments', 'caller', 'length', 'name', 'prototype'].includes(key))].filter((key) => own.includes(key)) : own).slice(0, 8)
     const parts = keys.map((key) => {
       const found = Reflect.getOwnPropertyDescriptor(value, key)
       if (!found) return String(key) + '?'
@@ -315,7 +316,7 @@ function it(count, mode) {
 }
 
 function spy(target) {
-  if (typeof target !== 'object' && typeof target !== 'function' || target === null) return target
+  if (typeof target !== 'object' && typeof target !== 'function' || target === null || target === globalThis) return target
   return new Proxy(target, new Proxy({}, { get(_, trap) { fuel(); note(trap); return undefined } }))
 }
 

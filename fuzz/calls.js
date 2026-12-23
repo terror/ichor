@@ -53,11 +53,11 @@ const show = (value, level = 0) => {
     if (level > 2) return '...';
     if (value === globalThis) return 'global';
     if (seen.has(value)) return typeof value + ' ' + names.get(value);
-    const keys = ownKeys(value);
+    const own = ownKeys(value), keys = typeof value === 'function' ? own.filter((key) => key !== 'prototype').concat(own.filter((key) => key === 'prototype')) : own;
     let result = (typeof value === 'function' ? 'function' : tag(value)) + (Object.isExtensible(value) ? '' : '!') + '{';
     let count = 0;
     for (const key of keys) {
-      if (key === 'stack' || key === 'line' || key === 'originalLine' || key === 'originalColumn' || key === 'column' || key === 'sourceURL' || key === 'message' || key === 'arguments' || key === 'caller') continue;
+      if (key === 'stack' || key === 'line' || key === 'originalLine' || key === 'originalColumn' || key === 'column' || key === 'sourceURL' || key === 'fileName' || key === 'lineNumber' || key === 'columnNumber' || key === 'message' || key === 'arguments' || key === 'caller') continue;
       if (count++ > 12) { result += keys.length; break; }
       const field = getOwnPropertyDescriptor(value, key);
       if (!field) { result += text(key) + ':gone,'; continue; }
