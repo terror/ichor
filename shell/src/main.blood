@@ -1,6 +1,6 @@
 namespace ichor.shell
 
-priv const VERSION: str = "0.1.0"
+priv const VERSION: str = "0.2.0"
 
 priv const USAGE: str = """
   usage: ichor [run] [--module] [--no-jit] PATH

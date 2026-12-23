@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## [0.2.0](https://github.com/terror/ichor/releases/tag/0.2.0) - 2026-12-23
+
+Machine code now runs on every platform with a binary. The Linux and Windows
+builds for x86-64 only interpreted before.
 
 ### Added
 
@@ -11,6 +14,20 @@
 
 - Changing a prototype discards only the machine code that depends on it
 - Objects with up to 512 named properties share their layout, up from 64
+
+### Fixed
+
+- Write numbers in other bases with the fewest digits that read back as the same
+  number, and read them exactly with `parseInt`
+- Allow `let` as a name in a destructured `catch` parameter outside strict mode
+- Correct `Intl` number and date patterns, plural categories, digit symbols and
+  collation where they differed from CLDR
+
+### Known limits
+
+- The x86-64 builds need a processor with AVX2
+- On Windows, local time follows the `TZ` environment variable or a fixed offset,
+  without daylight saving time
 
 ## [0.1.0](https://github.com/terror/ichor/releases/tag/0.1.0) - 2026-12-23
 
