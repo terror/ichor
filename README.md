@@ -11,7 +11,8 @@ ARM64. Try it in the [playground](https://terror.github.io/ichor/).
 ### Installation
 
 Each [release](https://github.com/terror/ichor/releases) has a standalone binary
-for macOS on Apple silicon and for Linux on ARM64 and x86-64.
+for macOS on Apple silicon, for Linux on ARM64 and x86-64, and for Windows on
+x86-64.
 
 You can also build it with [Blood](https://github.com/anomalyco/blood) 0.0.19:
 

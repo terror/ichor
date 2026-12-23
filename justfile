@@ -151,6 +151,7 @@ fetch-segments:
 fetch-test262:
   mkdir -p vendor/test262
   git -C vendor/test262 init --quiet
+  git -C vendor/test262 config core.autocrlf false
   git -C vendor/test262 fetch --quiet --depth 1 https://github.com/tc39/test262.git {{ test262-commit }}
   git -C vendor/test262 checkout --quiet {{ test262-commit }}
 

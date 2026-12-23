@@ -15,12 +15,15 @@ functions included.
   macOS and Linux, with `--no-jit` to turn it off
 - Carry locale, time zone and Unicode data in the binary, which is about 9 MB
   and needs no other files
-- Provide binaries for macOS on Apple silicon and for Linux on ARM64 and x86-64
+- Provide binaries for macOS on Apple silicon, for Linux on ARM64 and x86-64,
+  and for Windows on x86-64
 
 ### Known limits
 
-- The x86-64 build only interprets, so it is several times slower than the
-  others on long computations
+- The x86-64 builds only interpret, so they are several times slower than the
+  ARM64 builds on long computations, and they need a processor with AVX2
+- On Windows, local time follows the `TZ` environment variable or a fixed offset,
+  without daylight saving time
 - Programs get the standard library, `console`, timers and `queueMicrotask`,
   but no `fetch`, file access or other host APIs yet
 - Embedding Ichor in other programs has no stable interface yet
