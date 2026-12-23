@@ -3,6 +3,7 @@
 let state = (typeof SEED === 'number' ? SEED : +(typeof process === 'object' ? process.argv[2] : arguments[0])) | 0;
 
 const print = console.log;
+Object.defineProperty(globalThis, Symbol.toStringTag, { value: 'global', configurable: true });
 const word = () => {
   state = Math.imul(state ^ state >>> 15, 0x2c1b3c6d) + 0x9e3779b9 | 0;
   let mixed = state;
@@ -17,7 +18,7 @@ const same = Object.is, tag = Function.prototype.call.bind(Object.prototype.toSt
 
 const roots = ['Object', 'Function', 'Array', 'String', 'Number', 'Boolean', 'Symbol', 'BigInt', 'Math', 'JSON', 'Reflect', 'Map', 'Set', 'WeakMap', 'WeakSet', 'RegExp', 'Date', 'Error', 'AggregateError', 'RangeError', 'Promise', 'Proxy', 'ArrayBuffer', 'DataView', 'Uint8Array', 'Int16Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'Uint8ClampedArray', 'Iterator', 'parseInt', 'parseFloat', 'isNaN', 'isFinite', 'encodeURIComponent', 'decodeURIComponent', 'encodeURI', 'decodeURI', 'escape', 'unescape'];
 const skipped = new Set(['Math.random', 'Date.now', 'Date', 'Date.parse', 'Function', 'Function.prototype.toString', 'Object.prototype.toLocaleString']);
-const vague = /^Error\.prototype\.toString|^RegExp\.(last|left|right|input|\$)|^Math\.(a?(cos|sin|tan)h?|atan2|cbrt|exp|expm1|hypot|log|log10|log1p|log2|pow)$|Locale|^Date\.prototype\.(get|set)(?!UTC|Time|Iso)|^Date\.prototype\.to(String|DateString|TimeString)|stack|caller|captureStackTrace|prepareStackTrace/;
+const vague = /^Error\.prototype\.toString|^RegExp\.(last|left|right|input|\$)|^Math\.(a?(cos|sin|tan)h?|atan2|cbrt|exp|expm1|hypot|log|log10|log1p|log2|pow)$|Locale|^Date\.prototype\.(get|set)(?!UTC|Time|Iso)|^Date\.prototype\.to(String|DateString|TimeString)|stack|caller|arguments|captureStackTrace|prepareStackTrace/;
 const functions = [];
 const seen = new Set(), names = new Map();
 const visit = (value, path, depth) => {
@@ -41,6 +42,9 @@ visit(getPrototypeOf(/a/[Symbol.matchAll]('')), 'RegExpStringIteratorPrototype',
 functions.sort((left, right) => left[0] < right[0] ? -1 : 1);
 if (typeof PATHS === 'string') { const known = new Set(PATHS.split('\n')); functions.splice(0, functions.length, ...functions.filter(([path]) => known.has(path))); }
 if (state === 0) { for (const [path] of functions) print(path); }
+
+const { toString: sourceOf } = Function.prototype;
+Function.prototype.toString = function toString() { const source = apply(sourceOf, this, []); return /\{\s*\[native code\]\s*\}$/.test(source) ? 'function () { [native code] }' : source; };
 
 let trace = [], depth = 0;
 const show = (value, level = 0) => {
@@ -140,21 +144,27 @@ const suited = (path) => {
   if (name === 'Number' && below(3)) return pick(primitives.filter((value) => typeof value === 'number'));
   return objectMakers[pick(wanted)]();
 };
+const { valueOf: timeOf } = Date.prototype, { then: settle } = Promise.prototype;
+const isDate = (value) => { try { apply(timeOf, value, []); return true; } catch { return false; } };
+const hosted = new Set(['stack', 'line', 'column', 'sourceURL', 'originalLine', 'originalColumn', 'fileName', 'lineNumber', 'columnNumber']);
+const listing = /^(Reflect\.ownKeys|Object\.getOwnProperty(Names|Symbols|Descriptors))$/;
 const lengthy = (path, receiver, values) => {
   if (/repeat|pad(Start|End)/.test(path)) return values.some((value) => typeof value === 'number' && value > 1e5);
   const wide = [receiver, ...values].some((value) => { try { return typeof value === 'object' && value !== null && value.length > 1e6; } catch { return false; } });
-  return wide || /^(ArrayBuffer|(TypedArray|\w+Array)(\.|$)|Array$|Array\.from|Array\.prototype\.(with|splice|toSpliced|fill))|resize|transfer|BigInt\.as/.test(path) && values.some((value) => typeof value === 'number' && value > 1e5 || typeof value === 'bigint' && value > 100000n);
+  return wide || /^(ArrayBuffer|(TypedArray|\w+Array)(\.|$)|Array$|Array\.from|Array\.prototype\.(with|splice|toSpliced|fill))|resize|transfer|BigInt\.as/.test(path) && values.some((value) => isDate(value) || typeof value === 'number' && value > 1e5 || typeof value === 'bigint' && value > 100000n);
 };
 
 for (let round = 0; round < (state === 0 ? 0 : 700); round++) {
   const [path, target] = pick(functions), values = Array.from({ length: below(4) }, anyValue), receiver = suited(path), before = state;
-  if (lengthy(path, receiver, values)) continue;
+  if (lengthy(path, receiver, values) || (listing.test(path) || path.startsWith('Proxy')) && seen.has(values[0])) continue;
   if (/sort/i.test(path) && values.length > 0) values[0] = pick([undefined, 5, (a, b) => text(a) < text(b) ? -1 : text(a) > text(b) ? 1 : 0]);
   const inputs = [receiver, ...values].map((value) => show(value));
   trace = [];
   let result, mode = 'call';
   try {
     if (path[0] >= 'A' && path[0] <= 'Z' && !path.includes('.') && below(4)) { mode = 'new'; result = construct(target, values); } else result = apply(target, receiver, values);
+    if (tag(result) === '[object Promise]' && ownKeys(result).length === 0) apply(settle, result, [undefined, () => {}]);
+    if (listing.test(path) && isArray(result)) result = result.filter((key) => !hosted.has(key));
     result = path.startsWith('Promise') ? tag(result) : show(result);
   } catch (error) { result = 'throws ' + kind(error); }
   const outputs = [receiver, ...values].map((value) => show(value)).map((shown, i) => shown === inputs[i] ? '' : i + '=' + shown).join(' ');

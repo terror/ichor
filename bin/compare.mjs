@@ -15,13 +15,14 @@ const source = readFileSync(program, 'utf8');
 
 const jobs = Number(process.env.JOBS ?? availableParallelism());
 const waiting = [];
+const broken = new Set();
 let running = 0;
 
 async function run({ name, command }, prefix, seed) {
   if (running === jobs) await new Promise((resolve) => waiting.push(resolve));
   else running++;
   const path = join(folder, `${name}-${seed}.js`);
-  writeFileSync(path, prefix + source);
+  writeFileSync(path, `(0, eval)(${JSON.stringify(prefix + source)});\nconsole.log('finished');\n`);
   return new Promise((resolve) => {
     const child = spawn(command[0], [...command.slice(1), path], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000, killSignal: 'SIGKILL' });
     const chunks = [];
@@ -33,8 +34,11 @@ async function run({ name, command }, prefix, seed) {
       if (waiting.length > 0) waiting.shift()();
       else running--;
       const output = Buffer.concat(chunks).toString('utf8');
-      if (output === '') console.log(`${name} printed nothing: ${signal ?? status} ${Buffer.concat(errors).toString('utf8').slice(0, 1000)}`);
-      resolve(output.split('\n').filter((line) => line !== ''));
+      if (!/^finished$/m.test(output)) {
+        broken.add(`${name} ${seed}`);
+        console.log(`seed ${seed}: ${name} ended with ${signal ?? status} ${Buffer.concat(errors).toString('utf8').slice(0, 1000)}`);
+      }
+      resolve(output.split('\n').filter((line) => line !== '' && line !== 'finished'));
     });
   });
 }
@@ -122,7 +126,8 @@ async function compare(seed) {
   const runs = await Promise.all(engines.map((engine) => run(engine, prefix, seed)));
   const outputs = runs.map(numbered);
   const [mine, ...theirs] = outputs;
-  if (mine.size < Math.min(...theirs.map((output) => output.size))) {
+  if (broken.has(`${engines[0].name} ${seed}`)) stopped++;
+  else if (mine.size < Math.min(...theirs.map((output) => output.size))) {
     stopped++;
     console.log(`seed ${seed}: ${engines[0].name} stopped after ${mine.size} calls, before ${[...theirs[0].values()][mine.size]}`);
   }
