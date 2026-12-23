@@ -108,6 +108,8 @@ pub enum Opcode {
   ForIn
   ForInNext
   Template
+  ImportCall
+  ImportMeta
   RegExp
   CreateGenerator
   Yield
@@ -185,6 +187,46 @@ pub struct Code {
 pub struct Source {
   pub text: Vec<u8>
   pub hidden: bool
+  pub name: str = ""
+  pub module: u32 = 0
+}
+
+@derive(Copy)
+pub enum ExportTarget {
+  Cell { index: u32 }
+  Name { request: u32, name: Key }
+  Namespace { request: u32 }
+}
+
+@derive(Copy)
+pub struct Export {
+  pub name: Key
+  pub target: ExportTarget
+}
+
+@derive(Copy)
+pub struct Import {
+  pub cell: u32
+  pub request: u32
+  pub name: Key
+  pub whole: bool
+}
+
+pub struct ImportRequest {
+  pub specifier: Vec<u8>
+  pub json: bool
+  pub unknown: str
+}
+
+pub struct ModuleCode {
+  pub link: u32 = 0
+  pub body: u32 = 0
+  pub asynchronous: bool = false
+  pub cells: Vec<bool> = []
+  pub requests: Vec<ImportRequest> = []
+  pub imports: Vec<Import> = []
+  pub exports: Vec<Export> = []
+  pub stars: Vec<u32> = []
 }
 
 pub struct Program {

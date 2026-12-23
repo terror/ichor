@@ -107,6 +107,7 @@ priv fn mark_roots(mut vm: Vm, mut m: Marker) {
   trace(mut vm, mut m, vm.thrown)
   trace(mut vm, mut m, vm.result)
   trace(mut vm, mut m, vm.completion)
+  mark_modules(mut vm, mut m)
   let settling = vm.settling
   mark_capability(mut vm, mut m, settling)
 }

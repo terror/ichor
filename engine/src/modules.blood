@@ -1,0 +1,756 @@
+namespace ichor
+
+@repr(u8)
+@derive(Copy, Eq)
+priv enum ModuleState { Fresh, Linked, Evaluating, Waiting, Evaluated }
+
+priv struct Module {
+  name: str
+  code: ModuleCode
+  state: ModuleState = ModuleState.Fresh
+  loaded: Vec<u32> = []
+  asked: Vec<bool> = []
+  cells: Vec<Value> = []
+  names: Vec<Key> = []
+  table: Map<Key, Value>
+  object: Value = UNDEFINED
+  synthetic: bool = false
+  broken: bool = false
+  failed: bool = false
+  error: Value = UNDEFINED
+  promise: Value = UNDEFINED
+  meta: Value = UNDEFINED
+  root: u32 = 0
+  depth: u32 = 0
+  low: u32 = 0
+  pending: u32 = 0
+  order: u64 = 0
+  parents: Vec<u32> = []
+}
+
+pub struct ModuleRequest {
+  pub id: u32
+  pub specifier: str
+  pub referrer: str
+  pub json: bool
+}
+
+@derive(Copy)
+priv struct Wanted {
+  id: u32
+  module: u32
+  slot: u32
+  json: bool
+}
+
+@derive(Copy)
+priv struct ModuleLoad {
+  id: u32
+  module: u32
+  promise: Value
+  target: Value
+  wants: bool
+}
+
+@derive(Copy)
+priv struct Visited {
+  module: u32
+  next: u32
+}
+
+priv struct Traversal {
+  stack: Vec<u32> = []
+  path: Vec<Visited> = []
+  index: u32 = 0
+}
+
+@derive(Copy)
+priv enum Lookup {
+  Missing
+  Ambiguous
+  Found { cell: Value }
+  Whole { module: u32 }
+}
+
+@derive(Copy)
+priv enum GraphState {
+  Loading
+  Ready
+  Broken { error: Value }
+}
+
+priv const DONE_ORDER: u64 = 0xffff_ffff_ffff_ffff
+
+priv fn blank_module(name: str) -> Module { Module { name: name.clone(), code: ModuleCode {}, table: Map.new() } }
+
+priv fn broken_module(mut vm: Vm, error: Value) -> u32 {
+  let record = blank_module("")
+  record.broken = true
+  record.error = error
+  vm.modules.push(move record)
+  (vm.modules.len() - 1).to_u32()
+}
+
+priv fn add_module(mut vm: Vm, name: str, source: [u8], json: bool) -> u32 {
+  let id = vm.modules.len().to_u32()
+  vm.modules.push(blank_module(name))
+  let index = id.to_u64()
+  let threw = try {
+    if json {
+      let text = vm.heap.string(source)
+      let reader = JsonReader { text: vm.heap.units(text), at: 0, depth: 0 }
+      let value = json_value(mut vm, mut reader)?
+      if reader.at < reader.text.len() { fail json_error(mut vm, reader) }
+      vm.modules[index].synthetic = true
+      vm.modules[index].cells.push(vm.heap.add_cell(value))
+      vm.modules[index].code.exports.push(Export { name: vm.heap.name("default"), target: .Cell(0) })
+    } else {
+      vm.modules[index].code = build(mut vm, name, source, id)?
+    }
+    false
+  } catch {
+    Throw {} => true
+  }
+  if threw {
+    vm.modules[index].broken = true
+    vm.modules[index].error = vm.thrown
+  }
+  let count = vm.modules[index].code.requests.len()
+  vm.modules[index].loaded = Vec.filled(count, 0u32)
+  vm.modules[index].asked = Vec.filled(count, false)
+  id
+}
+
+priv fn request_module(mut vm: Vm, module: u32, slot: u32, specifier: [u8], referrer: str, json: bool) -> u32 {
+  vm.next_request += 1
+  let id = vm.next_request
+  vm.wanted.push(Wanted { id, module, slot, json })
+  vm.requests.push(ModuleRequest { id, specifier: std.text.from_utf8_lossy(specifier), referrer: referrer.clone(), json })
+  id
+}
+
+pub fn Vm.take_requests(mut vm: Vm) -> Vec<ModuleRequest> { std.mem.take(mut vm.requests) }
+
+priv fn take_wanted(mut vm: Vm, id: u32) -> Option<Wanted> {
+  for i in 0..vm.wanted.len() {
+    if vm.wanted[i].id == id { return vm.wanted.try_remove(i) }
+  }
+  .None
+}
+
+pub fn resolve_path(referrer: str, specifier: str) -> Option<str> {
+  if specifier.starts_with("/") { return .Some(std.path.normalize(specifier)) }
+  if !specifier.starts_with("./") && !specifier.starts_with("../") { return .None }
+  .Some(std.path.normalize(std.path.join(std.path.parent(referrer) ?? ".", specifier)))
+}
+
+priv fn module_key(name: str, json: bool) -> str { if json { "json:$name" } else { name.clone() } }
+
+pub fn Vm.reuse(mut vm: Vm, id: u32, name: str) -> bool {
+  let json = for wanted in vm.wanted {
+    if wanted.id == id { break wanted.json }
+  } else {
+    false
+  }
+  if vm.module_names.lookup(module_key(name, json)) is .Some(module) {
+    supply(mut vm, id, module)
+    return true
+  }
+  false
+}
+
+pub fn Vm.provide(mut vm: Vm, id: u32, name: str, source: [u8]) {
+  if vm.reuse(id, name) { return }
+  let json = for wanted in vm.wanted {
+    if wanted.id == id { break wanted.json }
+  } else {
+    false
+  }
+  let module = add_module(mut vm, name, source, json)
+  vm.module_names.insert(module_key(name, json), module)
+  supply(mut vm, id, module)
+}
+
+pub fn Vm.refuse(mut vm: Vm, id: u32, message: str) {
+  let _ = type_error(mut vm, message)
+  let error = vm.thrown
+  let module = broken_module(mut vm, error)
+  supply(mut vm, id, module)
+}
+
+priv fn supply(mut vm: Vm, id: u32, module: u32) {
+  if take_wanted(mut vm, id) is .Some(wanted) {
+    if wanted.module != 0 {
+      vm.modules[wanted.module.to_u64()].loaded[wanted.slot.to_u64()] = module
+    } else {
+      for i in 0..vm.loads.len() {
+        if vm.loads[i].id == id { vm.loads[i].module = module }
+      }
+    }
+  }
+  advance_loads(mut vm)
+}
+
+priv fn advance_loads(mut vm: Vm) {
+  let loads = std.mem.take(mut vm.loads)
+  let kept: Vec<ModuleLoad> = []
+  for load in loads {
+    if load.module == 0 {
+      kept.push(load)
+      continue
+    }
+    match load_graph(mut vm, load.module) {
+      .Loading => kept.push(load)
+      .Ready => {
+        let native = vm.realm.module_run
+        let run = bound_native(mut vm, native, [UNDEFINED, Value.count(load.module.to_u64()), load.target, Value.boolean(load.wants)])
+        add_reaction(mut vm, load.promise, Reaction { capability: Capability {}, fulfilled: run })
+        trigger(mut vm, load.promise, .Fulfilled, UNDEFINED)
+      }
+      .Broken { error } => reject_promise(mut vm, load.target, error)
+    }
+  }
+  vm.loads.append_copy(kept)
+}
+
+priv fn load_graph(mut vm: Vm, root: u32) -> GraphState {
+  let seen: Map<u32, bool> = Map.new()
+  let pending: Vec<u32> = [root]
+  let loading = false
+  while pending.try_pop() is .Some(id) {
+    if seen.contains(id) { continue }
+    seen.insert(id, true)
+    let index = id.to_u64()
+    if vm.modules[index].broken { return .Broken(vm.modules[index].error) }
+    if vm.modules[index].state != .Fresh { continue }
+    let count = vm.modules[index].loaded.len()
+    for n in 0..count {
+      let slot = count - 1 - n
+      if vm.modules[index].loaded[slot] != 0 { pending.push(vm.modules[index].loaded[slot]) }
+    }
+    for slot in 0..count {
+      if vm.modules[index].loaded[slot] != 0 { continue }
+      loading = true
+      if vm.modules[index].asked[slot] { continue }
+      vm.modules[index].asked[slot] = true
+      let unknown = vm.modules[index].code.requests[slot].unknown.clone()
+      if !unknown.is_empty() {
+        let _ = throw_error(mut vm, .SyntaxError, "Import attribute '$unknown' is not supported")
+        return .Broken(vm.thrown)
+      }
+      let specifier = vm.modules[index].code.requests[slot].specifier.clone()
+      let referrer = vm.modules[index].name.clone()
+      let json = vm.modules[index].code.requests[slot].json
+      request_module(mut vm, id, slot.to_u32(), specifier, referrer, json)
+    }
+  }
+  if loading { .Loading } else { .Ready }
+}
+
+priv fn start_module(mut vm: Vm, name: str, source: [u8]) -> Option<Failure> {
+  vm.failure = .None
+  let module = add_module(mut vm, name, source, false)
+  if vm.failure is .Some(_) { return std.mem.replace(mut vm.failure, Option<Failure>.None) }
+  vm.module_names.insert(name.clone(), module)
+  let promise = new_promise(mut vm)
+  let target = new_promise(mut vm)
+  vm.main_promise = target
+  vm.loads.push(ModuleLoad { id: 0, module, promise, target, wants: false })
+  advance_loads(mut vm)
+  .None
+}
+
+priv fn import_options(mut vm: Vm, options: Value) -> bool fails { Throw } {
+  if options == UNDEFINED { return false }
+  if !options.is_object() { fail type_error(mut vm, "The second argument of import() must be an object") }
+  let attributes = get(mut vm, options, vm.heap.name("with"))?
+  if attributes == UNDEFINED { return false }
+  if !attributes.is_object() { fail type_error(mut vm, "The 'with' option of import() must be an object") }
+  let json = false
+  let unknown = ""
+  for key in own_keys(mut vm, attributes.id())? {
+    if key.is_symbol() { continue }
+    if own_slot(mut vm, attributes.id(), key)? is .Some(slot) {
+      if slot.flags & ENUMERABLE == 0 { continue }
+      let value = get(mut vm, attributes, key)?
+      if !value.is_string() { fail type_error(mut vm, "Import attribute values must be strings") }
+      let name = key_display(mut vm, key)
+      let text = std.text.from_utf8_lossy(vm.heap.text(value))
+      if name == "type" && text == "json" { json = true } else { unknown = if name == "type" { text } else { name } }
+    }
+  }
+  if !unknown.is_empty() { fail type_error(mut vm, "Import attribute '$unknown' is not supported") }
+  json
+}
+
+priv fn import_call(mut vm: Vm, specifier: Value, options: Value, source: u64) -> Value fails { Throw } {
+  let target = new_promise(mut vm)
+  let threw = try {
+    let specifier = to_utf8(mut vm, specifier)?
+    let json = import_options(mut vm, options)?
+    let referrer = vm.program.sources[source].name.clone()
+    let id = request_module(mut vm, 0, 0, specifier, referrer, json)
+    let promise = new_promise(mut vm)
+    vm.loads.push(ModuleLoad { id, module: 0, promise, target, wants: true })
+    false
+  } catch {
+    Throw {} => true
+  }
+  if threw {
+    if vm.halted { fail Throw {} }
+    let error = vm.thrown
+    reject_promise(mut vm, target, error)
+  }
+  target
+}
+
+priv fn import_meta(mut vm: Vm, source: u64) -> Value {
+  let module = vm.program.sources[source].module.to_u64()
+  if vm.modules[module].meta != UNDEFINED { return vm.modules[module].meta }
+  let meta = new_object(mut vm, NULL)
+  let name = vm.heap.string(vm.modules[module].name)
+  vm.heap.define(meta.id(), vm.heap.name("url"), name, DEFAULT_FLAGS)
+  vm.modules[module].meta = meta
+  meta
+}
+
+priv fn requested(vm: Vm, module: u32, request: u32) -> u32 { vm.modules[module.to_u64()].loaded[request.to_u64()] }
+
+priv fn resolve_export(mut vm: Vm, module: u32, name: Key, mut seen: Map<(u32, Key), bool>) -> Lookup {
+  if seen.contains((module, name)) { return .Missing }
+  seen.insert((module, name), true)
+  let index = module.to_u64()
+  for i in 0..vm.modules[index].code.exports.len() {
+    let entry = vm.modules[index].code.exports[i]
+    if entry.name != name { continue }
+    return match entry.target {
+      .Cell { index: cell } => .Found(vm.modules[index].cells[cell.to_u64()])
+      .Name { request, name } => resolve_export(mut vm, requested(vm, module, request), name, mut seen)
+      .Namespace { request } => .Whole(requested(vm, module, request))
+    }
+  }
+  if name == vm.heap.name("default") { return .Missing }
+  let result: Lookup = .Missing
+  for i in 0..vm.modules[index].code.stars.len() {
+    let target = requested(vm, module, vm.modules[index].code.stars[i])
+    let found = resolve_export(mut vm, target, name, mut seen)
+    match found {
+      .Missing => {}
+      .Ambiguous => return .Ambiguous
+      .Found { cell } => {
+        match result {
+          .Missing => { result = found }
+          .Found { cell: other } => if cell != other { return .Ambiguous }
+          _ => return .Ambiguous
+        }
+      }
+      .Whole { module } => {
+        match result {
+          .Missing => { result = found }
+          .Whole { module: other } => if module != other { return .Ambiguous }
+          _ => return .Ambiguous
+        }
+      }
+    }
+  }
+  result
+}
+
+priv fn exported_names(vm: Vm, module: u32, mut names: Vec<Key>, mut known: Map<Key, bool>, mut seen: Map<u32, bool>, starred: bool, default_key: Key) {
+  if seen.contains(module) { return }
+  seen.insert(module, true)
+  let index = module.to_u64()
+  for entry in vm.modules[index].code.exports {
+    if known.contains(entry.name) || starred && entry.name == default_key { continue }
+    known.insert(entry.name, true)
+    names.push(entry.name)
+  }
+  for star in vm.modules[index].code.stars { exported_names(vm, requested(vm, module, star), mut names, mut known, mut seen, true, default_key) }
+}
+
+priv fn namespace_of(mut vm: Vm, module: u32) -> Value {
+  let index = module.to_u64()
+  if vm.modules[index].object != UNDEFINED { return vm.modules[index].object }
+  let id = vm.heap.add_object(Object { kind: .Namespace, extensible: false, data: index })
+  let tag = vm.heap.string("Module")
+  vm.heap.define(id, Key.symbol(SYMBOL_TO_STRING_TAG), tag, 0)
+  let object = Value.object(id)
+  vm.modules[index].object = object
+  let names: Vec<Key> = []
+  let known: Map<Key, bool> = Map.new()
+  let seen: Map<u32, bool> = Map.new()
+  let default_key = vm.heap.name("default")
+  exported_names(vm, module, mut names, mut known, mut seen, false, default_key)
+  let texts: Vec<(Vec<u16>, Key)> = []
+  for name in names {
+    let text = vm.heap.key_text(name)
+    texts.push((vm.heap.units(text), name))
+  }
+  texts.sort_by { a, b => a.0.cmp(b.0) }
+  for entry in texts {
+    let name = entry.1
+    let seen: Map<(u32, Key), bool> = Map.new()
+    let cell = match resolve_export(mut vm, module, name, mut seen) {
+      .Found { cell } => cell
+      .Whole { module } => {
+        let value = namespace_of(mut vm, module)
+        vm.heap.add_cell(value)
+      }
+      _ => continue
+    }
+    vm.modules[index].names.push(name)
+    vm.modules[index].table.insert(name, cell)
+  }
+  object
+}
+
+priv fn link_module(mut vm: Vm, root: u32) fails { Throw } {
+  let found: Vec<u32> = []
+  let seen: Map<u32, bool> = Map.new()
+  let path: Vec<Visited> = [Visited { module: root, next: 0 }]
+  seen.insert(root, true)
+  while path.try_pop() is .Some(place) {
+    let index = place.module.to_u64()
+    if vm.modules[index].state != .Fresh { continue }
+    if place.next.to_u64() == vm.modules[index].loaded.len() {
+      found.push(place.module)
+      continue
+    }
+    path.push(Visited { module: place.module, next: place.next + 1 })
+    let next = vm.modules[index].loaded[place.next.to_u64()]
+    if seen.contains(next) { continue }
+    seen.insert(next, true)
+    path.push(Visited { module: next, next: 0 })
+  }
+  for id in found {
+    let index = id.to_u64()
+    if vm.modules[index].synthetic { continue }
+    let cells: Vec<Value> = []
+    for i in 0..vm.modules[index].code.cells.len() { cells.push(vm.heap.add_cell(if vm.modules[index].code.cells[i] { HOLE } else { UNDEFINED })) }
+    vm.modules[index].cells = cells
+  }
+  for id in found { link_names(mut vm, id)? }
+  for id in found {
+    let index = id.to_u64()
+    if !vm.modules[index].synthetic {
+      let code = vm.modules[index].code.link
+      let function = module_function(mut vm, id, code)
+      let _ = invoke(mut vm, function, UNDEFINED, [])?
+    }
+    vm.modules[index].state = .Linked
+  }
+}
+
+priv fn link_names(mut vm: Vm, module: u32) fails { Throw } {
+  let index = module.to_u64()
+  for i in 0..vm.modules[index].code.exports.len() {
+    let entry = vm.modules[index].code.exports[i]
+    if entry.target is .Name { request, name } {
+      let seen: Map<(u32, Key), bool> = Map.new()
+      let found = resolve_export(mut vm, module, entry.name, mut seen)
+      if found is .Missing || found is .Ambiguous { fail link_error(mut vm, module, request, name, found is .Ambiguous) }
+    }
+  }
+  for i in 0..vm.modules[index].code.imports.len() {
+    let import = vm.modules[index].code.imports[i]
+    let target = requested(vm, module, import.request)
+    let cell = if import.whole {
+      let value = namespace_of(mut vm, target)
+      vm.heap.add_cell(value)
+    } else {
+      let seen: Map<(u32, Key), bool> = Map.new()
+      let found = resolve_export(mut vm, target, import.name, mut seen)
+      match found {
+        .Found { cell } => cell
+        .Whole { module } => {
+          let value = namespace_of(mut vm, module)
+          vm.heap.add_cell(value)
+        }
+        _ => fail link_error(mut vm, module, import.request, import.name, found is .Ambiguous)
+      }
+    }
+    if import.whole { vm.heap.cells[vm.modules[index].cells[import.cell.to_u64()].id().to_u64()] = vm.heap.cells[cell.id().to_u64()] } else { vm.modules[index].cells[import.cell.to_u64()] = cell }
+  }
+}
+
+priv fn link_error(mut vm: Vm, module: u32, request: u32, name: Key, ambiguous: bool) -> Throw {
+  let specifier = std.text.from_utf8_lossy(vm.modules[module.to_u64()].code.requests[request.to_u64()].specifier)
+  let name = key_display(mut vm, name)
+  throw_error(mut vm, .SyntaxError, if ambiguous { "The requested module '$specifier' contains conflicting star exports for name '$name'" } else { "The requested module '$specifier' does not provide an export named '$name'" })
+}
+
+priv fn module_function(mut vm: Vm, module: u32, code: u32) -> Value {
+  let data = add_closure(mut vm, code, vm.modules[module.to_u64()].cells.clone())
+  let prototype = vm.realm.function
+  Value.object(vm.heap.add_object(Object { kind: .Closure, prototype, data }))
+}
+
+priv fn root_of(vm: Vm, module: u32) -> u32 {
+  let root = vm.modules[module.to_u64()].root
+  if root == 0 { module } else { root }
+}
+
+priv fn visit_module(mut vm: Vm, mut traversal: Traversal, module: u32) {
+  let index = module.to_u64()
+  vm.modules[index].state = .Evaluating
+  vm.modules[index].depth = traversal.index
+  vm.modules[index].low = traversal.index
+  vm.modules[index].pending = 0
+  traversal.index += 1
+  traversal.stack.push(module)
+  traversal.path.push(Visited { module, next: 0 })
+}
+
+priv fn leave_module(mut vm: Vm, mut traversal: Traversal) {
+  let place = traversal.path.try_pop() ?? return
+  let index = place.module.to_u64()
+  if vm.modules[index].low != vm.modules[index].depth { return }
+  while traversal.stack.try_pop() is .Some(id) {
+    let member = id.to_u64()
+    vm.modules[member].root = place.module
+    vm.modules[member].state = if vm.modules[member].order == 0 { .Evaluated } else { .Waiting }
+    if id == place.module { return }
+  }
+}
+
+priv fn stage_module(mut vm: Vm, base: u64, module: u32) -> Step {
+  let asynchronous = vm.modules[module.to_u64()].code.asynchronous
+  vm.stack[base + STAGE] = Value.integer(if asynchronous { 2 } else { 3 })
+  let code = vm.modules[module.to_u64()].code.body
+  let function = module_function(mut vm, module, code)
+  stage(mut vm, function, UNDEFINED, [])
+}
+
+priv fn await_module(mut vm: Vm, module: u32, promise: Value) {
+  let native = vm.realm.module_settled
+  let id = Value.count(module.to_u64())
+  let fulfilled = bound_native(mut vm, native, [UNDEFINED, id, FALSE])
+  let rejected = bound_native(mut vm, native, [UNDEFINED, id, TRUE])
+  add_reaction(mut vm, promise, Reaction { capability: Capability {}, fulfilled, rejected })
+}
+
+priv fn module_run(mut vm: Vm, base: u64) -> Step fails { Throw } {
+  let module = counter(vm, base + FIRST).to_u32()
+  if vm.stack[base + STAGE] == Value.integer(0) {
+    link_module(mut vm, module)?
+    let state = vm.modules[module.to_u64()].state
+    let root = if state == .Waiting || state == .Evaluated { root_of(vm, module) } else { module }
+    vm.stack[base + OUTPUT] = Value.count(root.to_u64())
+    if vm.modules[root.to_u64()].promise != UNDEFINED { return finish_module(mut vm, base) }
+    let promise = new_promise(mut vm)
+    vm.modules[root.to_u64()].promise = promise
+    if state != .Linked {
+      if vm.modules[root.to_u64()].failed { reject_promise(mut vm, promise, vm.modules[root.to_u64()].error) } else if state == .Evaluated { trigger(mut vm, promise, .Fulfilled, UNDEFINED) }
+      return finish_module(mut vm, base)
+    }
+    let traversal = Traversal {}
+    visit_module(mut vm, mut traversal, module)
+    vm.stack[base + LIST] = Value.count(vm.traversals.len())
+    vm.traversals.push(move traversal)
+    vm.stack[base + STAGE] = Value.integer(1)
+  }
+  let slot = counter(vm, base + LIST)
+  let traversal = std.mem.replace(mut vm.traversals[slot], Traversal {})
+  let stage_now = vm.stack[base + STAGE].to_integer()
+  if stage_now != 1 {
+    let current = traversal.path[traversal.path.len() - 1].module
+    if stage_now == 2 { await_module(mut vm, current, vm.stack[base + RESULT]) }
+    leave_module(mut vm, mut traversal)
+    vm.stack[base + STAGE] = Value.integer(1)
+  }
+  while !traversal.path.is_empty() {
+    let at = traversal.path.len() - 1
+    let place = traversal.path[at]
+    let index = place.module.to_u64()
+    if place.next.to_u64() < vm.modules[index].loaded.len() {
+      let next = vm.modules[index].loaded[place.next.to_u64()]
+      if vm.modules[next.to_u64()].state == .Linked {
+        visit_module(mut vm, mut traversal, next)
+        continue
+      }
+      let next = if vm.modules[next.to_u64()].state == .Evaluating {
+        vm.modules[index].low = std.num.min(vm.modules[index].low, vm.modules[next.to_u64()].low)
+        next
+      } else {
+        root_of(vm, next)
+      }
+      if vm.modules[next.to_u64()].failed {
+        let error = vm.modules[next.to_u64()].error
+        vm.traversals[slot] = traversal
+        fail throw_value(mut vm, error)
+      }
+      let order = vm.modules[next.to_u64()].order
+      if order != 0 && order != DONE_ORDER {
+        vm.modules[index].pending += 1
+        vm.modules[next.to_u64()].parents.push(place.module)
+      }
+      traversal.path[at].next += 1
+      continue
+    }
+    let asynchronous = vm.modules[index].code.asynchronous
+    if vm.modules[index].pending > 0 || asynchronous {
+      vm.module_order += 1
+      vm.modules[index].order = vm.module_order
+    }
+    if vm.modules[index].pending > 0 || vm.modules[index].synthetic {
+      leave_module(mut vm, mut traversal)
+      continue
+    }
+    vm.traversals[slot] = traversal
+    return stage_module(mut vm, base, place.module)
+  }
+  let root = counter(vm, base + OUTPUT)
+  if vm.modules[root].order == 0 { trigger(mut vm, vm.modules[root].promise, .Fulfilled, UNDEFINED) }
+  finish_module(mut vm, base)
+}
+
+priv fn finish_module(mut vm: Vm, base: u64) -> Step {
+  let promise = vm.modules[counter(vm, base + OUTPUT)].promise
+  let target = vm.stack[base + SECOND]
+  let fulfilled = if vm.stack[base + THIRD] == TRUE {
+    let native = vm.realm.module_namespace
+    bound_native(mut vm, native, [UNDEFINED, vm.stack[base + FIRST]])
+  } else {
+    UNDEFINED
+  }
+  add_reaction(mut vm, promise, Reaction { capability: Capability { promise: target }, fulfilled })
+  finish(mut vm, UNDEFINED)
+}
+
+priv fn recover_module(mut vm: Vm, base: u64, error: Value) -> Step {
+  if vm.stack[base + STAGE] == Value.integer(0) {
+    reject_promise(mut vm, vm.stack[base + SECOND], error)
+    return finish(mut vm, UNDEFINED)
+  }
+  let slot = counter(vm, base + LIST)
+  let traversal = std.mem.replace(mut vm.traversals[slot], Traversal {})
+  for id in traversal.stack {
+    let index = id.to_u64()
+    vm.modules[index].state = .Evaluated
+    vm.modules[index].failed = true
+    vm.modules[index].error = error
+  }
+  let promise = vm.modules[counter(vm, base + OUTPUT)].promise
+  reject_promise(mut vm, promise, error)
+  finish_module(mut vm, base)
+}
+
+priv fn complete_module(mut vm: Vm, module: u32) {
+  let index = module.to_u64()
+  vm.modules[index].order = DONE_ORDER
+  vm.modules[index].state = .Evaluated
+  if vm.modules[index].promise != UNDEFINED { trigger(mut vm, vm.modules[index].promise, .Fulfilled, UNDEFINED) }
+}
+
+priv fn reject_module(mut vm: Vm, module: u32, error: Value) {
+  let pending: Vec<u32> = [module]
+  while pending.try_pop() is .Some(id) {
+    let index = id.to_u64()
+    if vm.modules[index].state == .Evaluated { continue }
+    vm.modules[index].order = DONE_ORDER
+    vm.modules[index].state = .Evaluated
+    vm.modules[index].failed = true
+    vm.modules[index].error = error
+    if vm.modules[index].promise != UNDEFINED { reject_promise(mut vm, vm.modules[index].promise, error) }
+    let count = vm.modules[index].parents.len()
+    for i in 0..count { pending.push(vm.modules[index].parents[count - 1 - i]) }
+  }
+}
+
+priv fn gather_ancestors(mut vm: Vm, module: u32) -> Vec<Value> {
+  let found: Vec<u32> = []
+  let pending: Vec<u32> = [module]
+  while pending.try_pop() is .Some(id) {
+    for i in 0..vm.modules[id.to_u64()].parents.len() {
+      let parent = vm.modules[id.to_u64()].parents[i]
+      let index = parent.to_u64()
+      if found.contains(parent) || vm.modules[root_of(vm, parent).to_u64()].failed || vm.modules[index].pending == 0 { continue }
+      vm.modules[index].pending -= 1
+      if vm.modules[index].pending > 0 { continue }
+      found.push(parent)
+      if !vm.modules[index].code.asynchronous { pending.push(parent) }
+    }
+  }
+  let ordered: Vec<(u64, u32)> = []
+  for id in found { ordered.push((vm.modules[id.to_u64()].order, id)) }
+  ordered.sort()
+  let values: Vec<Value> = []
+  for entry in ordered { values.push(Value.count(entry.1.to_u64())) }
+  values
+}
+
+priv fn module_settled(mut vm: Vm, base: u64) -> Step {
+  if vm.stack[base + STAGE] == Value.integer(0) {
+    let module = counter(vm, base + FIRST).to_u32()
+    if vm.stack[base + SECOND] == TRUE {
+      reject_module(mut vm, module, vm.stack[base + THIRD])
+      return finish(mut vm, UNDEFINED)
+    }
+    if vm.modules[module.to_u64()].state == .Evaluated { return finish(mut vm, UNDEFINED) }
+    complete_module(mut vm, module)
+    let ancestors = gather_ancestors(mut vm, module)
+    vm.stack[base + LIST] = new_array(mut vm, move ancestors)
+    vm.stack[base + INDEX] = Value.integer(0)
+    vm.stack[base + STAGE] = Value.integer(1)
+  }
+  let list = vm.stack[base + LIST].id().to_u64()
+  let stage_now = vm.stack[base + STAGE].to_integer()
+  if stage_now != 1 {
+    let index = counter(vm, base + INDEX)
+    let module = vm.heap.objects[list].elements[index].to_integer().to_u32()
+    if stage_now == 2 { await_module(mut vm, module, vm.stack[base + RESULT]) } else { complete_module(mut vm, module) }
+    vm.stack[base + INDEX] = Value.count(index + 1)
+    vm.stack[base + STAGE] = Value.integer(1)
+  }
+  for i in counter(vm, base + INDEX)..vm.heap.objects[list].elements.len() {
+    let module = vm.heap.objects[list].elements[i].to_integer().to_u32()
+    if vm.modules[module.to_u64()].state == .Evaluated { continue }
+    vm.stack[base + INDEX] = Value.count(i)
+    return stage_module(mut vm, base, module)
+  }
+  finish(mut vm, UNDEFINED)
+}
+
+priv fn recover_settled(mut vm: Vm, base: u64, error: Value) -> Step {
+  let index = counter(vm, base + INDEX)
+  let list = vm.stack[base + LIST].id().to_u64()
+  let module = vm.heap.objects[list].elements[index].to_integer().to_u32()
+  reject_module(mut vm, module, error)
+  vm.stack[base + INDEX] = Value.count(index + 1)
+  vm.stack[base + STAGE] = Value.integer(1)
+  module_settled(mut vm, base)
+}
+
+priv fn define_in_namespace(mut vm: Vm, object: u32, key: Key, descriptor: Descriptor) -> bool fails { Throw } {
+  let slot = own_slot(mut vm, object, key)?
+  if slot is .None { return false }
+  let current = (slot ?? return false).value
+  if descriptor.value is .Some(value) && !same_value(mut vm, value, current) { return false }
+  is_compatible(mut vm, false, descriptor, slot)
+}
+
+priv fn mark_modules(mut vm: Vm, mut m: Marker) {
+  for i in 0..vm.modules.len() {
+    trace(mut vm, mut m, vm.modules[i].object)
+    trace(mut vm, mut m, vm.modules[i].error)
+    trace(mut vm, mut m, vm.modules[i].promise)
+    trace(mut vm, mut m, vm.modules[i].meta)
+    for n in 0..vm.modules[i].cells.len() { trace(mut vm, mut m, vm.modules[i].cells[n]) }
+    for n in 0..vm.modules[i].names.len() {
+      let name = vm.modules[i].names[n]
+      mark_key(mut vm, mut m, name)
+      trace(mut vm, mut m, vm.modules[i].table.get(name) ?? UNDEFINED)
+    }
+    for n in 0..vm.modules[i].code.imports.len() { mark_key(mut vm, mut m, vm.modules[i].code.imports[n].name) }
+    for n in 0..vm.modules[i].code.exports.len() {
+      let entry = vm.modules[i].code.exports[n]
+      mark_key(mut vm, mut m, entry.name)
+      if entry.target is .Name { name, .. } { mark_key(mut vm, mut m, name) }
+    }
+  }
+  trace(mut vm, mut m, vm.main_promise)
+  for i in 0..vm.loads.len() {
+    trace(mut vm, mut m, vm.loads[i].promise)
+    trace(mut vm, mut m, vm.loads[i].target)
+  }
+}

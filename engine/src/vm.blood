@@ -174,6 +174,16 @@ pub struct Vm {
   priv names: Names
   priv lexicals: Map<Key, Binding>
   priv registry: Map<u32, u32>
+  priv modules: Vec<Module>
+  priv module_names: Map<str, u32>
+  priv module_order: u64 = 0
+  priv requests: Vec<ModuleRequest> = []
+  priv next_request: u32 = 0
+  priv wanted: Vec<Wanted> = []
+  priv loads: Vec<ModuleLoad> = []
+  priv main_promise: Value = UNDEFINED
+  pub ignore_rejections: bool = false
+  priv traversals: Vec<Traversal> = []
   priv jobs: std.VecDeque<Job>
   priv timers: Vec<Timer>
   priv rejections: Vec<Value>

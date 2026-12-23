@@ -59,15 +59,21 @@ priv fn expression(mut c: Compiler, id: u32, target: u16) fails { CompileError }
       close_chain(mut c, target)
     }
     .MetaProperty => {
-      if e.op != .NewTarget { unsupported<bool>(e, "`import.meta` is not supported yet")? }
-      load_new_target(mut c, target)
+      if e.op == .NewTarget { load_new_target(mut c, target) } else { emit_one(mut c, .ImportMeta, target) }
     }
     .BigInt => {
       let number = std.bigint.BigInt.parse(std.text.from_utf8_lossy(c.tree.text(e.a))) ?? std.bigint.BigInt.zero()
       let value = c.heap.big(move number)
       load_constant(mut c, target, value)
     }
-    .ImportCall => unsupported<()>(e, "Dynamic `import` is not supported yet")?
+    .ImportCall => {
+      let top = mark(c)
+      let values = allocate_many(mut c, 2)
+      expression(mut c, e.a, values)?
+      if e.b == 0 { emit_one(mut c, .Undefined, values + 1) } else { expression(mut c, e.b, values + 1)? }
+      emit(mut c, .ImportCall, target, values, 0)
+      release(mut c, top)
+    }
     _ => unsupported<()>(e, "This syntax is not supported yet")?
   }
   c.position = outer

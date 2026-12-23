@@ -106,6 +106,10 @@ priv fn quoted(text: str) -> str {
 
 priv fn inspect(mut vm: Vm, value: Value, depth: u32, indent: u64) -> Shown {
   let shown = Shown { parts: [] }
+  if value == HOLE {
+    shown.add(.Muted, "<uninitialized>")
+    return shown
+  }
   if value.is_string() {
     let text = std.text.from_utf8_lossy(vm.heap.text(value))
     shown.add(.String, quoted(text))
@@ -239,6 +243,7 @@ priv fn inspect_object(mut vm: Vm, value: Value, depth: u32, indent: u64) -> Sho
   let _ = vm.inspecting.try_pop()
   if kind == .TypedArray { label = "$name(${typed_length(vm, value)}) " }
   if kind == .Arguments { label = "[Arguments] " }
+  if kind == .Namespace { label = "[Module: null prototype] " }
   if kind == .Array {
     let plain = name == "Array"
     label = if plain { "" } else { "$name(${array_length(vm, id)}) " }

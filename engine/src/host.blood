@@ -10,11 +10,12 @@ pub struct Failure {
 pub enum Status {
   Running
   Waiting { delay: f64 }
+  Loading
   Finished
 }
 
-priv fn load(mut vm: Vm, source: [u8], module: bool) -> Value fails { Throw } {
-  let output = ichor.syntax.parse_bytes(source, ichor.syntax.Options { kind: if module { .Module } else { .Script } })
+priv fn build(mut vm: Vm, name: str, source: [u8], module: u32) -> ModuleCode fails { Throw } {
+  let output = ichor.syntax.parse_bytes(source, ichor.syntax.Options { kind: if module == 0 { .Script } else { .Module } })
   if !output.errors.is_empty() {
     let message = output.errors[0].message.clone()
     vm.failure = .Some(Failure { message: message.clone(), start: output.errors[0].span.start, end: output.errors[0].span.end })
@@ -23,14 +24,21 @@ priv fn load(mut vm: Vm, source: [u8], module: bool) -> Value fails { Throw } {
   let ichor.syntax.Output { tree, .. } = move output
   let heap = std.mem.replace(mut vm.heap, Heap.empty())
   let program = std.mem.replace(mut vm.program, Program.new())
-  let (heap, program, failure) = compile(move heap, move program, move tree)
+  let (heap, program, outcome) = compile(move heap, move program, move tree, name, module)
   vm.heap = heap
   vm.program = program
   while vm.caches.len() < vm.program.instructions.len() { vm.caches.push(Cache { shape: 0, slot: 0 }) }
-  if failure is .Some(failure) {
-    vm.failure = .Some(Failure { message: failure.message.clone(), start: failure.span.start, end: failure.span.end })
-    fail throw_error(mut vm, .SyntaxError, failure.message)
+  match outcome {
+    .Ok(code) => code
+    .Err(failure) => {
+      vm.failure = .Some(Failure { message: failure.message.clone(), start: failure.span.start, end: failure.span.end })
+      fail throw_error(mut vm, .SyntaxError, failure.message)
+    }
   }
+}
+
+priv fn load(mut vm: Vm, name: str, source: [u8]) -> Value fails { Throw } {
+  let _ = build(mut vm, name, source, 0)?
   let code = (vm.program.codes.len() - 1).to_u32()
   let data = add_closure(mut vm, code, [])
   let prototype = vm.realm.function
@@ -38,17 +46,18 @@ priv fn load(mut vm: Vm, source: [u8], module: bool) -> Value fails { Throw } {
 }
 
 priv fn evaluate(mut vm: Vm, source: [u8]) -> Value fails { Throw } {
-  let function = load(mut vm, source, false)?
+  let function = load(mut vm, "", source)?
   let global = vm.realm.global
   invoke(mut vm, function, global, [])?
 }
 
-pub fn Vm.start(mut vm: Vm, source: [u8], module: bool) -> Option<Failure> {
+pub fn Vm.start(mut vm: Vm, name: str, source: [u8], module: bool) -> Option<Failure> {
   vm.started = vm.now
+  if module { return start_module(mut vm, name, source) }
   vm.failure = .None
-  let global = if module { UNDEFINED } else { vm.realm.global }
+  let global = vm.realm.global
   let threw = try {
-    let function = load(mut vm, source, module)?
+    let function = load(mut vm, name, source)?
     let start = vm.top
     vm.settling = Capability {}
     let _ = begin_call(mut vm, Call { callee: function, receiver: global, start, count: 0 }, Landing { delivery: .Exit })?
@@ -128,7 +137,7 @@ priv fn report_rejections(mut vm: Vm) {
   let pending = std.mem.take(mut vm.rejections)
   for promise in pending {
     let index = promise_index(vm, promise)
-    if vm.promises[index].handled { continue }
+    if vm.promises[index].handled || vm.ignore_rejections && promise != vm.main_promise { continue }
     vm.promises[index].handled = true
     vm.thrown = vm.promises[index].result
     report(mut vm)
@@ -198,6 +207,7 @@ pub fn Vm.advance(mut vm: Vm, budget: u64) -> Status {
       report_rejections(mut vm)
       continue
     }
+    if !vm.requests.is_empty() { return .Loading }
     if next_timer(vm) is .Some(index) {
       let at = vm.timers[index].at
       if at > vm.now { return .Waiting { delay: at - vm.now } }
@@ -210,7 +220,7 @@ pub fn Vm.advance(mut vm: Vm, budget: u64) -> Status {
       if threw { raise(mut vm) }
       continue
     }
-    return .Finished
+    return if vm.wanted.is_empty() { .Finished } else { .Loading }
   }
   .Finished
 }

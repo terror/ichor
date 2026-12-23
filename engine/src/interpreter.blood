@@ -214,6 +214,8 @@ priv fn execute(mut vm: Vm) -> Signal fails { Throw } {
           }
         }
         .ToText => { vm.stack[a] = to_text(mut vm, vm.stack[b])? }
+        .ImportCall => { vm.stack[a] = import_call(mut vm, vm.stack[b], vm.stack[b + 1], vm.program.codes[code].source.to_u64())? }
+        .ImportMeta => { vm.stack[a] = import_meta(mut vm, vm.program.codes[code].source.to_u64()) }
         .Jump => {
           let target = i.target()
           if target < pc {

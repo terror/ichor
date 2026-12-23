@@ -102,7 +102,11 @@ priv fn prevent_extensions(mut vm: Vm, object: Value) -> bool fails { Throw } {
 }
 
 priv fn own_slot(mut vm: Vm, object: u32, key: Key) -> Option<Slot> fails { Throw } {
-  if !traps(vm, object, key) { return raw_slot(mut vm, object, key) }
+  if !traps(vm, object, key) {
+    let slot = raw_slot(mut vm, object, key)
+    if slot is .Some(slot) { check_ready(mut vm, key, slot)? }
+    return slot
+  }
   let (target, handler, trap) = proxy_trap(mut vm, object, "getOwnPropertyDescriptor")?
   vm.nesting += 1
   if trap == UNDEFINED {
@@ -314,7 +318,7 @@ priv fn is_array(mut vm: Vm, value: Value) -> bool fails { Throw } {
 }
 
 priv fn lock_object(mut vm: Vm, target: Value, freezes: bool) fails { Throw } {
-  if !is_proxy(vm, target.id()) {
+  if !is_proxy(vm, target.id()) && kind_of(vm, target) != .Namespace {
     freeze(mut vm, target.id(), freezes)
     return
   }

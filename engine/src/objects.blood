@@ -53,6 +53,10 @@ priv fn raw_slot(mut vm: Vm, object: u32, key: Key) -> Option<Slot> {
       let index = key.id().to_u64()
       .Some(Slot { value: vm.heap.substring(text, index, index + 1), flags: ENUMERABLE })
     }
+    .Namespace => {
+      let cell = vm.modules[vm.heap.objects[id].data].table.get(key) ?? return Option<Slot>.None
+      .Some(Slot { value: vm.heap.cells[cell.id().to_u64()], flags: WRITABLE | ENUMERABLE })
+    }
     _ => .None
   }
 }
@@ -61,6 +65,11 @@ priv fn raw_keys(mut vm: Vm, object: u32) -> Vec<Key> {
   let id = object.to_u64()
   let keys = vm.heap.own_keys(object)
   let kind = vm.heap.objects[id].kind
+  if kind == .Namespace {
+    let names = vm.modules[vm.heap.objects[id].data].names.clone()
+    names.append_copy(keys)
+    return names
+  }
   if kind != .Array && kind != .String && kind != .TypedArray { return keys }
   let result: Vec<Key> = []
   if kind == .TypedArray {
@@ -101,12 +110,21 @@ priv fn raw_find(mut vm: Vm, object: Value, key: Key) -> Option<Slot> {
   .None
 }
 
+priv fn check_ready(mut vm: Vm, key: Key, slot: Slot) fails { Throw } {
+  if slot.value != HOLE { return }
+  let name = key_display(mut vm, key)
+  fail throw_error(mut vm, .ReferenceError, "Cannot access '$name' before initialization")
+}
+
 priv fn get_from(mut vm: Vm, object: Value, key: Key, receiver: Value) -> Value fails { Throw } {
   let current = object
   while current.is_object() {
     let id = current.id()
     if traps(vm, id, key) { return proxy_get(mut vm, id, key, receiver)? }
-    if raw_slot(mut vm, id, key) is .Some(slot) { return read_slot(mut vm, slot, receiver)? }
+    if raw_slot(mut vm, id, key) is .Some(slot) {
+      check_ready(mut vm, key, slot)?
+      return read_slot(mut vm, slot, receiver)?
+    }
     if typed_key(mut vm, id, key) is .Some(_) { return UNDEFINED }
     current = vm.heap.objects[id.to_u64()].prototype
   }
@@ -164,6 +182,7 @@ priv fn set_on(mut vm: Vm, object: Value, key: Key, value: Value, receiver: Valu
   while current.is_object() {
     let id = current.id()
     if traps(vm, id, key) { return proxy_set(mut vm, id, key, value, receiver)? }
+    if vm.heap.objects[id.to_u64()].kind == .Namespace { return false }
     if typed_key(mut vm, id, key) is .Some(index) {
       if current == receiver {
         let number = typed_value(mut vm, current, value)?
@@ -193,7 +212,7 @@ priv fn set_on(mut vm: Vm, object: Value, key: Key, value: Value, receiver: Valu
     current = vm.heap.objects[id.to_u64()].prototype
   }
   if !receiver.is_object() { return false }
-  if is_proxy(vm, receiver.id()) {
+  if is_proxy(vm, receiver.id()) || kind_of(vm, receiver) == .Namespace {
     if own_slot(mut vm, receiver.id(), key)? is .Some(slot) {
       if slot.flags & ACCESSOR != 0 || slot.flags & WRITABLE == 0 { return false }
       return define_own(mut vm, receiver.id(), key, Descriptor { value: .Some(value) })?
@@ -353,6 +372,7 @@ priv fn is_compatible(mut vm: Vm, extensible: bool, descriptor: Descriptor, actu
 priv fn define_own(mut vm: Vm, object: u32, key: Key, descriptor: Descriptor) -> bool fails { Throw } {
   let id = object.to_u64()
   if traps(vm, object, key) { return proxy_define(mut vm, object, key, descriptor)? }
+  if vm.heap.objects[id].kind == .Namespace && !key.is_symbol() { return define_in_namespace(mut vm, object, key, descriptor)? }
   if typed_key(mut vm, object, key) is .Some(index) { return typed_define(mut vm, object, index, descriptor)? }
   let accessor = descriptor.getter is .Some(_) || descriptor.setter is .Some(_)
   let getter = descriptor.getter ?? UNDEFINED

@@ -36,6 +36,7 @@ pub enum ObjectKind {
   DataView
   BigInt
   Proxy
+  Namespace
   Free
 }
 

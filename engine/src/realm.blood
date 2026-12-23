@@ -55,6 +55,9 @@ priv enum Native {
   TextExtra
   Uri
   Proxy
+  ModuleRun
+  ModuleSettled
+  ModuleNamespace
   BigIntConstructor
   BigIntWrap
   BigIntMethod
@@ -132,6 +135,9 @@ priv struct Realm {
   symbol: Value = UNDEFINED
   bigint: Value = UNDEFINED
   proxy_revoker: Value = UNDEFINED
+  module_run: Value = UNDEFINED
+  module_settled: Value = UNDEFINED
+  module_namespace: Value = UNDEFINED
   iterator: Value = UNDEFINED
   array_iterator: Value = UNDEFINED
   string_iterator: Value = UNDEFINED
@@ -293,6 +299,8 @@ pub fn Vm.new() -> Vm {
     names,
     lexicals: Map.new(),
     registry: Map.new(),
+    modules: [blank_module("")],
+    module_names: Map.new(),
     jobs: std.VecDeque.new(),
     timers: [],
     rejections: [],
@@ -433,6 +441,9 @@ priv fn build_realm(mut vm: Vm) {
   build_buffers(mut vm)
   build_bigints(mut vm)
   build_proxies(mut vm)
+  vm.realm.module_run = native(mut vm, "", 0, .ModuleRun, 0, false)
+  vm.realm.module_settled = native(mut vm, "", 0, .ModuleSettled, 0, false)
+  vm.realm.module_namespace = native(mut vm, "", 0, .ModuleNamespace, 0, false)
   collect_roots(mut vm)
 }
 
@@ -583,6 +594,9 @@ priv fn view_realm(vm: Vm) -> Vec<Value> {
     vm.realm.data_view,
     vm.realm.bigint,
     vm.realm.proxy_revoker,
+    vm.realm.module_run,
+    vm.realm.module_settled,
+    vm.realm.module_namespace,
     vm.realm.has_instance,
     vm.realm.array_values,
     vm.realm.array_constructor,

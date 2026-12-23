@@ -2,19 +2,17 @@ namespace ichor
 
 priv fn compile_program(mut c: Compiler) fails { CompileError } {
   let root = node(c, c.tree.root)
-  let module = root.has(ichor.syntax.FLAG_MODULE)
   let scope = scope_of(c, c.tree.root)
   let flags = c.scopes.scopes[scope.to_u64()]
   enter_function(mut c, Code {
     name: Value.string(EMPTY_STRING),
     kind: .Script,
     strict: flags.has(ichor.syntax.SCOPE_STRICT),
-    asynchronous: module,
     span: root.span,
   })
   let completion = allocate(mut c)
   emit_one(mut c, .Undefined, completion)
-  c.states[0].completion = if module { 0 } else { completion }
+  c.states[0].completion = completion
   bind_this(mut c, flags.has(ichor.syntax.SCOPE_THIS_CAPTURED) || flags.has(ichor.syntax.SCOPE_EVAL))
   open_scope(mut c, scope)
   statements(mut c, root.a)?
@@ -34,7 +32,16 @@ priv fn hoisted_function(c: Compiler, id: u32) -> u32 {
 
 priv fn define_function(mut c: Compiler, id: u32) fails { CompileError } {
   let s = node(c, id)
-  if s.a == 0 { return }
+  if s.a == 0 {
+    let top = mark(c)
+    let register = allocate(mut c)
+    let text = atom_string(mut c, ichor.syntax.ATOM_DEFAULT)
+    closure(mut c, id, text, .Normal, register)?
+    let variable = c.default_variable
+    store_variable(mut c, variable, register)
+    release(mut c, top)
+    return
+  }
   let name = node(c, s.a).a
   let top = mark(c)
   let register = allocate(mut c)
@@ -50,11 +57,15 @@ priv fn define_function(mut c: Compiler, id: u32) fails { CompileError } {
   release(mut c, top)
 }
 
-priv fn statements(mut c: Compiler, list: u32) fails { CompileError } {
+priv fn define_functions(mut c: Compiler, list: u32) fails { CompileError } {
   for i in 0..count(c, list) {
     let function = hoisted_function(c, item(c, list, i))
     if function != 0 { define_function(mut c, function)? }
   }
+}
+
+priv fn statements(mut c: Compiler, list: u32) fails { CompileError } {
+  define_functions(mut c, list)?
   for i in 0..count(c, list) { statement(mut c, item(c, list, i))? }
 }
 
@@ -75,7 +86,10 @@ priv fn statement(mut c: Compiler, id: u32) fails { CompileError } {
       let register = allocate(mut c)
       let name = atom_string(mut c, if s.a == 0 { ichor.syntax.ATOM_DEFAULT } else { node(c, s.a).a })
       class(mut c, id, name, register)?
-      if s.a != 0 { initialize_name(mut c, s.a, register) }
+      if s.a != 0 { initialize_name(mut c, s.a, register) } else {
+        let variable = c.default_variable
+        store_variable(mut c, variable, register)
+      }
     }
     .Block => {
       open_scope(mut c, scope_of(c, id))
@@ -108,11 +122,10 @@ priv fn statement(mut c: Compiler, id: u32) fails { CompileError } {
     }
     .Try => try_statement(mut c, s)?
     .ExportNamed => {
-      if s.c != 0 { unsupported<bool>(s, "Modules cannot import other modules yet")? }
-      statement(mut c, s.a)?
+      if s.c == 0 { statement(mut c, s.a)? }
     }
     .ExportDefault => export_default(mut c, s)?
-    .Import | .ExportAll => unsupported<()>(s, "Modules cannot import other modules yet")?
+    .Import | .ExportAll => {}
     .With => unsupported<()>(s, "`with` is not supported yet")?
     _ => unsupported<()>(s, "This syntax is not supported yet")?
   }
@@ -157,6 +170,8 @@ priv fn export_default(mut c: Compiler, s: ichor.syntax.Node) fails { CompileErr
   }
   let register = allocate(mut c)
   named_expression(mut c, s.a, register, ichor.syntax.ATOM_DEFAULT)?
+  let variable = c.default_variable
+  store_variable(mut c, variable, register)
 }
 
 priv fn declaration(mut c: Compiler, s: ichor.syntax.Node) fails { CompileError } {

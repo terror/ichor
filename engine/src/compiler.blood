@@ -52,7 +52,7 @@ priv struct FunctionState {
   keys: Vec<Key>
   top: u32
   locals: Map<u32, Local>
-  captured: Vec<u32>
+  captured: Map<u32, u16>
   controls: Vec<Control>
   chains: Vec<Vec<u64>>
   self_variable: u32
@@ -76,9 +76,12 @@ priv struct Compiler {
   ends: Map<u32, u32>
   synthetic: u32
   position: u32
+  module: ModuleCode
+  cells: Map<u32, u16>
+  default_variable: u32 = 0
 }
 
-pub fn compile(move heap: Heap, move program: Program, move tree: ichor.syntax.Tree) -> (Heap, Program, Option<CompileError>) {
+pub fn compile(move heap: Heap, move program: Program, move tree: ichor.syntax.Tree, name: str, module: u32) -> (Heap, Program, Result<ModuleCode, CompileError>) {
   let scopes = ichor.syntax.analyze(tree)
   let synthetic = scopes.variables.len().to_u32()
   let supers: Vec<u32> = []
@@ -90,7 +93,7 @@ pub fn compile(move heap: Heap, move program: Program, move tree: ichor.syntax.T
   supers.sort()
   assignments.sort()
   let ends = declaration_ends(tree)
-  program.sources.push(Source { text: tree.source.clone(), hidden: false })
+  program.sources.push(Source { text: tree.source.clone(), hidden: false, name: name.clone(), module })
   let c = Compiler {
     tree,
     scopes,
@@ -104,15 +107,17 @@ pub fn compile(move heap: Heap, move program: Program, move tree: ichor.syntax.T
     ends,
     synthetic,
     position: 0,
+    module: ModuleCode {},
+    cells: Map.new(),
   }
   let failure: Option<CompileError> = try {
-    compile_program(mut c)?
+    if module == 0 { compile_program(mut c)? } else { compile_module(mut c)? }
     .None
   } catch {
     CompileError { span, message } => .Some(CompileError { span, message })
   }
-  let Compiler { heap, program, .. } = move c
-  (heap, program, failure)
+  let Compiler { heap, program, module, .. } = move c
+  (heap, program, if failure is .Some(failure) { .Err(CompileError { span: failure.span, message: failure.message.clone() }) } else { .Ok(module) })
 }
 
 priv fn declaration_ends(tree: ichor.syntax.Tree) -> Map<u32, u32> {
@@ -182,7 +187,7 @@ priv fn enter_function(mut c: Compiler, move code: Code) {
     keys: [],
     top: 1,
     locals: Map.new(),
-    captured: [],
+    captured: Map.new(),
     controls: [],
     chains: [],
     self_variable: 0,
@@ -350,9 +355,7 @@ priv fn bind_local(mut c: Compiler, variable: u32, register: u16, cell: bool) {
 }
 
 priv fn capture(mut c: Compiler, at: u64, variable: u32) -> Option<u16> {
-  for i in 0..c.states[at].captured.len() {
-    if c.states[at].captured[i] == variable { return .Some(i.to_u16()) }
-  }
+  if c.states[at].captured.lookup(variable) is .Some(index) { return .Some(index) }
   if at == 0 { return .None }
   let captured: Capture = if c.states[at - 1].locals.contains(variable) {
     let local = c.states[at - 1].locals.get(variable) ?? Local { register: 0, cell: false }
@@ -362,9 +365,10 @@ priv fn capture(mut c: Compiler, at: u64, variable: u32) -> Option<u16> {
   } else {
     return .None
   }
-  c.states[at].captured.push(variable)
+  let index = c.states[at].code.captures.len().to_u16()
+  c.states[at].captured.insert(variable, index)
   c.states[at].code.captures.push(captured)
-  .Some((c.states[at].captured.len() - 1).to_u16())
+  .Some(index)
 }
 
 priv fn locate(mut c: Compiler, variable: u32) -> Location {
@@ -423,6 +427,7 @@ priv fn variable_of(c: Compiler, id: u32) -> u32 {
 
 priv fn may_be_uninitialized(mut c: Compiler, id: u32, variable: u32) -> bool {
   let info = c.scopes.variables[variable.to_u64()]
+  if info.kind == .Import { return true }
   if !is_lexical(info.kind) && info.kind != .Parameter { return false }
   let scope = c.scopes.scopes[info.scope.to_u64()]
   if info.kind == .Parameter && !(locate(mut c, variable) is .Captured(_)) {
@@ -505,6 +510,7 @@ priv fn open_scope(mut c: Compiler, scope: u32) {
 }
 
 priv fn declare_variable(mut c: Compiler, id: u32, variable: ichor.syntax.Variable, script: bool) {
+  if state(c) == 0 && c.cells.contains(id) { return }
   let lexical = is_lexical(variable.kind) || variable.kind == .Parameter
   if script {
     let key = atom_index(mut c, variable.name)

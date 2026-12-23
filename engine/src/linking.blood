@@ -1,0 +1,181 @@
+namespace ichor
+
+priv fn key_of_node(mut c: Compiler, id: u32) -> Key {
+  let atom = node(c, id).a
+  atom_key(mut c, atom)
+}
+
+priv fn add_request(mut c: Compiler, source: u32, attributes: u32) -> u32 {
+  let specifier = c.tree.text(node(c, source).a).to_vec()
+  let json = false
+  let unknown = ""
+  for i in 0..count(c, attributes) {
+    let attribute = node(c, item(c, attributes, i))
+    let name = std.text.from_utf8_lossy(c.tree.text(node(c, attribute.a).a))
+    let value = std.text.from_utf8_lossy(c.tree.text(node(c, attribute.b).a))
+    if name == "type" && value == "json" { json = true } else { unknown = if name == "type" { value } else { name } }
+  }
+  for i in 0..c.module.requests.len() {
+    if c.module.requests[i].specifier == specifier && c.module.requests[i].json == json && c.module.requests[i].unknown == unknown { return i.to_u32() }
+  }
+  c.module.requests.push(ImportRequest { specifier, json, unknown })
+  (c.module.requests.len() - 1).to_u32()
+}
+
+@derive(Copy)
+priv struct Exposed {
+  name: Key
+  variable: u32
+}
+
+priv fn collect_entries(mut c: Compiler, root: ichor.syntax.Node) -> (Vec<Import>, Vec<Exposed>) {
+  let imports: Vec<Import> = []
+  let exposed: Vec<Exposed> = []
+  for i in 0..count(c, root.a) {
+    let s = node(c, item(c, root.a, i))
+    match s.kind {
+      .Import => {
+        let request = add_request(mut c, s.b, s.c)
+        for n in 0..count(c, s.a) {
+          let specifier = node(c, item(c, s.a, n))
+          let named = specifier.kind == .ImportSpecifier
+          let name = if named { key_of_node(mut c, specifier.a) } else { atom_key(mut c, ichor.syntax.ATOM_DEFAULT) }
+          let cell = variable_of(c, if named { specifier.b } else { specifier.a })
+          imports.push(Import { cell, request, name, whole: specifier.kind == .ImportNamespace })
+        }
+      }
+      .ExportNamed => {
+        if s.c != 0 {
+          let request = add_request(mut c, item(c, s.c, 0), item(c, s.c, 1))
+          for n in 0..count(c, s.b) {
+            let specifier = node(c, item(c, s.b, n))
+            let name = key_of_node(mut c, specifier.b)
+            let source = key_of_node(mut c, specifier.a)
+            c.module.exports.push(Export { name, target: .Name { request, name: source } })
+          }
+          continue
+        }
+        for n in 0..count(c, s.b) {
+          let specifier = node(c, item(c, s.b, n))
+          let name = key_of_node(mut c, specifier.b)
+          exposed.push(Exposed { name, variable: variable_of(c, specifier.a) })
+        }
+        if s.a == 0 { continue }
+        let declaration = node(c, s.a)
+        let names: Vec<u32> = []
+        if declaration.kind == .VariableDeclaration {
+          for n in 0..count(c, declaration.a) {
+            for id in ichor.syntax.pattern_names(c.tree, node(c, item(c, declaration.a, n)).a) { names.push(id) }
+          }
+        } else {
+          names.push(declaration.a)
+        }
+        for id in names {
+          let name = key_of_node(mut c, id)
+          exposed.push(Exposed { name, variable: variable_of(c, id) })
+        }
+      }
+      .ExportDefault => {
+        let value = node(c, s.a)
+        let named = (value.kind == .FunctionDeclaration || value.kind == .ClassDeclaration) && value.a != 0
+        let name = atom_key(mut c, ichor.syntax.ATOM_DEFAULT)
+        let variable = if named { variable_of(c, value.a) } else { new_variable(mut c) }
+        if !named { c.default_variable = variable }
+        exposed.push(Exposed { name, variable })
+      }
+      .ExportAll => {
+        let request = add_request(mut c, s.b, s.c)
+        if s.a == 0 { c.module.stars.push(request) } else {
+          let name = key_of_node(mut c, s.a)
+          c.module.exports.push(Export { name, target: .Namespace(request) })
+        }
+      }
+      _ => {}
+    }
+  }
+  (imports, exposed)
+}
+
+priv fn add_module_cell(mut c: Compiler, variable: u32, lexical: bool) {
+  if c.cells.contains(variable) { return }
+  c.cells.insert(variable, c.module.cells.len().to_u16())
+  c.module.cells.push(lexical)
+}
+
+priv fn awaits(c: Compiler) -> bool {
+  let functions: Vec<ichor.syntax.Span> = []
+  for entry in c.tree.nodes {
+    match entry.kind {
+      .FunctionDeclaration | .FunctionExpression | .Arrow | .Method => functions.push(entry.span)
+      _ => {}
+    }
+  }
+  functions.sort_by { a, b => a.start.cmp(b.start) }
+  let outer: Vec<ichor.syntax.Span> = []
+  for span in functions {
+    if outer.is_empty() || span.start >= outer[outer.len() - 1].end { outer.push(span) }
+  }
+  for entry in c.tree.nodes {
+    let waits = entry.kind == .Await || entry.kind == .ForOf && entry.has(ichor.syntax.FLAG_AWAIT) || entry.kind == .VariableDeclaration && entry.op == .AwaitUsing
+    if !waits { continue }
+    let low: u64 = 0
+    let high = outer.len()
+    while low < high {
+      let middle = (low + high) / 2
+      if outer[middle].end <= entry.span.start { low = middle + 1 } else { high = middle }
+    }
+    if low == outer.len() || entry.span.start < outer[low].start { return true }
+  }
+  false
+}
+
+priv fn enter_module(mut c: Compiler, root: ichor.syntax.Node, asynchronous: bool) {
+  enter_function(mut c, Code { name: Value.string(EMPTY_STRING), kind: .Script, strict: true, asynchronous, span: root.span })
+  c.states[0].captured = c.cells.clone()
+}
+
+priv fn compile_module(mut c: Compiler) fails { CompileError } {
+  let root = node(c, c.tree.root)
+  let scope = scope_of(c, c.tree.root)
+  let flags = c.scopes.scopes[scope.to_u64()]
+  let (imports, exposed) = collect_entries(mut c, root)
+  for entry in exposed {
+    let known = entry.variable.to_u64() < c.scopes.variables.len()
+    add_module_cell(mut c, entry.variable, !known || is_lexical(c.scopes.variables[entry.variable.to_u64()].kind))
+  }
+  let id = c.scopes.scopes[scope.to_u64()].first
+  while id != 0 {
+    let variable = c.scopes.variables[id.to_u64()]
+    if variable.captured || variable.kind == .Import || variable.kind == .Function { add_module_cell(mut c, id, is_lexical(variable.kind)) }
+    id = variable.next
+  }
+  if c.module.cells.len() > 60000 { fail CompileError { span: root.span, message: "Module is too large" } }
+  for entry in exposed {
+    let target: ExportTarget = for import in imports {
+      if import.cell != entry.variable { continue }
+      break if import.whole { .Namespace { request: import.request } } else { .Name { request: import.request, name: import.name } }
+    } else {
+      .Cell((c.cells.get(entry.variable) ?? 0).to_u32())
+    }
+    c.module.exports.push(Export { name: entry.name, target })
+  }
+  for import in imports {
+    c.module.imports.push(Import { cell: (c.cells.get(import.cell) ?? 0).to_u32(), request: import.request, name: import.name, whole: import.whole })
+  }
+  enter_module(mut c, root, false)
+  let register = allocate(mut c)
+  define_functions(mut c, root.a)?
+  emit_one(mut c, .Undefined, register)
+  emit_one(mut c, .Return, register)
+  c.module.link = leave_function(mut c)?
+  c.module.asynchronous = awaits(c)
+  let asynchronous = c.module.asynchronous
+  enter_module(mut c, root, asynchronous)
+  let register = allocate(mut c)
+  bind_this(mut c, flags.has(ichor.syntax.SCOPE_THIS_CAPTURED) || flags.has(ichor.syntax.SCOPE_EVAL))
+  open_scope(mut c, scope)
+  for i in 0..count(c, root.a) { statement(mut c, item(c, root.a, i))? }
+  emit_one(mut c, .Undefined, register)
+  emit_one(mut c, .Return, register)
+  c.module.body = leave_function(mut c)?
+}

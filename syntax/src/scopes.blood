@@ -154,7 +154,7 @@ priv fn var_scope(s: Analyzer, scope: u32) -> u32 {
   id
 }
 
-priv fn pattern_names(tree: Tree, id: u32) -> Vec<u32> {
+pub fn pattern_names(tree: Tree, id: u32) -> Vec<u32> {
   let names: Vec<u32> = []
   let pending: Vec<u32> = [id]
   while pending.try_pop() is .Some(id) {

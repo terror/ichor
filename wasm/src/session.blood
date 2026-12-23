@@ -13,7 +13,7 @@ pub fn Session.new(source: [u8], module: bool, now: f64, zone: f64, seed: u64) -
   vm.zone = zone
   vm.seed = seed | 1
   let pending: Vec<ichor.Line> = []
-  if vm.start(source, module) is .Some(failure) {
+  if vm.start("", source, module) is .Some(failure) {
     let part = ichor.Part { kind: .Error, text: "SyntaxError: ${failure.message}" }
     pending.push(ichor.Line { level: .Error, parts: [part], position: failure.start.to_i64() })
   }
@@ -28,6 +28,10 @@ pub fn Session.advance(mut session: Session, budget: u64, now: f64) -> f64 {
   match status {
     .Running => -1.0
     .Waiting { delay } => delay
+    .Loading => {
+      for request in session.vm.take_requests() { session.vm.refuse(request.id, "Cannot find module '${request.specifier}'") }
+      -1.0
+    }
     .Finished => {
       if !session.printed {
         session.vm.show_result()

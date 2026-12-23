@@ -122,10 +122,11 @@ priv fn stack_trace(mut vm: Vm, skipped: u64) -> str {
     let name = std.text.from_utf8_lossy(vm.heap.text(vm.program.codes[code].name))
     if shown > 0 { text.push("\n") }
     shown += 1
+    let file = if vm.program.sources[source].module > 1 { "${vm.program.sources[source].name}:" } else { "" }
     if name.is_empty() {
-      text.push("    at ${place.line}:${place.column}")
+      text.push("    at $file${place.line}:${place.column}")
     } else {
-      text.push("    at $name (${place.line}:${place.column})")
+      text.push("    at $name ($file${place.line}:${place.column})")
     }
   }
   text

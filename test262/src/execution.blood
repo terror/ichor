@@ -3,7 +3,7 @@ namespace ichor.test262
 priv const MAX_SLICES: u64 = 2000
 priv const COMPLETE: str = "Test262:AsyncTestComplete"
 
-priv const MISSING: [str; 32] = [
+priv const MISSING: [str; 30] = [
   "Atomics",
   "Atomics.pause",
   "Atomics.waitAsync",
@@ -28,8 +28,6 @@ priv const MISSING: [str; 32] = [
   "CanBlockIsTrue",
   "upsert",
   "uint8array-base64",
-  "import-attributes",
-  "json-modules",
   "json-parse-with-source",
   "explicit-resource-management",
   "ShadowRealm",
@@ -55,14 +53,28 @@ priv struct Outcome {
   finished: bool
 }
 
-priv fn run_script(mut vm: ichor.Vm, source: str, module: bool) -> Outcome {
+priv struct Suite {
+  harness: Map<str, str>
+  fixtures: Map<str, str>
+}
+
+priv fn load_modules(mut vm: ichor.Vm, suite: Suite) {
+  for request in vm.take_requests() {
+    let path = ichor.resolve_path(request.referrer, request.specifier) ?? ""
+    if vm.reuse(request.id, path) { continue }
+    if suite.fixtures.lookup(path) is .Some(source) { vm.provide(request.id, path, source) } else { vm.refuse(request.id, "Cannot find module '${request.specifier}'") }
+  }
+}
+
+priv fn run_script(mut vm: ichor.Vm, path: str, source: str, module: bool, suite: Suite) -> Outcome {
   vm.uncaught = .None
   let bytes = std.bytes.of_str(source)
-  if vm.start(bytes, module) is .Some(failure) { return Outcome { error: .Some("SyntaxError"), message: failure.message, complete: false, finished: true } }
+  if vm.start(path, bytes, module) is .Some(failure) { return Outcome { error: .Some("SyntaxError"), message: failure.message, complete: false, finished: true } }
   let finished = for _ in 0..MAX_SLICES {
     match vm.advance(20000) {
-      .Running => {}
+      .Running => { vm.now += 1.0 }
       .Waiting { delay } => { vm.now += delay }
+      .Loading => load_modules(mut vm, suite)
       .Finished => break true
     }
   } else {
@@ -79,21 +91,22 @@ priv fn run_script(mut vm: ichor.Vm, source: str, module: bool) -> Outcome {
   Outcome { error, message, complete, finished }
 }
 
-priv fn run_variant(source: str, metadata: Metadata, harness: Map<str, str>, label: str) -> Verdict {
+priv fn run_variant(path: str, source: str, metadata: Metadata, suite: Suite, label: str) -> Verdict {
   let vm = ichor.Vm.new()
+  vm.ignore_rejections = true
   if !metadata.has("raw") {
     let includes: Vec<str> = ["assert.js", "sta.js"]
     if metadata.has("async") { includes.push("doneprintHandle.js") }
     for include in metadata.includes { includes.push(include.clone()) }
-    let prefix = run_script(mut vm, "var print = console.log.bind(console), $262 = ((transfer) => ({ global: globalThis, detachArrayBuffer: (buffer) => { transfer.call(buffer) } }))(ArrayBuffer.prototype.transfer)", false)
+    let prefix = run_script(mut vm, "", "var print = console.log.bind(console), $262 = ((transfer) => ({ global: globalThis, detachArrayBuffer: (buffer) => { transfer.call(buffer) } }))(ArrayBuffer.prototype.transfer)", false, suite)
     if prefix.error is .Some(_) { return .Fail("$label: ${prefix.message}") }
     for include in includes {
-      let text = harness.get(include) ?? ""
-      let outcome = run_script(mut vm, text, false)
+      let text = suite.harness.get(include) ?? ""
+      let outcome = run_script(mut vm, "", text, false, suite)
       if outcome.error is .Some(_) { return .Fail("$label: $include: ${outcome.message}") }
     }
   }
-  let outcome = run_script(mut vm, source, metadata.has("module"))
+  let outcome = run_script(mut vm, path, source, metadata.has("module"), suite)
   let message = outcome.message
   if !outcome.finished { return .Fail("$label: ran for too long") }
   if metadata.phase != .None {
@@ -108,24 +121,27 @@ priv fn run_variant(source: str, metadata: Metadata, harness: Map<str, str>, lab
   .Pass
 }
 
-pub fn check_execution(source: str, harness: Map<str, str>) -> Verdict {
+pub fn check_execution(path: str, source: str, suite: Suite) -> Verdict {
   let metadata = parse_metadata(source)
   if metadata.is_later() { return .Skip }
-  if metadata.has("module") { return run_variant(source, metadata, harness, "module") }
+  if metadata.has("module") { return run_variant(path, source, metadata, suite, "module") }
   if !metadata.has("onlyStrict") {
-    let verdict = run_variant(source, metadata, harness, "sloppy")
+    let verdict = run_variant(path, source, metadata, suite, "sloppy")
     if !(verdict is .Pass) { return verdict }
   }
   if metadata.has("noStrict") || metadata.has("raw") { return .Pass }
-  run_variant("\"use strict\";\n$source", metadata, harness, "strict")
+  run_variant(path, "\"use strict\";\n$source", metadata, suite, "strict")
 }
 
 test "execution verdicts" {
-  let harness = Map<str, str>.new()
-  assert check_execution("foo", harness) is .Fail(_)
-  assert check_execution("var foo", harness) is .Pass
-  assert check_execution("/*---\nnegative:\n  phase: runtime\n  type: ReferenceError\n---*/ foo", harness) is .Pass
-  assert check_execution("/*---\nflags: [async]\n---*/ print('Test262:AsyncTestComplete')", harness) is .Pass
-  assert check_execution("/*---\nflags: [async]\n---*/", harness) is .Fail(_)
-  assert check_execution("/*---\nfeatures: [Temporal]\n---*/ foo", harness) is .Skip
+  let fixtures = Map<str, str>.new()
+  fixtures.insert("foo/baz.js", "export default 'bar'")
+  let suite = Suite { harness: Map.new(), fixtures }
+  assert check_execution("foo/bar.js", "foo", suite) is .Fail(_)
+  assert check_execution("foo/bar.js", "var foo", suite) is .Pass
+  assert check_execution("foo/bar.js", "/*---\nnegative:\n  phase: runtime\n  type: ReferenceError\n---*/ foo", suite) is .Pass
+  assert check_execution("foo/bar.js", "/*---\nflags: [async]\n---*/ print('Test262:AsyncTestComplete')", suite) is .Pass
+  assert check_execution("foo/bar.js", "/*---\nflags: [async]\n---*/", suite) is .Fail(_)
+  assert check_execution("foo/bar.js", "/*---\nflags: [module]\n---*/ import foo from './baz.js'; if (foo !== 'bar') throw foo", suite) is .Pass
+  assert check_execution("foo/bar.js", "/*---\nfeatures: [Temporal]\n---*/ foo", suite) is .Skip
 }

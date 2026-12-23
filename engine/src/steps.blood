@@ -37,14 +37,14 @@ priv enum Step { Finish, Call, Next, Await, Again }
 
 priv fn is_step(native: Native) -> bool {
   match native {
-    .ArrayEach | .ArraySort | .Walk | .Algebra | .Replace | .Combine | .PromiseTry | .PromiseFinally | .AsyncFromSync | .FromAsync | .HelperNext | .WrapperMethod | .TypedFrom | .TypedSort => true
+    .ArrayEach | .ArraySort | .Walk | .Algebra | .Replace | .Combine | .PromiseTry | .PromiseFinally | .AsyncFromSync | .FromAsync | .HelperNext | .WrapperMethod | .TypedFrom | .TypedSort | .ModuleRun | .ModuleSettled => true
     _ => false
   }
 }
 
 priv fn step_code(native: Native) -> u32 {
   match native {
-    .Combine | .PromiseTry | .AsyncFromSync | .HelperNext => CATCH_CODE
+    .Combine | .PromiseTry | .AsyncFromSync | .HelperNext | .ModuleRun | .ModuleSettled => CATCH_CODE
     .FromAsync => AWAIT_CODE
     _ => STEP_CODE
   }
@@ -109,6 +109,8 @@ priv fn step(mut vm: Vm, base: u64) -> Step fails { Throw } {
     .ArraySort => array_sort(mut vm, base, native.magic == 1, false)?
     .TypedSort => array_sort(mut vm, base, native.magic == 1, true)?
     .TypedFrom => typed_from(mut vm, base)?
+    .ModuleRun => module_run(mut vm, base)?
+    .ModuleSettled => module_settled(mut vm, base)
     .Walk => walk(mut vm, base, native.magic)?
     .Algebra => algebra(mut vm, base, native.magic)?
     .Replace => replace(mut vm, base, native.magic)?
@@ -125,6 +127,8 @@ priv fn step(mut vm: Vm, base: u64) -> Step fails { Throw } {
 
 priv fn recover(mut vm: Vm, base: u64, native: Native, thrown: Value) -> Step fails { Throw } {
   if native == .FromAsync { return recover_from_async(mut vm, base, thrown)? }
+  if native == .ModuleRun { return recover_module(mut vm, base, thrown) }
+  if native == .ModuleSettled { return recover_settled(mut vm, base, thrown) }
   let frame = vm.frames.len() - 1
   vm.frames[frame].code = STEP_CODE
   abandon_step(mut vm, base)
