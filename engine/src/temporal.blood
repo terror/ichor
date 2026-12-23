@@ -619,7 +619,8 @@ priv fn round_temporal(mut vm: Vm, this: Temporal, value: Value) -> Value fails 
   if this.kind == .ZonedDateTime && unit == UNIT_DAY {
     let start = day_start(mut vm, this.zone, civil.date)?
     let end = day_start(mut vm, this.zone, add_days(civil.date, 1))?
-    let part = round_span(minus_span(this.epoch, start), minus_span(end, start), mode)
+    let current = if compare_spans(this.epoch, end) < 0 { this.epoch } else { minus_span(end, unit_span(UNIT_NANOSECOND, 1)) }
+    let part = round_span(minus_span(current, start), minus_span(end, start), mode)
     let result = zoned_at(mut vm, plus_span(start, part), this.zone, this.calendar)?
     return new_temporal(mut vm, result)
   }

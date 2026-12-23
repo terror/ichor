@@ -2,7 +2,9 @@ set dotenv-load
 
 export EDITOR := 'nvim'
 
+icu4x-commit := '07265a337a116b88d09b9bd544141e398bbf962f'
 test262-commit := '3bdf15a6e251c469fea90cc613486b84272785a7'
+tzdata-version := '2026f'
 
 default:
   just --list
@@ -57,6 +59,15 @@ fetch-packages:
     @babel/standalone@8.1.9
 
 [group: 'dev']
+fetch-calendars:
+  mkdir -p vendor/calendars
+  for file in east_asian_traditional/china_data east_asian_traditional/korea_data east_asian_traditional/qing_data hijri/ummalqura_data; do \
+    curl --fail --silent --show-error --location \
+      --output vendor/calendars/$(basename $file).rs \
+      https://raw.githubusercontent.com/unicode-org/icu4x/{{ icu4x-commit }}/components/calendar/src/cal/$file.rs; \
+  done
+
+[group: 'dev']
 fetch-test262:
   mkdir -p vendor/test262
   git -C vendor/test262 init --quiet
@@ -64,14 +75,24 @@ fetch-test262:
   git -C vendor/test262 checkout --quiet {{ test262-commit }}
 
 [group: 'dev']
-generate: fetch-test262
+fetch-zones:
+  mkdir -p vendor/zones
+  curl --fail --silent --show-error --location \
+    --output vendor/zones.tar.gz \
+    https://data.iana.org/time-zones/releases/tzdata{{ tzdata-version }}.tar.gz
+  tar -xzf vendor/zones.tar.gz -C vendor/zones
+
+[group: 'dev']
+generate: fetch-calendars fetch-test262 fetch-zones
+  node bin/calendars.mjs vendor/calendars engine/src/calendar_tables.blood
+  node bin/zones.mjs vendor/zones engine/src/zone_tables.blood
   node bin/properties.mjs vendor/test262 syntax/src/regex_properties.blood engine/src/property_tables.blood
   node bin/characters.mjs engine/src/character_tables.blood
   node bin/unicode.mjs syntax/src/unicode_tables.blood
 
 [group: 'check']
 generate-check: generate
-  git diff --exit-code -- syntax/src engine/src/property_tables.blood engine/src/character_tables.blood
+  git diff --exit-code -- syntax/src engine/src/calendar_tables.blood engine/src/property_tables.blood engine/src/character_tables.blood engine/src/zone_tables.blood
 
 [group: 'check']
 lint:

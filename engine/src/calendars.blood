@@ -2,7 +2,86 @@ namespace ichor
 
 @repr(u8)
 @derive(Copy, Eq)
-priv enum Calendar { Iso }
+priv enum Calendar {
+  Iso
+  Buddhist
+  Chinese
+  Coptic
+  Dangi
+  EthiopicOld
+  Ethiopic
+  Gregory
+  Hebrew
+  Indian
+  IslamicCivil
+  IslamicTabular
+  IslamicObserved
+  Japanese
+  Persian
+  Roc
+}
+
+priv const CALENDARS: [Calendar; 16] = [
+  .Iso,
+  .Buddhist,
+  .Chinese,
+  .Coptic,
+  .Dangi,
+  .EthiopicOld,
+  .Ethiopic,
+  .Gregory,
+  .Hebrew,
+  .Indian,
+  .IslamicCivil,
+  .IslamicTabular,
+  .IslamicObserved,
+  .Japanese,
+  .Persian,
+  .Roc,
+]
+
+priv const CALENDAR_NAMES: [str; 16] = [
+  "iso8601",
+  "buddhist",
+  "chinese",
+  "coptic",
+  "dangi",
+  "ethioaa",
+  "ethiopic",
+  "gregory",
+  "hebrew",
+  "indian",
+  "islamic-civil",
+  "islamic-tbla",
+  "islamic-umalqura",
+  "japanese",
+  "persian",
+  "roc",
+]
+
+priv const CALENDAR_ERAS: [str; 16] = ["", "be", "", "am", "", "aa", "am", "ce", "am", "shaka", "ah", "ah", "ah", "", "ap", "roc"]
+
+priv const JAPANESE_ERAS: [(str, i64, IsoDate); 5] = [
+  ("reiwa", 2018, IsoDate { year: 2019, month: 5, day: 1 }),
+  ("heisei", 1988, IsoDate { year: 1989, month: 1, day: 8 }),
+  ("showa", 1925, IsoDate { year: 1926, month: 12, day: 25 }),
+  ("taisho", 1911, IsoDate { year: 1912, month: 7, day: 30 }),
+  ("meiji", 1867, IsoDate { year: 1873, month: 1, day: 1 }),
+]
+
+priv const PERSIAN_CORRECTIONS: [i64; 78] = [
+  1502, 1601, 1634, 1667, 1700, 1733, 1766, 1799, 1832, 1865, 1898, 1931, 1964, 1997, 2030, 2059,
+  2063, 2096, 2129, 2158, 2162, 2191, 2195, 2224, 2228, 2257, 2261, 2290, 2294, 2323, 2327, 2356,
+  2360, 2389, 2393, 2422, 2426, 2455, 2459, 2488, 2492, 2521, 2525, 2554, 2558, 2587, 2591, 2620,
+  2624, 2653, 2657, 2686, 2690, 2719, 2723, 2748, 2752, 2756, 2781, 2785, 2789, 2818, 2822, 2847,
+  2851, 2855, 2880, 2884, 2888, 2913, 2917, 2921, 2946, 2950, 2954, 2979, 2983, 2987,
+]
+
+priv const YEAR_LIMIT: i64 = 400_000
+
+priv const LUNAR_MONTH: i64 = 29_530_588_853
+
+priv const SOLAR_TERM: i64 = 30_436_875_000
 
 priv struct CalendarDate {
   year: i64
@@ -13,41 +92,335 @@ priv struct CalendarDate {
   era_year: i64 = 0
 }
 
+@derive(Copy)
+priv struct CalendarYear {
+  start: i64
+  days: i64
+  months: i64 = 12
+  leap: i64 = 0
+  lengths: u32
+}
+
+@derive(Copy)
+priv struct CalendarMonth {
+  year: i64
+  month: i64
+}
+
 priv fn calendar_of_text(text: [u8]) -> Option<Calendar> {
-  match ascii_lower(text) {
-    "iso8601" => .Some(.Iso)
+  let name = ascii_lower(text)
+  let name = match name {
+    "islamicc" => "islamic-civil"
+    "ethiopic-amete-alem" => "ethioaa"
+    _ => name
+  }
+  for i in 0..CALENDAR_NAMES.len() {
+    if CALENDAR_NAMES[i] == name { return .Some(CALENDARS[i]) }
+  }
+  .None
+}
+
+priv fn calendar_text(calendar: Calendar) -> str {
+  for i in 0..CALENDARS.len() {
+    if CALENDARS[i] == calendar { return CALENDAR_NAMES[i] }
+  }
+  ""
+}
+
+priv fn has_eras(calendar: Calendar) -> bool { calendar != .Iso && !is_lunisolar(calendar) }
+
+priv fn is_lunisolar(calendar: Calendar) -> bool { calendar == .Chinese || calendar == .Dangi }
+
+priv fn gregorian_shift(calendar: Calendar) -> Option<i64> {
+  match calendar {
+    .Iso | .Gregory | .Japanese => .Some(0)
+    .Buddhist => .Some(543)
+    .Roc => .Some(-1911)
     _ => .None
   }
 }
 
-priv fn calendar_text(_calendar: Calendar) -> str { "iso8601" }
-
-priv fn has_eras(calendar: Calendar) -> bool { calendar != .Iso }
-
-priv fn calendar_date(_calendar: Calendar, date: IsoDate) -> CalendarDate {
-  CalendarDate { year: date.year, month: date.month, day: date.day, code: month_code(date.month, false) }
+priv fn packed_lengths(lengths: [i64], first: i64) -> u32 {
+  let result: u32 = 0
+  for i in 0..lengths.len() { result |= (lengths[i] - first).to_u32() << (i.to_u32() * 2) }
+  result
 }
 
-priv fn calendar_month_length(_calendar: Calendar, date: IsoDate) -> i64 { month_length(date.year, date.month) }
+priv fn mask_lengths(mask: u32) -> u32 {
+  let result: u32 = 0
+  for i in 0..13 { result |= (1 + (mask >> i.to_u32() & 1)) << (i.to_u32() * 2) }
+  result
+}
 
-priv fn calendar_year_length(_calendar: Calendar, date: IsoDate) -> i64 { if is_leap(date.year) { 366 } else { 365 } }
+priv fn lengths_total(year: CalendarYear, months: i64) -> i64 {
+  let result = months * 28
+  for i in 0..months { result += (year.lengths >> (i.to_u32() * 2) & 3).to_i64() }
+  result
+}
 
-priv fn calendar_year_months(_calendar: Calendar, _date: IsoDate) -> i64 { 12 }
+priv fn month_offset(year: CalendarYear, month: i64) -> i64 { lengths_total(year, month - 1) }
 
-priv fn calendar_year_day(_calendar: Calendar, date: IsoDate) -> i64 { year_day(date) }
+priv fn month_days(year: CalendarYear, month: i64) -> i64 {
+  if month == year.months { return year.days - month_offset(year, month) }
+  28 + (year.lengths >> ((month - 1).to_u32() * 2) & 3).to_i64()
+}
 
-priv fn is_calendar_leap(_calendar: Calendar, date: IsoDate) -> bool { is_leap(date.year) }
+priv fn table_year(row: u32, start: i64) -> CalendarYear {
+  let leap = (row >> 13 & 15).to_i64()
+  let year = CalendarYear { start, days: 0, months: if leap == 0 { 12 } else { 13 }, leap, lengths: mask_lengths(row & 0x1fff) }
+  CalendarYear { start, days: lengths_total(year, year.months), months: year.months, leap, lengths: year.lengths }
+}
 
-priv fn resolve_month(mut vm: Vm, fields: Fields) -> i64 fails { Throw } {
-  if !has_field(fields, FIELD_CODE) {
-    if !has_field(fields, FIELD_MONTH) { fail type_error(mut vm, "month or monthCode is required") }
-    return fields.values[FIELD_MONTH]
+priv fn moon_day(anchor: i64, index: i64) -> i64 { anchor + floor_quotient(index * LUNAR_MONTH, BILLION) }
+
+priv fn moon_term(anchor: i64, term: i64, index: i64) -> i64 {
+  floor_quotient((moon_day(anchor, index + 1) - term) * BILLION - 1, SOLAR_TERM)
+}
+
+priv fn first_moon(anchor: i64, term: i64, target: i64) -> i64 {
+  let index = floor_quotient(target * SOLAR_TERM, LUNAR_MONTH)
+  while moon_term(anchor, term, index) >= target { index -= 1 }
+  while moon_term(anchor, term, index) < target { index += 1 }
+  index
+}
+
+priv fn mean_lunar_year(year: i64) -> CalendarYear {
+  let past = year < 1900
+  let anchor = days_of(if past { IsoDate { year: 1900, month: 1, day: 31 } } else { IsoDate { year: 2103, month: 2, day: 7 } })
+  let term = days_of(if past { IsoDate { year: 1900, month: 2, day: 19 } } else { IsoDate { year: 2103, month: 2, day: 19 } })
+  let target = (year - (if past { 1900 } else { 2103 })) * 12
+  let first = first_moon(anchor, term, target)
+  let months = first_moon(anchor, term, target + 12) - first
+  let leap: i64 = 0
+  let mask: u32 = 0
+  for i in 0..months {
+    if moon_day(anchor, first + i + 1) - moon_day(anchor, first + i) == 30 { mask |= 1 << i.to_u32() }
+    if i > 0 && leap == 0 && moon_term(anchor, term, first + i) == moon_term(anchor, term, first + i - 1) { leap = i + 1 }
   }
-  let code = fields.values[FIELD_CODE]
-  let month = code / 2
-  if code % 2 == 1 || month > 12 { fail range_error(mut vm, "Month ${month_code_text(code)} does not exist in this calendar") }
-  if has_field(fields, FIELD_MONTH) && fields.values[FIELD_MONTH] != month { fail range_error(mut vm, "month and monthCode must agree") }
-  month
+  let start = moon_day(anchor, first)
+  CalendarYear { start, days: moon_day(anchor, first + months) - start, months, leap, lengths: mask_lengths(mask) }
+}
+
+priv fn hebrew_elapsed(year: i64) -> i64 {
+  let months = floor_quotient(235 * year - 234, 19)
+  let days = 29 * months + floor_quotient(12_084 + 13_753 * months, 25_920)
+  if floor_rest(3 * (days + 1), 7) < 3 { days + 1 } else { days }
+}
+
+priv fn hebrew_start(year: i64) -> i64 {
+  let before = hebrew_elapsed(year - 1)
+  let current = hebrew_elapsed(year)
+  let after = hebrew_elapsed(year + 1)
+  let delay = if after - current == 356 { 2 } else if current - before == 382 { 1 } else { 0 }
+  current + delay - 2_092_590
+}
+
+priv fn persian_start(year: i64) -> i64 {
+  let start = 365 * (year - 1) + floor_quotient(8 * year + 21, 33) - 492_268
+  for correction in PERSIAN_CORRECTIONS {
+    if correction == year - 1 { return start - 1 }
+  }
+  start
+}
+
+priv fn islamic_start(year: i64) -> i64 { (year - 1) * 354 + floor_quotient(3 + 11 * year, 30) - 492_148 }
+
+priv fn coptic_start(year: i64) -> i64 { 365 * (year - 1) + floor_quotient(year, 4) - 615_558 }
+
+priv fn calendar_year(calendar: Calendar, year: i64) -> CalendarYear {
+  match calendar {
+    .Chinese | .Dangi => {
+      if year < 1900 || year > 2102 { return mean_lunar_year(year) }
+      let index = (year - 1900).to_u64()
+      let row = if calendar == .Chinese { CHINESE_YEARS[index] } else { KOREAN_YEARS[index] }
+      table_year(row, days_of(IsoDate { year, month: 1, day: 1 }) + (row >> 17).to_i64())
+    }
+    .Hebrew => {
+      let start = hebrew_start(year)
+      let days = hebrew_start(year + 1) - start
+      let size = days % 10
+      let second = if size == 5 { 30 } else { 29 }
+      let third = if size == 3 { 29 } else { 30 }
+      if days > 360 {
+        CalendarYear { start, days, months: 13, leap: 6, lengths: packed_lengths([30, second, third, 29, 30, 30, 29, 30, 29, 30, 29, 30, 29], 28) }
+      } else {
+        CalendarYear { start, days, lengths: packed_lengths([30, second, third, 29, 30, 29, 30, 29, 30, 29, 30, 29], 28) }
+      }
+    }
+    .IslamicCivil | .IslamicTabular | .IslamicObserved => {
+      let shift = if calendar == .IslamicTabular { 1 } else { 0 }
+      let start = islamic_start(year) - shift
+      if calendar == .IslamicObserved && year >= 1300 && year <= 1600 {
+        let row = HIJRI_YEARS[(year - 1300).to_u64()]
+        return table_year(row & 0x1fff, start + (row >> 17).to_i64() - 1)
+      }
+      CalendarYear { start, days: islamic_start(year + 1) - shift - start, lengths: packed_lengths([30, 29, 30, 29, 30, 29, 30, 29, 30, 29, 30, 29], 28) }
+    }
+    .Persian => {
+      let start = persian_start(year)
+      CalendarYear { start, days: persian_start(year + 1) - start, lengths: packed_lengths([31, 31, 31, 31, 31, 31, 30, 30, 30, 30, 30, 29], 28) }
+    }
+    .Indian => {
+      let leap = is_leap(year + 78)
+      let start = days_of(IsoDate { year: year + 78, month: 3, day: if leap { 21 } else { 22 } })
+      CalendarYear { start, days: if leap { 366 } else { 365 }, lengths: packed_lengths([if leap { 31 } else { 30 }, 31, 31, 31, 31, 31, 30, 30, 30, 30, 30, 30], 28) }
+    }
+    .Coptic | .Ethiopic | .EthiopicOld => {
+      let year = year - (if calendar == .Ethiopic { 276 } else if calendar == .EthiopicOld { 5776 } else { 0 })
+      let start = coptic_start(year)
+      CalendarYear { start, days: coptic_start(year + 1) - start, months: 13, lengths: packed_lengths([30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30], 28) }
+    }
+    _ => {
+      let year = year - (gregorian_shift(calendar) ?? 0)
+      let leap = is_leap(year)
+      CalendarYear { start: days_of(IsoDate { year, month: 1, day: 1 }), days: if leap { 366 } else { 365 }, lengths: packed_lengths([31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31], 28) }
+    }
+  }
+}
+
+priv fn calendar_pace(calendar: Calendar) -> (i64, i64) {
+  match calendar {
+    .Hebrew => (5730, 3_652_468)
+    .IslamicCivil | .IslamicTabular | .IslamicObserved => (1390, 3_543_667)
+    .Persian => (1349, 3_652_424)
+    .Indian => (1892, 3_652_425)
+    .Coptic => (1686, 3_652_500)
+    .Ethiopic => (1962, 3_652_500)
+    .EthiopicOld => (7462, 3_652_500)
+    _ => (1970, 3_652_425)
+  }
+}
+
+priv fn calendar_year_of(calendar: Calendar, days: i64) -> i64 {
+  let pace = calendar_pace(calendar)
+  let year = pace.0 + floor_quotient(days * 10_000, pace.1)
+  while calendar_year(calendar, year).start > days { year -= 1 }
+  while calendar_year(calendar, year + 1).start <= days { year += 1 }
+  year
+}
+
+priv fn code_of_month(year: CalendarYear, month: i64) -> i64 {
+  if year.leap == 0 || month < year.leap { month_code(month, false) } else { month_code(month - 1, month == year.leap) }
+}
+
+priv fn calendar_era(calendar: Calendar, date: IsoDate, year: i64) -> (str, i64) {
+  match calendar {
+    .Japanese => {
+      for i in 0..JAPANESE_ERAS.len() {
+        if compare_dates(date, JAPANESE_ERAS[i].2) >= 0 { return (JAPANESE_ERAS[i].0, year - JAPANESE_ERAS[i].1) }
+      }
+      if year > 0 { ("ce", year) } else { ("bce", 1 - year) }
+    }
+    .Gregory if year < 1 => ("bce", 1 - year)
+    .Roc if year < 1 => ("broc", 1 - year)
+    .IslamicCivil | .IslamicTabular | .IslamicObserved if year < 1 => ("bh", 1 - year)
+    .Ethiopic if year < 1 => ("aa", year + 5500)
+    _ => {
+      for i in 0..CALENDARS.len() {
+        if CALENDARS[i] == calendar { return (CALENDAR_ERAS[i], year) }
+      }
+      ("", year)
+    }
+  }
+}
+
+priv fn year_of_era(mut vm: Vm, calendar: Calendar, era: str, year: i64) -> i64 fails { Throw } {
+  let gregorian = calendar == .Gregory || calendar == .Japanese
+  if gregorian && (era == "ce" || era == "ad") { return year }
+  if gregorian && (era == "bce" || era == "bc") { return 1 - year }
+  match calendar {
+    .Japanese => {
+      for entry in JAPANESE_ERAS {
+        if entry.0 == era { return year + entry.1 }
+      }
+    }
+    .Roc if era == "broc" => { return 1 - year }
+    .IslamicCivil | .IslamicTabular | .IslamicObserved if era == "bh" => { return 1 - year }
+    .Ethiopic if era == "aa" => { return year - 5500 }
+    _ => {
+      for i in 0..CALENDARS.len() {
+        if CALENDARS[i] == calendar && CALENDAR_ERAS[i] == era { return year }
+      }
+    }
+  }
+  fail range_error(mut vm, "Invalid era for the ${calendar_text(calendar)} calendar: $era")
+}
+
+priv fn calendar_date(calendar: Calendar, date: IsoDate) -> CalendarDate {
+  if gregorian_shift(calendar) is .Some(shift) {
+    let year = date.year + shift
+    let era = calendar_era(calendar, date, year)
+    return CalendarDate { year, month: date.month, day: date.day, code: month_code(date.month, false), era: era.0, era_year: era.1 }
+  }
+  let days = days_of(date)
+  let year = calendar_year_of(calendar, days)
+  let shape = calendar_year(calendar, year)
+  let month: i64 = 1
+  let day = days - shape.start + 1
+  while month < shape.months && day > month_days(shape, month) {
+    day -= month_days(shape, month)
+    month += 1
+  }
+  let era = calendar_era(calendar, date, year)
+  CalendarDate { year, month, day, code: code_of_month(shape, month), era: era.0, era_year: era.1 }
+}
+
+priv fn calendar_month_length(calendar: Calendar, date: IsoDate) -> i64 {
+  let whole = calendar_date(calendar, date)
+  month_days(calendar_year(calendar, whole.year), whole.month)
+}
+
+priv fn calendar_year_length(calendar: Calendar, date: IsoDate) -> i64 { calendar_year(calendar, calendar_date(calendar, date).year).days }
+
+priv fn calendar_year_months(calendar: Calendar, date: IsoDate) -> i64 { calendar_year(calendar, calendar_date(calendar, date).year).months }
+
+priv fn calendar_year_day(calendar: Calendar, date: IsoDate) -> i64 { days_of(date) - calendar_year(calendar, calendar_date(calendar, date).year).start + 1 }
+
+priv fn is_calendar_leap(calendar: Calendar, date: IsoDate) -> bool {
+  let year = calendar_year(calendar, calendar_date(calendar, date).year)
+  match calendar {
+    .Chinese | .Dangi | .Hebrew => year.months == 13
+    .IslamicCivil | .IslamicTabular | .IslamicObserved => year.days == 355
+    _ => year.days == 366
+  }
+}
+
+priv fn check_code(mut vm: Vm, calendar: Calendar, code: i64) fails { Throw } {
+  let number = code / 2
+  let last = match calendar {
+    .Coptic | .Ethiopic | .EthiopicOld => 13
+    _ => 12
+  }
+  let leap = is_lunisolar(calendar) || (calendar == .Hebrew && number == 5)
+  if number < 1 || number > last || (code % 2 == 1 && !leap) { fail range_error(mut vm, "Month ${month_code_text(code)} does not exist in the ${calendar_text(calendar)} calendar") }
+}
+
+priv fn month_of_code(calendar: Calendar, year: CalendarYear, code: i64) -> Option<i64> {
+  let number = code / 2
+  if code % 2 == 1 { return if year.leap == number + 1 { .Some(year.leap) } else { .None } }
+  if year.leap != 0 && number >= year.leap { .Some(number + 1) } else { .Some(number) }
+}
+
+priv fn resolve_code(mut vm: Vm, calendar: Calendar, year: CalendarYear, code: i64, reject: bool) -> i64 fails { Throw } {
+  if month_of_code(calendar, year, code) is .Some(month) { return month }
+  if reject { fail range_error(mut vm, "Month ${month_code_text(code)} does not exist in this year") }
+  closest_month(calendar, year, code)
+}
+
+priv fn closest_month(calendar: Calendar, year: CalendarYear, code: i64) -> i64 {
+  let regular = month_code(code / 2 + (if calendar == .Hebrew { 1 } else { 0 }), false)
+  month_of_code(calendar, year, code) ?? (month_of_code(calendar, year, regular) ?? 1)
+}
+
+priv fn resolve_month(mut vm: Vm, calendar: Calendar, year: CalendarYear, fields: Fields, reject: bool) -> i64 fails { Throw } {
+  let month = fields.values[FIELD_MONTH]
+  if !has_field(fields, FIELD_CODE) {
+    if month > year.months && reject { fail range_error(mut vm, "Month $month does not exist in this year") }
+    return constrain(month, 1, year.months)
+  }
+  let resolved = resolve_code(mut vm, calendar, year, fields.values[FIELD_CODE], reject)?
+  if has_field(fields, FIELD_MONTH) && month != resolved { fail range_error(mut vm, "month and monthCode must agree") }
+  resolved
 }
 
 priv fn regulate_date(mut vm: Vm, date: IsoDate, reject: bool) -> IsoDate fails { Throw } {
@@ -56,36 +429,125 @@ priv fn regulate_date(mut vm: Vm, date: IsoDate, reject: bool) -> IsoDate fails 
   date
 }
 
-priv fn require_fields(mut vm: Vm, fields: Fields, year: bool, day: bool) fails { Throw } {
-  if year && !has_field(fields, FIELD_YEAR) { fail type_error(mut vm, "year is required") }
-  if day && !has_field(fields, FIELD_DAY) { fail type_error(mut vm, "day is required") }
+priv fn resolve_year(mut vm: Vm, calendar: Calendar, fields: Fields) -> i64 fails { Throw } {
+  let year = fields.values[FIELD_YEAR]
+  if !has_eras(calendar) || !has_field(fields, FIELD_ERA) { return year }
+  let resolved = year_of_era(mut vm, calendar, fields.era, fields.values[FIELD_ERA_YEAR])?
+  if has_field(fields, FIELD_YEAR) && year != resolved { fail range_error(mut vm, "year and eraYear must agree") }
+  resolved
 }
 
-priv fn date_of_fields(mut vm: Vm, _calendar: Calendar, fields: Fields, reject: bool) -> IsoDate fails { Throw } {
-  require_fields(mut vm, fields, true, true)?
-  let month = resolve_month(mut vm, fields)?
-  let date = regulate_date(mut vm, IsoDate { year: fields.values[FIELD_YEAR], month, day: fields.values[FIELD_DAY] }, reject)?
+priv fn require_fields(mut vm: Vm, calendar: Calendar, fields: Fields, year: bool, day: bool) fails { Throw } {
+  let eras = has_eras(calendar) && has_field(fields, FIELD_ERA)
+  if has_eras(calendar) && eras != has_field(fields, FIELD_ERA_YEAR) { fail type_error(mut vm, "era and eraYear must be given together") }
+  if year && !eras && !has_field(fields, FIELD_YEAR) { fail type_error(mut vm, "year is required") }
+  if day && !has_field(fields, FIELD_DAY) { fail type_error(mut vm, "day is required") }
+  if !has_field(fields, FIELD_CODE) && !has_field(fields, FIELD_MONTH) { fail type_error(mut vm, "month or monthCode is required") }
+}
+
+priv fn place_date(mut vm: Vm, year: CalendarYear, month: i64, day: i64, reject: bool) -> IsoDate fails { Throw } {
+  let last = month_days(year, month)
+  if day > last && reject { fail range_error(mut vm, "Day $day does not exist in this month") }
+  date_of(year.start + month_offset(year, month) + std.num.min(day, last) - 1)
+}
+
+priv fn resolve_date(mut vm: Vm, calendar: Calendar, fields: Fields, day: i64, reject: bool) -> IsoDate fails { Throw } {
+  let year = resolve_year(mut vm, calendar, fields)?
+  if has_field(fields, FIELD_CODE) { check_code(mut vm, calendar, fields.values[FIELD_CODE])? }
+  if year > YEAR_LIMIT || year < -YEAR_LIMIT { fail range_error(mut vm, "Year $year is outside the supported range") }
+  let year = calendar_year(calendar, year)
+  let month = resolve_month(mut vm, calendar, year, fields, reject)?
+  place_date(mut vm, year, month, day, reject)?
+}
+
+priv fn date_of_fields(mut vm: Vm, calendar: Calendar, fields: Fields, reject: bool) -> IsoDate fails { Throw } {
+  require_fields(mut vm, calendar, fields, true, true)?
+  let date = resolve_date(mut vm, calendar, fields, fields.values[FIELD_DAY], reject)?
   check_date(mut vm, date)?
 }
 
-priv fn month_of_fields(mut vm: Vm, _calendar: Calendar, fields: Fields, reject: bool) -> IsoDate fails { Throw } {
-  require_fields(mut vm, fields, true, false)?
-  let month = resolve_month(mut vm, fields)?
-  let date = regulate_date(mut vm, IsoDate { year: fields.values[FIELD_YEAR], month, day: 1 }, reject)?
+priv fn month_of_fields(mut vm: Vm, calendar: Calendar, fields: Fields, reject: bool) -> IsoDate fails { Throw } {
+  require_fields(mut vm, calendar, fields, true, false)?
+  let date = resolve_date(mut vm, calendar, fields, 1, reject)?
   check_month(mut vm, date)?
 }
 
-priv fn day_of_fields(mut vm: Vm, _calendar: Calendar, fields: Fields, reject: bool) -> IsoDate fails { Throw } {
-  require_fields(mut vm, fields, false, true)?
-  let month = resolve_month(mut vm, fields)?
-  let year = if has_field(fields, FIELD_YEAR) { fields.values[FIELD_YEAR] } else { 1972 }
-  let date = regulate_date(mut vm, IsoDate { year, month, day: fields.values[FIELD_DAY] }, reject)?
-  IsoDate { year: 1972, month: date.month, day: date.day }
+priv fn day_of_fields(mut vm: Vm, calendar: Calendar, fields: Fields, reject: bool) -> IsoDate fails { Throw } {
+  let dated = has_field(fields, FIELD_YEAR) || (has_eras(calendar) && has_field(fields, FIELD_ERA))
+  require_fields(mut vm, calendar, fields, calendar != .Iso && (has_field(fields, FIELD_MONTH) || !has_field(fields, FIELD_CODE)), true)?
+  let day = fields.values[FIELD_DAY]
+  if calendar == .Iso {
+    if has_field(fields, FIELD_CODE) { check_code(mut vm, calendar, fields.values[FIELD_CODE])? }
+    let year = if dated { fields.values[FIELD_YEAR] } else { 1972 }
+    let month = resolve_month(mut vm, calendar, calendar_year(.Iso, 1972), fields, reject)?
+    let date = regulate_date(mut vm, IsoDate { year, month, day }, reject)?
+    return IsoDate { year: 1972, month: date.month, day: date.day }
+  }
+  if dated {
+    let date = resolve_date(mut vm, calendar, fields, day, reject)?
+    let whole = calendar_date(calendar, check_date(mut vm, date)?)
+    return reference_date(mut vm, calendar, whole.code, whole.day, reject)?
+  }
+  check_code(mut vm, calendar, fields.values[FIELD_CODE])?
+  reference_date(mut vm, calendar, fields.values[FIELD_CODE], day, reject)?
 }
 
-priv fn calendar_add(mut vm: Vm, _calendar: Calendar, date: IsoDate, span: DateSpan, reject: bool) -> IsoDate fails { Throw } {
-  let month = balance_month(date.year + span.years, date.month + span.months)
-  let start = regulate_date(mut vm, IsoDate { year: month.year, month: month.month, day: date.day }, reject)?
+priv fn find_reference(calendar: Calendar, code: i64, day: i64) -> Option<IsoDate> {
+  let limit = days_of(IsoDate { year: 1972, month: 12, day: 31 })
+  let last = calendar_year_of(calendar, limit)
+  for i in 0..140 {
+    let year = calendar_year(calendar, if i < 72 { last - i.to_i64() } else { last + i.to_i64() - 71 })
+    if month_of_code(calendar, year, code) is .Some(month) {
+      let days = year.start + month_offset(year, month) + day - 1
+      if day <= month_days(year, month) && (i >= 72 || days <= limit) { return .Some(date_of(days)) }
+    }
+  }
+  .None
+}
+
+priv fn reference_date(mut vm: Vm, calendar: Calendar, code: i64, day: i64, reject: bool) -> IsoDate fails { Throw } {
+  let first = std.num.min(day, if is_lunisolar(calendar) { 30 } else { 31 })
+  if first == day || !reject {
+    if find_reference(calendar, code, first) is .Some(date) { return date }
+  }
+  if reject { fail range_error(mut vm, "Day $day does not exist in month ${month_code_text(code)}") }
+  if is_lunisolar(calendar) && code % 2 == 1 { return reference_date(mut vm, calendar, code - 1, first, reject)? }
+  let day = first - 1
+  loop {
+    if find_reference(calendar, code, day) is .Some(date) { return date }
+    day -= 1
+  }
+}
+
+priv fn calendar_shift(calendar: Calendar, year: i64, month: i64, months: i64) -> CalendarMonth {
+  let whole = calendar_year(calendar, year).months
+  if calendar != .Hebrew && !is_lunisolar(calendar) {
+    let total = year * whole + month - 1 + months
+    let year = floor_quotient(total, whole)
+    return CalendarMonth { year, month: total - year * whole + 1 }
+  }
+  let year = year
+  let month = month + months
+  while month < 1 {
+    year -= 1
+    month += calendar_year(calendar, year).months
+  }
+  loop {
+    let whole = calendar_year(calendar, year).months
+    if month <= whole { return CalendarMonth { year, month } }
+    month -= whole
+    year += 1
+  }
+}
+
+priv fn calendar_add(mut vm: Vm, calendar: Calendar, date: IsoDate, span: DateSpan, reject: bool) -> IsoDate fails { Throw } {
+  if span.years > YEAR_LIMIT * 2 || span.years < -YEAR_LIMIT * 2 || span.months > YEAR_LIMIT * 26 || span.months < -YEAR_LIMIT * 26 { fail range_error(mut vm, "Date is outside the supported range") }
+  let whole = calendar_date(calendar, date)
+  let start = if span.years == 0 { whole.month } else {
+    resolve_code(mut vm, calendar, calendar_year(calendar, whole.year + span.years), whole.code, reject)?
+  }
+  let target = calendar_shift(calendar, whole.year + span.years, start, span.months)
+  let start = place_date(mut vm, calendar_year(calendar, target.year), target.month, whole.day, reject)?
   check_date(mut vm, add_days(start, span.days + span.weeks * 7))?
 }
 
@@ -94,23 +556,42 @@ priv fn surpasses(sign: i64, year: i64, month: i64, day: i64, target: IsoDate) -
   sign * order > 0
 }
 
-priv fn calendar_until(_calendar: Calendar, one: IsoDate, two: IsoDate, largest: u64) -> DateSpan {
+priv fn months_between(calendar: Calendar, one: CalendarMonth, two: IsoDate) -> i64 {
+  if calendar != .Hebrew && !is_lunisolar(calendar) {
+    return (two.year - one.year) * calendar_year(calendar, one.year).months + two.month - one.month
+  }
+  let result = two.month - one.month
+  let year = one.year
+  while year < two.year {
+    result += calendar_year(calendar, year).months
+    year += 1
+  }
+  while year > two.year {
+    year -= 1
+    result -= calendar_year(calendar, year).months
+  }
+  result
+}
+
+priv fn calendar_until(calendar: Calendar, one: IsoDate, two: IsoDate, largest: u64) -> DateSpan {
   let sign = -compare_dates(one, two)
   if sign == 0 { return DateSpan {} }
   if largest >= UNIT_WEEK {
     let days = days_of(two) - days_of(one)
     return if largest == UNIT_WEEK { DateSpan { weeks: days / 7, days: days % 7 } } else { DateSpan { days } }
   }
-  let years = two.year - one.year
-  let years = if years != 0 && surpasses(sign, one.year + years, one.month, one.day, two) { years - sign } else { years }
-  let months: i64 = 0
-  while months < 12 && months > -12 {
-    let next = balance_month(one.year + years, one.month + months + sign)
-    if surpasses(sign, next.year, next.month, one.day, two) { break }
-    months += sign
-  }
-  let middle = balance_month(one.year + years, one.month + months)
-  let start = constrain_date(IsoDate { year: middle.year, month: middle.month, day: one.day })
-  let days = days_of(two) - days_of(start)
-  if largest == UNIT_MONTH { DateSpan { months: months + years * 12, days } } else { DateSpan { years, months, days } }
+  let first = calendar_date(calendar, one)
+  let second = calendar_date(calendar, two)
+  let target = IsoDate { year: second.year, month: second.month, day: second.day }
+  let years = if largest == UNIT_MONTH { 0 } else { second.year - first.year }
+  if years != 0 && surpasses(sign, first.year + years, first.code, first.day, IsoDate { year: second.year, month: second.code, day: second.day }) { years -= sign }
+  if years != 0 && surpasses(sign, first.year + years, closest_month(calendar, calendar_year(calendar, first.year + years), first.code), first.day, target) { years -= sign }
+  let year = first.year + years
+  let start = CalendarMonth { year, month: if years == 0 { first.month } else { closest_month(calendar, calendar_year(calendar, year), first.code) } }
+  let months = months_between(calendar, start, target)
+  if months != 0 && surpasses(sign, second.year, second.month, first.day, target) { months -= sign }
+  let middle = calendar_shift(calendar, year, start.month, months)
+  let shape = calendar_year(calendar, middle.year)
+  let days = days_of(two) - (shape.start + month_offset(shape, middle.month) + std.num.min(first.day, month_days(shape, middle.month)) - 1)
+  DateSpan { years, months, days }
 }

@@ -36,7 +36,7 @@ priv fn text_of(lines: Vec<Line>) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 106] = [
+  let cases: [(str, str); 108] = [
     ("console.log('foo', 1 + 2, [1, 'bar'], { baz: null })", "foo 3 [ 1, 'bar' ] { baz: null }"),
     ("let n = 0; for (let i = 0; i < 5; i++) { if (i === 3) continue; n += i } console.log(n)", "7"),
     ("const f = []; for (let i = 0; i < 3; i++) f.push(() => i); console.log(f.map((g) => g()))", "[ 0, 1, 2 ]"),
@@ -142,6 +142,8 @@ test "programs" {
     ("const foo = Temporal.PlainDate.from('2024-01-31'); console.log(foo, foo.add({ months: 1 }).toString(), foo.dayOfWeek, foo.weekOfYear, foo.until('2025-03-01', { largestUnit: 'year' }).toString()); try { foo < foo } catch (error) { console.log(error.message) }", "Temporal.PlainDate 2024-01-31 2024-02-29 3 5 P1Y1M1D\nCannot convert a Temporal.PlainDate to a primitive value; use compare() or equals()"),
     ("const foo = Temporal.ZonedDateTime.from('2024-02-29T23:59:59.5+05:30[+05:30]'); console.log(foo.round('second').toString(), foo.epochNanoseconds, foo.withTimeZone('UTC').toPlainDateTime().toString(), foo.hoursInDay)", "2024-03-01T00:00:00+05:30[+05:30] 1709231399500000000n 2024-02-29T18:29:59.5 24"),
     ("const foo = Temporal.Duration.from({ hours: 36, minutes: 90 }); console.log(foo.round({ largestUnit: 'day' }).toString(), foo.total('day'), foo.negated().toString(), Temporal.Duration.compare('P1M', 'P30D', { relativeTo: '2024-02-01' })); for (const bar of ['P1.5D', 'PT', '-P1Y1M1W1DT1H1M1.5S']) { try { console.log(Temporal.Duration.from(bar).toString()) } catch (error) { console.log(error.message) } }", "P1DT13H30M 1.5625 -PT36H90M -1\nInvalid duration: P1.5D\nInvalid duration: PT\n-P1Y1M1W1DT1H1M1.5S"),
+    ("for (const foo of ['chinese', 'ethiopic', 'hebrew', 'islamic-umalqura', 'japanese', 'persian']) { const bar = Temporal.PlainDate.from('2024-02-29').withCalendar(foo); console.log(bar.year, bar.monthCode, bar.day, bar.era, bar.add({ years: -999, months: -13 }).toString().slice(0, 10)) }", "2024 M01 20 undefined 1024-02-08\n2016 M06 21 am 1024-02-22\n5784 M05L 20 am 1024-02-09\n1445 M08 19 ah 1053-11-10\n2024 M02 29 reiwa 1024-01-29\n1402 M12 10 ap 1024-01-31"),
+    ("const foo = Temporal.ZonedDateTime.from('2024-03-10T02:30[america/new_york]'); console.log(foo.toString(), foo.hoursInDay, foo.getTimeZoneTransition('next').toString(), foo.getTimeZoneTransition('previous').toString(), foo.add({ years: 90 }).offset, foo.withTimeZone('Asia/Calcutta').equals(foo.withTimeZone('Asia/Kolkata')))", "2024-03-10T03:30:00-04:00[America/New_York] 23 2024-11-03T01:00:00-05:00[America/New_York] 2024-03-10T03:00:00-04:00[America/New_York] -05:00 true"),
     ("let x; let x", "SyntaxError: `x` has already been declared"),
   ]
   for case in cases { assert printed(case.0) == case.1 }

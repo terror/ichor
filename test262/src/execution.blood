@@ -4,7 +4,7 @@ priv const MAX_SLICES: u64 = 2000
 priv const PATIENCE: f64 = 30000.0
 priv const COMPLETE: str = "Test262:AsyncTestComplete"
 
-priv const MISSING: [str; 14] = [
+priv const MISSING: [str; 13] = [
   "Intl.DateTimeFormat-datetimestyle",
   "Intl.DateTimeFormat-dayPeriod",
   "Intl.DateTimeFormat-extend-timezonename",
@@ -18,7 +18,6 @@ priv const MISSING: [str; 14] = [
   "Intl.RelativeTimeFormat",
   "Intl.Segmenter",
   "Intl-enumeration",
-  "canonical-tz",
 ]
 
 pub fn Metadata.is_later(metadata: Metadata) -> bool {
