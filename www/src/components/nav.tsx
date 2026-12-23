@@ -1,19 +1,37 @@
+import { type Page, REPOSITORY, pageUrl } from '../lib/links';
 import { Drop } from './drop';
 
-export function Nav() {
+const LINKS: { name: string; page: Page }[] = [
+  { name: 'Playground', page: 'playground/' },
+  { name: 'Compare', page: 'compare/' },
+  { name: 'Docs', page: 'docs/' },
+];
+
+const LINK = 'text-ink-2 hover:text-ink transition-colors';
+
+export function Nav({ page }: { page: Page }) {
   return (
     <nav className='sticky top-0 z-20 bg-black/85 backdrop-blur-md'>
-      <div className='mx-auto flex h-14 max-w-[1280px] items-center justify-between gap-6 px-6'>
-        <a href='#top' className='flex items-center gap-2'>
+      <div className='mx-auto flex h-14 max-w-[1280px] items-center justify-between gap-4 px-4 sm:px-6'>
+        <a href={pageUrl('')} className='flex items-center gap-2'>
           <Drop size={18} />
           <span className='font-mono text-[15px] font-bold'>ichor</span>
         </a>
-        <a
-          href='https://github.com/terror/ichor'
-          className='text-ink-2 hover:text-ink flex items-center gap-2 font-mono text-[13px] transition-colors'
-        >
-          GitHub <span className='text-ink-3'>↗</span>
-        </a>
+        <div className='flex items-center gap-3 font-mono text-[12px] sm:gap-6 sm:text-[13px]'>
+          {LINKS.map((link) => (
+            <a
+              key={link.page}
+              href={pageUrl(link.page)}
+              aria-current={link.page === page ? 'page' : undefined}
+              className={`${LINK} aria-[current=page]:text-ink`}
+            >
+              {link.name}
+            </a>
+          ))}
+          <a href={REPOSITORY} className={LINK}>
+            GitHub <span className='text-ink-3 hidden sm:inline'>↗</span>
+          </a>
+        </div>
       </div>
     </nav>
   );

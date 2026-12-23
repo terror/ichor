@@ -13,6 +13,7 @@ import {
   createInspect,
   loadModule,
 } from '../lib/ichor';
+import { WASM } from '../lib/links';
 import { describePosition } from '../lib/position';
 import { type Row, rowAt, scopeRows, treeRows } from '../lib/rows';
 import { type Run, Runner } from '../lib/runner';
@@ -35,6 +36,8 @@ const VIEWS = [
   { label: 'Scopes', value: 'scopes' },
 ] as const;
 
+const LINKED = 'From the link';
+
 const NOTHING: Inspection = { errors: [], tree: null, scopes: [] };
 
 const EXPANDED: ReadonlySet<string> = new Set();
@@ -54,15 +57,18 @@ function describeRun({ elapsed, state }: Run): string {
   }
 }
 
-export function Playground() {
+export function Playground({ code }: { code: string | null }) {
   const editor = useRef<EditorHandle>(null);
   const [runner] = useState(() => new Runner());
   const run = useSyncExternalStore(runner.subscribe, runner.snapshot);
   const [module, setModule] = useState<WebAssembly.Module | null>(null);
-  const [sample, setSample] = useState(SAMPLES[0]);
-  const [started, setStarted] = useState(SAMPLES[0].source);
+  const [samples] = useState(() =>
+    code === null ? SAMPLES : [{ name: LINKED, source: code }, ...SAMPLES]
+  );
+  const [sample, setSample] = useState(samples[0]);
+  const [started, setStarted] = useState(samples[0].source);
   const [failed, setFailed] = useState(false);
-  const [source, setSource] = useState(SAMPLES[0].source);
+  const [source, setSource] = useState(samples[0].source);
   const [kind, setKind] = useState<Kind>('script');
   const [view, setView] = useState<View>('console');
   const [collapsed, setCollapsed] = useState(EXPANDED);
@@ -71,15 +77,15 @@ export function Playground() {
   const [hovered, setHovered] = useState<Row | null>(null);
 
   useEffect(() => {
-    loadModule(`${import.meta.env.BASE_URL}ichor.wasm`)
+    loadModule(WASM)
       .then((module) => {
         setModule(module);
-        runner.start({ module, source: SAMPLES[0].source, kind: 'script' });
+        runner.start({ module, source: samples[0].source, kind: 'script' });
       })
       .catch(() => setFailed(true));
 
     return runner.close;
-  }, [runner]);
+  }, [runner, samples]);
 
   const inspect = useMemo(
     () => (module === null ? null : createInspect(module)),
@@ -126,7 +132,7 @@ export function Playground() {
   };
 
   const open = (name: string) => {
-    const next = SAMPLES.find((sample) => sample.name === name)!;
+    const next = samples.find((sample) => sample.name === name)!;
 
     setSample(next);
     change(next.source);
@@ -180,7 +186,7 @@ export function Playground() {
                 onChange={(event) => open(event.target.value)}
                 className='text-ink-3 hover:text-ink h-7 max-w-[13ch] cursor-pointer bg-transparent transition-colors'
               >
-                {SAMPLES.map(({ name }) => (
+                {samples.map(({ name }) => (
                   <option key={name}>{name}</option>
                 ))}
               </select>
