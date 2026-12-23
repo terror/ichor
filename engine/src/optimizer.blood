@@ -22,6 +22,11 @@ priv const UNSAVED: u8 = 0x80
 priv const GUESSES: u32 = 6
 priv const LARGEST_OPTIMIZED: u32 = 8000
 priv const MOST_REGISTERS: u32 = 600
+priv const LARGEST_INLINE: u32 = 90
+priv const MOST_INLINED: u64 = 900
+priv const DEEPEST_INLINE: u32 = 5
+priv const INLINE_FRAMES: u64 = 8
+priv const INLINE_SLOTS: u64 = 1024
 priv const NOWHERE: u32 = 0xffff_ffff
 
 priv const TO_DOUBLE_UNSIGNED: u32 = 0x1e63_0000
@@ -62,8 +67,35 @@ priv struct Optimized {
   landings: Vec<Entry>
 }
 
+priv struct Scope {
+  code: u64
+  keys: u64
+  offset: u64 = 0
+  start: u64
+  entry: u64
+  parent: u32 = 0
+  call: u64 = 0
+  callee: Value = UNDEFINED
+  constructs: bool = false
+  coerces: bool = false
+  class: u32 = 0
+  depth: u32 = 0
+  registers: u64
+  parameters: u64 = 0
+  addresses: Vec<u64> = []
+}
+
 priv struct Optimizer {
   m: Builder
+  total: u64
+  scopes: Vec<Scope> = []
+  scope_of: Vec<u32> = []
+  places: Vec<u64> = []
+  entered: Vec<u32> = []
+  known: Vec<u32> = []
+  fixed: Vec<u64> = []
+  outs: Vec<u64> = []
+  epoch: u64 = 0
   end: u64
   origin: u64
   instructions: Vec<Instruction>
@@ -151,6 +183,9 @@ pub fn Builder.is_live(m: Builder, pc: u64, place: u64) -> bool { m.live[(pc - m
 
 pub fn Optimizer.successors(o: Optimizer, pc: u64) -> Vec<u64> {
   let i = o.at(pc)
+  let scope = o.scope_of[pc - o.m.first].to_u64()
+  if o.entered[pc - o.m.first] != NOWHERE { return [o.scopes[o.entered[pc - o.m.first].to_u64()].start] }
+  if scope > 0 && i.op == .Return { return [o.scopes[scope].call + 1] }
   if is_final(i.op) { return [] }
   if i.op == .Jump { return [i.target()] }
   if is_test(i.op) { return [o.at(pc + 1).target(), pc + 2] }
@@ -159,13 +194,22 @@ pub fn Optimizer.successors(o: Optimizer, pc: u64) -> Vec<u64> {
 
 pub fn Optimizer.find_live(mut o: Optimizer, program: Program) {
   let count = o.instructions.len()
-  let width = o.m.registers.to_u64() / 64 + 1
-  let code = o.m.code.to_u64()
+  let width = o.total / 64 + 1
   let first = o.m.first
   o.m.width = width
   o.m.live = Vec.filled((count + 1) * width, 0)
   let read: Vec<Option<Vec<u16>>> = []
-  for i in o.instructions { read.push(reads(program, code, i)) }
+  for at in 0..count {
+    let scope = o.scope_of[at].to_u64()
+    let i = o.instructions[at]
+    if scope > 0 && i.op == .Return {
+      read.push(.Some(if o.scopes[scope].constructs { [i.a, o.scopes[scope].offset.to_u16()] } else { [i.a] }))
+    } else if scope > 0 && !moves_along(i.op) {
+      read.push(.None)
+    } else {
+      read.push(reads(program, o.scopes[scope].code, i))
+    }
+  }
   let changed = true
   while changed {
     changed = false
@@ -177,7 +221,16 @@ pub fn Optimizer.find_live(mut o: Optimizer, program: Program) {
         if successor > first + count { continue }
         for w in 0..width { set[w] |= o.m.live[(successor - first) * width + w] }
       }
-      if writes(i) { set[i.a.to_u64() / 64] &= ~(1u64 << i.a.to_u64() % 64) }
+      let scope = o.scope_of[at].to_u64()
+      if o.entered[at] != NOWHERE {
+        let inner: view Scope = o.scopes[o.entered[at].to_u64()]
+        for place in inner.offset..inner.offset + inner.registers { set[place / 64] &= ~(1u64 << place % 64) }
+      } else if scope > 0 && i.op == .Return {
+        let place = o.instructions[o.scopes[scope].call - first].a.to_u64()
+        set[place / 64] &= ~(1u64 << place % 64)
+      } else if writes(i) && (scope == 0 || moves_along(i.op)) {
+        set[i.a.to_u64() / 64] &= ~(1u64 << i.a.to_u64() % 64)
+      }
       match read[at] {
         .Some(places) => {
           for place in places { set[place.to_u64() / 64] |= 1u64 << place.to_u64() % 64 }
@@ -186,8 +239,8 @@ pub fn Optimizer.find_live(mut o: Optimizer, program: Program) {
           for w in 0..width { set[w] = 0xffff_ffff_ffff_ffff }
         }
       }
-      for handler in program.codes[code].handlers {
-        if first + at < handler.start.to_u64() || first + at >= handler.end.to_u64() { continue }
+      for handler in program.codes[o.scopes[0].code].handlers {
+        if scope > 0 || first + at < handler.start.to_u64() || first + at >= handler.end.to_u64() { continue }
         for w in 0..width { set[w] |= o.m.live[(handler.target.to_u64() - first) * width + w] }
       }
       for w in 0..width {
@@ -207,6 +260,10 @@ pub fn Optimizer.find_blocks(mut o: Optimizer) {
   leaders[0] = 1
   for at in 0..count {
     let i = o.instructions[at]
+    if o.entered[at] != NOWHERE {
+      leaders[at + 1] |= 1
+      leaders[o.scopes[o.entered[at].to_u64()].start - first] |= 1
+    }
     if relocates(i.op) || is_final(i.op) || is_test(i.op) {
       leaders[at + 1] |= 1
       if is_test(i.op) { leaders[at + 2] |= 1 }
@@ -244,7 +301,7 @@ pub fn Optimizer.operand_masks(o: Optimizer, at: u64) -> [(u16, u8); 3] {
 
 pub fn Optimizer.assign_homes(mut o: Optimizer) {
   let count = o.instructions.len()
-  let registers = o.m.registers.to_u64()
+  let registers = o.total
   let depths: Vec<u8> = Vec.filled(count, 0)
   for at in 0..count {
     let i = o.instructions[at]
@@ -252,6 +309,13 @@ pub fn Optimizer.assign_homes(mut o: Optimizer) {
     let target = i.target() - o.m.first
     if target > at { continue }
     for k in target..at + 1 { depths[k] = std.num.min(depths[k] + 1, 6) }
+  }
+  for scope in o.scopes {
+    if scope.depth == 0 { continue }
+    let start = scope.start - o.m.first
+    for at in start..count {
+      if o.scope_of[at] == o.entered[scope.call - o.m.first] { depths[at] = depths[scope.call - o.m.first] }
+    }
   }
   let whole: Vec<u64> = Vec.filled(registers, 0)
   let real: Vec<u64> = Vec.filled(registers, 0)
@@ -289,6 +353,11 @@ pub fn Optimizer.color(o: Optimizer, weights: Vec<u64>, homes: [u32]) -> Vec<u32
     for at in 0..points {
       if o.m.is_live(o.m.first + at, place) { range[at / 64] |= 1u64 << at % 64 }
     }
+    for scope in o.scopes {
+      if scope.depth == 0 || place < scope.offset || place >= scope.offset + scope.registers || !o.m.is_live(scope.start, place) { continue }
+      let at = scope.call - o.m.first
+      range[at / 64] |= 1u64 << at % 64
+    }
     for h in 0..homes.len() {
       let free = true
       for w in 0..width {
@@ -309,7 +378,7 @@ pub fn Optimizer.home(o: Optimizer, place: u16) -> u32 { o.m.homes[place.to_u64(
 
 pub fn Optimizer.real(o: Optimizer, place: u16) -> u32 { o.m.reals[place.to_u64()] }
 
-pub fn Optimizer.is_kept(o: Optimizer, place: u16) -> bool { o.m.is_live(o.m.pc + 1, place.to_u64()) }
+pub fn Optimizer.is_kept(o: Optimizer, place: u16) -> bool { o.m.is_live(o.m.after, place.to_u64()) }
 
 pub fn Optimizer.strike(mut o: Optimizer) -> ichor.jit.Label {
   let label = o.m.exit()
@@ -340,13 +409,24 @@ pub fn Optimizer.flush(mut o: Optimizer, place: u16) {
 }
 
 pub fn Optimizer.flush_live(mut o: Optimizer) {
-  for place in 0..o.m.registers.to_u64() {
+  for place in 0..o.total {
     if o.m.is_live(o.m.pc, place) { o.flush(place.to_u16()) }
   }
 }
 
 pub fn Optimizer.forget(mut o: Optimizer) {
   for state in mut o.m.state { state = IN_FRAME }
+  o.forget_shapes()
+}
+
+pub fn Optimizer.forget_shapes(mut o: Optimizer) {
+  for shape in mut o.known { shape = NOT_FOUND }
+}
+
+pub fn Optimizer.settle(mut o: Optimizer, place: u16, state: u8) {
+  o.m.state[place.to_u64()] = state
+  o.known[place.to_u64()] = NOT_FOUND
+  o.fixed[place.to_u64()] = 0
 }
 
 pub fn Optimizer.restore_fixed(mut o: Optimizer) {
@@ -389,7 +469,7 @@ pub fn Optimizer.guess(o: Optimizer, place: u64, hint: u8) -> u8 {
 
 pub fn Optimizer.join(mut o: Optimizer, target: u64) {
   let block = o.block_of[target - o.m.first].to_u64()
-  let registers = o.m.registers.to_u64()
+  let registers = o.total
   let head = o.blocks[block].head
   if !o.blocks[block].reached {
     let state: Vec<u8> = Vec.filled(registers, IN_FRAME)
@@ -417,7 +497,7 @@ pub fn Optimizer.join(mut o: Optimizer, target: u64) {
 
 pub fn Optimizer.convert(mut o: Optimizer, target: u64) {
   let block = o.block_of[target - o.m.first].to_u64()
-  let registers = o.m.registers.to_u64()
+  let registers = o.total
   for place in 0..registers {
     if !o.m.is_live(target, place) { continue }
     let want = o.blocks[block].state[place] & KIND_BITS
@@ -453,7 +533,7 @@ pub fn Optimizer.edge(mut o: Optimizer, target: u64) -> ichor.jit.Label {
   o.join(target)
   let block = o.block_of[target - o.m.first].to_u64()
   let same = true
-  for place in 0..o.m.registers.to_u64() {
+  for place in 0..o.total {
     if o.m.is_live(target, place) && o.blocks[block].state[place] & KIND_BITS != o.m.state[place] & KIND_BITS { same = false }
   }
   if same { return o.m.at(target) }
@@ -521,21 +601,21 @@ pub fn Optimizer.take_object(mut o: Optimizer, place: u16) -> u32 {
 pub fn Optimizer.keep_integer(mut o: Optimizer, place: u16, register: u32) {
   if o.home(place) != 0 && o.is_kept(place) {
     if o.home(place) != register { o.m.a.three(MOVE_WORD, o.home(place), 0, register) }
-    o.m.state[place.to_u64()] = IN_INTEGER | UNSAVED
+    o.settle(place, IN_INTEGER | UNSAVED)
   } else {
     o.m.write_integer(register, place)
-    o.m.state[place.to_u64()] = IN_FRAME
+    o.settle(place, IN_FRAME)
   }
 }
 
 pub fn Optimizer.keep_double(mut o: Optimizer, place: u16, register: u32) {
   if o.real(place) != 0 && o.is_kept(place) {
     if o.real(place) != register { o.m.a.two(COPY_DOUBLE, o.real(place), register) }
-    o.m.state[place.to_u64()] = IN_DOUBLE | UNSAVED
+    o.settle(place, IN_DOUBLE | UNSAVED)
   } else {
     if register != 0 { o.m.a.two(COPY_DOUBLE, 0, register) }
     o.m.write_double(place)
-    o.m.state[place.to_u64()] = IN_FRAME
+    o.settle(place, IN_FRAME)
   }
 }
 
@@ -551,7 +631,7 @@ pub fn Optimizer.keep_value(mut o: Optimizer, place: u16, mask: u8) {
     o.keep_double(place, 0)
   } else {
     o.m.write(8, place)
-    o.m.state[place.to_u64()] = IN_FRAME
+    o.settle(place, IN_FRAME)
   }
 }
 
@@ -724,13 +804,13 @@ pub fn Optimizer.transfer(mut o: Optimizer, i: Instruction) -> bool {
 pub fn Optimizer.constant(mut o: Optimizer, i: Instruction, value: Value) -> bool {
   if value.is_integer() && o.home(i.a) != 0 && o.is_kept(i.a) {
     o.m.a.load(o.home(i.a), value.bits & 0xffff_ffff)
-    o.m.state[i.a.to_u64()] = IN_INTEGER | UNSAVED
+    o.settle(i.a, IN_INTEGER | UNSAVED)
     return true
   }
   if value.is_number() && o.real(i.a) != 0 && o.is_kept(i.a) {
     o.m.a.load(8, value.to_double().to_bits())
     o.m.a.two(DOUBLE_FROM_BITS, o.real(i.a), 8)
-    o.m.state[i.a.to_u64()] = IN_DOUBLE | UNSAVED
+    o.settle(i.a, IN_DOUBLE | UNSAVED)
     return true
   }
   false
@@ -779,7 +859,7 @@ pub fn Optimizer.boolean(mut o: Optimizer, i: Instruction, condition: ichor.jit.
   o.m.a.bind(truthy)
   o.m.write_boolean(i.a, true)
   o.m.a.bind(done)
-  o.m.state[i.a.to_u64()] = IN_FRAME
+  o.settle(i.a, IN_FRAME)
 }
 
 pub fn Optimizer.find_window(mut o: Optimizer, object: u32, index: u32, element: u32) {
@@ -899,11 +979,28 @@ pub fn Optimizer.set_index(mut o: Optimizer, i: Instruction) -> bool {
   true
 }
 
-pub fn Optimizer.require_shape(mut o: Optimizer, object: u32, shape: u32) {
+pub fn Optimizer.require_shape(mut o: Optimizer, place: u16, object: u32, shape: u32) {
+  if o.known[place.to_u64()] == shape { return }
+  o.known[place.to_u64()] = shape
   let exit = o.strike()
   o.m.a.immediate(LOAD_WORD, 16, object, OBJECT_SHAPE)
   o.m.a.load(8, shape.to_u64())
   o.m.a.three(COMPARE_WORD, 0, 16, 8)
+  o.m.a.branch(.NotEqual, exit)
+}
+
+pub fn Optimizer.require_fit(mut o: Optimizer, object: u32, cache: Cache) {
+  let exit = o.strike()
+  o.m.a.immediate(LOAD, 16, CONTEXT, CONTEXT_EPOCH)
+  o.m.a.load(8, cache.epoch)
+  o.m.a.three(COMPARE, 0, 16, 8)
+  o.m.a.branch(.NotEqual, exit)
+  o.m.a.immediate(LOAD, 16, object, OBJECT_PROTOTYPE)
+  o.m.a.load(8, cache.prototype.bits)
+  o.m.a.three(COMPARE, 0, 16, 8)
+  o.m.a.branch(.NotEqual, exit)
+  o.m.a.immediate(LOAD_BYTE, 16, object, OBJECT_KIND)
+  o.m.a.immediate(COMPARE_BYTE, 0, 16, kind_number(cache.kind) ?? 0)
   o.m.a.branch(.NotEqual, exit)
 }
 
@@ -930,10 +1027,15 @@ pub fn Optimizer.get_property(mut o: Optimizer, i: Instruction, key: Key) -> boo
     return true
   }
   let cache = o.caches[o.m.pc - o.m.first]
-  if cache.shape == NOT_FOUND || cache.holder != 0 || cache.slot >= 4096 { return false }
+  if cache.shape == NOT_FOUND || cache.holder >= VIEW || cache.slot >= 4096 || kind_number(cache.kind) is .None || cache.holder != 0 && cache.epoch != o.epoch { return false }
   let object = o.take_object(i.b)
-  o.require_shape(object, cache.shape)
-  o.find_slot(object, cache.slot)
+  o.require_shape(i.b, object, cache.shape)
+  if cache.holder == 0 { o.find_slot(object, cache.slot) } else {
+    o.require_fit(object, cache)
+    o.m.a.load(16, cache.holder.to_u64() * OBJECT_SIZE)
+    o.m.a.three(ADD, 16, OBJECTS, 16)
+    o.find_slot(16, cache.slot)
+  }
   o.m.a.three(LOAD_INDEXED, 8, SLOTS, 17)
   o.keep_value(i.a, sight.result)
   true
@@ -943,14 +1045,37 @@ pub fn Optimizer.set_property(mut o: Optimizer, i: Instruction) -> bool {
   let sight = o.sight()
   let kind = o.kind(i.a)
   let cache = o.caches[o.m.pc - o.m.first]
-  if sight.site == 0 || kind == IN_INTEGER || kind == IN_DOUBLE || cache.shape == NOT_FOUND || cache.holder != 0 || cache.slot >= 4096 { return false }
+  if sight.site == 0 || kind == IN_INTEGER || kind == IN_DOUBLE || cache.shape == NOT_FOUND { return false }
+  if cache.holder == LEXICAL { return o.append_property(i, cache) }
+  if cache.holder != 0 || cache.slot >= 4096 { return false }
   let object = o.take_object(i.a)
   let exit = o.m.exit()
-  o.require_shape(object, cache.shape)
+  o.require_shape(i.a, object, cache.shape)
   o.m.check_barrier(object, exit)
   o.find_slot(object, cache.slot)
   o.load_boxed(i.c)
   o.m.a.three(STORE_INDEXED, 8, SLOTS, 17)
+  true
+}
+
+pub fn Optimizer.append_property(mut o: Optimizer, i: Instruction, cache: Cache) -> bool {
+  if cache.epoch != o.epoch || kind_number(cache.kind) is .None { return false }
+  let object = o.take_object(i.a)
+  let exit = o.m.exit()
+  o.require_shape(i.a, object, cache.shape)
+  o.require_fit(object, cache)
+  o.m.check_barrier(object, exit)
+  if object != 3 { o.m.a.three(COMBINE, 3, ichor.jit.ZERO, object) }
+  o.m.append_slot(exit)
+  o.m.a.three(COMBINE, 17, ichor.jit.ZERO, 8)
+  o.load_boxed(i.c)
+  o.m.a.three(STORE_INDEXED, 8, SLOTS, 17)
+  o.m.a.load(16, cache.slot.to_u64())
+  o.m.a.immediate(STORE_WORD, 16, 3, OBJECT_SHAPE)
+  for shape in mut o.known {
+    if shape == cache.shape { shape = NOT_FOUND }
+  }
+  o.known[i.a.to_u64()] = cache.slot
   true
 }
 
@@ -981,6 +1106,14 @@ pub fn Optimizer.special(mut o: Optimizer, program: Program, i: Instruction) -> 
     .SetIndex => o.set_index(i)
     .GetProperty => o.get_property(i, program.keys[o.m.keys + i.c.to_u64()])
     .SetProperty => o.set_property(i)
+    .Callee | .NewTarget => {
+      let scope = o.scope_of[o.m.pc - o.m.first].to_u64()
+      if scope == 0 { return false }
+      o.m.a.load(8, if i.op == .Callee || o.scopes[scope].constructs { o.scopes[scope].callee.bits } else { UNDEFINED.bits })
+      o.m.write(8, i.a)
+      o.settle(i.a, IN_FRAME)
+      true
+    }
     _ => false
   }
 }
@@ -998,7 +1131,16 @@ pub fn Optimizer.general(mut o: Optimizer, program: Program, i: Instruction) {
   translate(mut o.m, program, i)
   o.m.a.bind(after)
   o.m.labels[next] = kept
-  if writes(i) { o.m.state[i.a.to_u64()] = IN_FRAME }
+  if writes(i) { o.settle(i.a, IN_FRAME) }
+  if i.op == .SetProperty || i.op == .DefineProperty || i.op == .SetGlobal || i.op == .SetIndex { o.forget_shapes() }
+  let offset = match i.op {
+    .Undefined => 1u64
+    .Null => 2
+    .False => 3
+    .True => 4
+    _ => 0
+  }
+  if offset > 0 { o.fixed[i.a.to_u64()] = offset }
 }
 
 pub fn Optimizer.branch(mut o: Optimizer, program: Program, i: Instruction) {
@@ -1018,9 +1160,39 @@ pub fn Optimizer.branch(mut o: Optimizer, program: Program, i: Instruction) {
   o.m.labels[at] = kept
 }
 
+pub fn Optimizer.test_special(mut o: Optimizer, i: Instruction, taken: u64, rest: u64) -> bool {
+  if i.op != .TestEqual && i.op != .TestStrictEqual || o.fixed[i.b.to_u64()] == 0 { return false }
+  let offset = (o.fixed[i.b.to_u64()] - 1).to_u32()
+  if i.op == .TestEqual && offset > 1 { return false }
+  o.flush(i.a)
+  o.m.read(8, i.a)
+  let target = o.edge(taken)
+  if i.op == .TestStrictEqual {
+    o.m.a.immediate(ADD_IMMEDIATE, 16, SPECIAL_BITS, offset)
+    o.m.a.three(COMPARE, 0, 8, 16)
+    o.m.a.branch(if i.x == 1 { .Equal } else { .NotEqual }, target)
+    return true
+  }
+  let after = o.m.a.label()
+  let same = if i.x == 1 { target } else { after }
+  o.m.a.three(SUBTRACT, 16, 8, SPECIAL_BITS)
+  o.m.a.immediate(COMPARE_SMALL, 0, 16, 1)
+  o.m.a.branch(.LowerSame, same)
+  o.m.a.immediate(LOAD, 16, CONTEXT, CONTEXT_UNDETECTABLE)
+  o.m.a.three(COMPARE, 0, 8, 16)
+  if i.x == 1 { o.m.a.branch(.Equal, target) } else { o.m.a.branch(.NotEqual, target) }
+  o.m.a.bind(after)
+  true
+}
+
 pub fn Optimizer.test(mut o: Optimizer, program: Program, i: Instruction) {
   let taken = o.at(o.m.pc + 1).target()
   let rest = o.m.pc + 2
+  if o.sight().site != SITE_MIXED && o.test_special(i, taken, rest) {
+    o.continue_at(rest)
+    o.pending = .Some(rest)
+    return
+  }
   let condition = if o.sight().site == SITE_MIXED { Option.None<ichor.jit.Condition> } else { o.compare(i) }
   if condition is .Some(condition) {
     let target = o.edge(taken)
@@ -1034,6 +1206,7 @@ pub fn Optimizer.test(mut o: Optimizer, program: Program, i: Instruction) {
     let kept = o.m.labels[taken - first]
     let next = o.m.labels[rest - first]
     o.m.labels[taken - first] = target
+    o.m.taken = taken
     o.m.labels[rest - first] = after
     translate(mut o.m, program, i)
     o.m.a.bind(after)
@@ -1044,8 +1217,198 @@ pub fn Optimizer.test(mut o: Optimizer, program: Program, i: Instruction) {
   o.pending = .Some(rest)
 }
 
+pub fn Optimizer.move_value(mut o: Optimizer, target: u16, source: u16) {
+  if !o.is_kept(target) { return }
+  let kind = o.kind(source)
+  if kind == IN_INTEGER {
+    let home = o.home(source)
+    o.keep_integer(target, home)
+  } else if kind == IN_DOUBLE {
+    let real = o.real(source)
+    o.keep_double(target, real)
+  } else {
+    let known = o.known[source.to_u64()]
+    o.m.read(8, source)
+    o.m.write(8, target)
+    o.settle(target, IN_FRAME)
+    if kind == IN_OBJECT && o.home(target) != 0 {
+      if o.home(target) != o.home(source) { o.m.a.three(COMBINE, o.home(target), ichor.jit.ZERO, o.home(source)) }
+      o.settle(target, IN_OBJECT)
+      o.known[target.to_u64()] = known
+    }
+  }
+}
+
+pub fn Optimizer.allocate(mut o: Optimizer, scope: u64, place: u16) {
+  let exit = o.m.exit()
+  let strike = o.strike()
+  let class = o.scopes[scope].class
+  o.m.a.load(16, o.scopes[scope].callee.id().to_u64() * OBJECT_SIZE)
+  o.m.a.three(ADD, 3, OBJECTS, 16)
+  o.m.a.immediate(LOAD_WORD, 16, 3, OBJECT_SHAPE)
+  o.m.a.immediate(LOAD_WORD, 8, CONTEXT, CONTEXT_CONSTRUCTOR * 2)
+  o.m.a.three(COMPARE_WORD, 0, 16, 8)
+  o.m.a.branch(.NotEqual, strike)
+  o.m.a.immediate(LOAD_WORD, 16, 3, OBJECT_START)
+  o.m.a.immediate(0x1100_0000, 16, 16, PROTOTYPE_SLOT)
+  o.m.a.three(LOAD_INDEXED, 1, SLOTS, 16)
+  o.m.a.two(TAG_OF, 16, 1)
+  o.m.a.three(COMPARE_WORD, 0, 16, OBJECT_TAG)
+  o.m.a.branch(.NotEqual, strike)
+  o.m.locate(17, 1)
+  o.m.a.immediate(LOAD_BYTE, 16, 17, OBJECT_KIND)
+  o.m.a.branch_nonzero(16, exit)
+  o.m.a.immediate(LOAD_WORD, 16, 17, OBJECT_DATA * 2 + 1)
+  o.m.a.branch_zero(16, exit)
+  o.m.require_spare(0, 1, exit)
+  if class > 0 { o.m.require_spare(class + 1, 1, exit) }
+  o.m.take_object(0, CONTEXT_PLAIN)
+  o.m.a.immediate(STORE, 1, 3, OBJECT_PROTOTYPE)
+  o.m.locate(17, 1)
+  o.m.a.immediate(LOAD_WORD, 8, 17, OBJECT_DATA * 2)
+  o.m.a.immediate(STORE_WORD, 8, 3, OBJECT_SHAPE)
+  if class > 0 {
+    o.m.a.load(1, class.to_u64())
+    o.m.a.immediate(STORE_BYTE, 1, 3, OBJECT_ROOM)
+    o.m.take_block(16, 1)
+    o.m.a.immediate(STORE_WORD, 16, 3, OBJECT_START)
+  }
+  o.m.write_object(place)
+  o.settle(place, IN_FRAME)
+  if o.home(place) != 0 && o.is_kept(place) {
+    o.m.a.three(COMBINE, o.home(place), ichor.jit.ZERO, 3)
+    o.settle(place, IN_OBJECT)
+  }
+}
+
+pub fn Optimizer.enter_scope(mut o: Optimizer, i: Instruction, scope: u64) {
+  let start = o.scopes[scope].start
+  let base = o.scopes[scope].offset.to_u16()
+  let constructs = o.scopes[scope].constructs
+  let exit = o.strike()
+  o.m.after = start
+  o.flush(i.b)
+  o.m.read(8, i.b)
+  o.m.a.load(16, o.scopes[scope].callee.bits)
+  o.m.a.three(COMPARE, 0, 8, 16)
+  o.m.a.branch(.NotEqual, exit)
+  if constructs { o.allocate(scope, base) } else if o.is_kept(base) {
+    if !o.scopes[scope].coerces { o.move_value(base, i.b + 1) } else if o.sight().right & SAW_ANY == SAW_OBJECT {
+      let _ = o.take_object(i.b + 1)
+      o.move_value(base, i.b + 1)
+    } else {
+      let refuse = o.strike()
+      o.flush(i.b + 1)
+      o.m.read(8, i.b + 1)
+      o.m.a.three(COMPARE, 0, 8, SPECIAL_BITS)
+      o.m.a.branch(.NotEqual, refuse)
+      o.m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_GLOBAL)
+      o.m.write(8, base)
+      o.settle(base, IN_FRAME)
+    }
+  }
+  for k in 0u16..o.scopes[scope].parameters.to_u16() {
+    let place = base + 1 + k
+    if k < i.c { o.move_value(place, i.b + 2 + k) } else {
+      o.m.write(SPECIAL_BITS, place)
+      o.settle(place, IN_FRAME)
+    }
+  }
+  o.continue_at(start)
+  o.pending = .Some(start)
+}
+
+pub fn Optimizer.finish_scope(mut o: Optimizer, i: Instruction, scope: u64) {
+  let call = o.scopes[scope].call
+  let target = o.at(call).a
+  o.m.after = call + 1
+  if o.scopes[scope].constructs {
+    if o.kind(i.a) != IN_INTEGER && o.kind(i.a) != IN_DOUBLE {
+      let exit = o.m.exit()
+      o.m.read(8, i.a)
+      o.m.a.two(TAG_OF, 16, 8)
+      o.m.a.three(COMPARE_WORD, 0, 16, OBJECT_TAG)
+      o.m.a.branch(.Equal, exit)
+    }
+    let place = o.scopes[scope].offset.to_u16()
+    o.move_value(target, place)
+  } else {
+    o.move_value(target, i.a)
+  }
+  o.continue_at(call + 1)
+  o.pending = .Some(call + 1)
+}
+
+pub fn Optimizer.build_frames(mut o: Optimizer, scope: u64) {
+  let depth = o.scopes[scope].depth
+  if depth == 0 { return }
+  let chain: Vec<u64> = []
+  let current = scope
+  while current != 0 {
+    chain.push(current)
+    current = o.scopes[current].parent.to_u64()
+  }
+  o.m.a.immediate(LOAD, 17, CONTEXT, CONTEXT_STACK_START)
+  o.m.a.three(SUBTRACT, 17, FRAME, 17)
+  o.m.a.two(0xd343_fc00, 17, 17)
+  for back in 0..chain.len() {
+    let inner = chain[chain.len() - 1 - back]
+    let call = o.scopes[inner].call
+    let i = o.at(call)
+    let outer = o.scopes[o.scopes[inner].parent.to_u64()].offset
+    o.m.a.load(8, o.places[call - o.m.first] + 1)
+    o.m.a.immediate(STORE_WORD, 8, RECORD, RECORD_PC)
+    o.m.a.immediate(ADD_IMMEDIATE, RECORD, RECORD, RECORD_SIZE)
+    o.m.offset(8, 17, i.b.to_u32() + 2)
+    o.m.a.emit(0xf2c0_0000 | i.c.to_u32() << 5 | 8)
+    o.m.a.immediate(STORE, 8, RECORD, RECORD_EXTRAS)
+    o.m.a.load(8, o.scopes[inner].code | o.scopes[inner].entry << 32)
+    o.m.a.immediate(STORE, 8, RECORD, RECORD_CODE)
+    o.m.offset(8, 17, o.scopes[inner].offset.to_u32())
+    o.m.a.immediate(STORE, 8, RECORD, RECORD_BASE)
+    o.m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_LANDING)
+    if o.scopes[inner].constructs { o.m.a.emit(0xf2c0_0000 | 1 << 5 | 8) }
+    o.m.a.emit(0xf2e0_0000 | (i.a.to_u64() - outer).to_u32() << 5 | 8)
+    o.m.a.immediate(STORE, 8, RECORD, RECORD_LANDING)
+    o.m.a.immediate(STORE, ichor.jit.ZERO, RECORD, RECORD_WRAP)
+    o.m.a.load(8, o.scopes[inner].callee.bits)
+    o.m.a.immediate(STORE, 8, RECORD, RECORD_CALLEE)
+    o.m.a.immediate(STORE, if o.scopes[inner].constructs { 8 } else { SPECIAL_BITS }, RECORD, RECORD_TARGET)
+  }
+  o.m.offset(FRAME, FRAME, o.scopes[scope].offset.to_u32() * 8)
+}
+
+pub fn Optimizer.jump_away(mut o: Optimizer, address: u64) {
+  let here = o.origin + o.m.a.words.len() * 4
+  o.m.a.emit(0x1400_0000 | (address.wrapping_sub(here) >> 2 & 0x3ff_ffff).to_u32())
+}
+
+pub fn Optimizer.leave_scope(mut o: Optimizer, scope: u64) {
+  o.flush_live()
+  o.build_frames(scope)
+  let place = o.places[o.m.pc - o.m.first]
+  let at = place - o.scopes[scope].entry
+  if at < o.scopes[scope].addresses.len() {
+    let address = o.scopes[scope].addresses[at]
+    o.restore_fixed()
+    o.jump_away(address)
+  } else {
+    o.m.leave(place.to_u32())
+  }
+  let outer = scope
+  while o.scopes[outer].depth > 1 { outer = o.scopes[outer].parent.to_u64() }
+  let call = o.scopes[outer].call
+  if !o.outs.contains(call) { o.outs.push(call) }
+}
+
 pub fn Optimizer.step(mut o: Optimizer, program: Program) -> bool {
   let i = o.at(o.m.pc)
+  let at = o.m.pc - o.m.first
+  let scope = o.scope_of[at].to_u64()
+  o.m.after = o.m.pc + 1
+  o.m.site = o.places[at]
+  o.m.keys = o.scopes[scope].keys
+  o.m.callee = if scope > 0 { o.scopes[scope].callee.bits } else { 0 }
   if o.sight().result & SEEN == 0 && o.attempts < GUESSES && i.op != .Jump {
     let exit = o.strike()
     o.m.a.jump(exit)
@@ -1068,16 +1431,30 @@ pub fn Optimizer.step(mut o: Optimizer, program: Program) -> bool {
     o.branch(program, i)
     return true
   }
+  if o.entered[at] != NOWHERE && o.sight().site != SITE_MIXED {
+    let inner = o.entered[at].to_u64()
+    o.enter_scope(i, inner)
+    return false
+  }
+  if scope > 0 && i.op == .Return {
+    o.finish_scope(i, scope)
+    return false
+  }
   if o.special(program, i) { return true }
   if stays_inline(i.op) {
     o.general(program, i)
     return true
   }
-  o.flush_live()
-  if i.op == .NewObject || i.op == .NewArray {
+  let small = (i.op == .NewObject || i.op == .NewArray) && (i.b == 0 || room_for(i.b.to_u64()).to_u32() <= LARGEST_SPARE)
+  if small {
     o.general(program, i)
     return true
   }
+  if scope > 0 {
+    o.leave_scope(scope)
+    return false
+  }
+  o.flush_live()
   o.forget()
   if i.op == .Call || i.op == .New || i.op == .Return || i.op == .Arguments { o.restore_fixed() }
   o.general(program, i)
@@ -1101,6 +1478,7 @@ pub fn Optimizer.generate(mut o: Optimizer, program: Program) {
   o.edges.clear()
   o.landings.clear()
   o.heads.clear()
+  o.outs.clear()
   o.changed = false
   for _ in 0..o.instructions.len() + 3 { o.m.labels.push(o.m.a.label()) }
   o.box = o.m.a.label()
@@ -1113,6 +1491,8 @@ pub fn Optimizer.generate(mut o: Optimizer, program: Program) {
     o.settle_pending(start)
     o.m.a.bind(o.m.at(start))
     o.m.state = o.blocks[b].state.clone()
+    o.forget_shapes()
+    for value in mut o.fixed { value = 0 }
     alive = true
     for pc in start..o.blocks[b].end {
       o.m.pc = pc
@@ -1138,6 +1518,7 @@ pub fn Optimizer.generate(mut o: Optimizer, program: Program) {
   for b in 0..o.blocks.len() {
     if !o.blocks[b].reached || !o.blocks[b].head && b > 0 { continue }
     let start = o.blocks[b].start
+    if start >= o.end { continue }
     let refusal = o.m.a.label()
     o.heads.push(Entry { pc: start, offset: o.m.a.words.len() * 4 })
     o.forget()
@@ -1147,9 +1528,18 @@ pub fn Optimizer.generate(mut o: Optimizer, program: Program) {
     o.m.a.jump(o.m.at(start))
     o.m.a.bind(refusal)
     o.restore_fixed()
-    let here = o.origin + o.m.a.words.len() * 4
     let away = o.addresses[start - o.m.first] + 4
-    o.m.a.emit(0x1400_0000 | (away.wrapping_sub(here) >> 2 & 0x3ff_ffff).to_u32())
+    o.jump_away(away)
+  }
+  let outs = o.outs.clone()
+  for call in outs {
+    o.m.pc = call
+    o.forget()
+    let block = o.block_of[call + 1 - o.m.first].to_u64()
+    if !o.blocks[block].reached { o.join(call + 1) }
+    o.landings.push(Entry { pc: call + 1, offset: o.m.a.words.len() * 4 })
+    o.convert(call + 1)
+    o.m.a.jump(o.m.at(call + 1))
   }
   o.m.a.bind(o.box)
   o.m.box_double()
@@ -1158,12 +1548,14 @@ pub fn Optimizer.generate(mut o: Optimizer, program: Program) {
     let exit: view Departure = o.m.exits[i]
     let pc = exit.pc.to_u64()
     let snapshot = exit.snapshot.to_u64()
-    let mark = (if exit.strike { STRUCK } else { 0 }) | (if exit.turned { TURNED } else { 0 })
+    let mark = (if exit.strike { STRUCK } else { 0 }) | (if exit.turned { TURNED } else { 0 }) | o.m.code.to_u64() << 34
     o.m.a.bind(exit.label)
-    for place in 0..o.m.registers.to_u64() {
+    for place in 0..o.total {
       if o.m.is_live(pc, place) { o.m.spill(place, o.m.snapshots[snapshot][place], o.box) }
     }
-    o.m.a.load(16, pc | mark)
+    let scope = o.scope_of[pc - o.m.first].to_u64()
+    o.build_frames(scope)
+    o.m.a.load(16, o.places[pc - o.m.first] | mark)
     o.m.a.immediate(STORE, 16, CONTEXT, CONTEXT_PC)
     o.m.a.immediate(LOAD, 30, CONTEXT, CONTEXT_BACK)
     o.m.a.emit(RETURN)
@@ -1177,8 +1569,15 @@ priv fn optimize(vm: Vm, code: u64, origin: u64) -> Option<Optimized> {
   if source.size == 0 || source.size > LARGEST_OPTIMIZED || source.registers > MOST_REGISTERS || source.generator || source.asynchronous { return .None }
   let m = Builder { first, code: code.to_u32(), registers: source.registers, keys: source.keys.to_u64(), length: vm.names.length, call: vm.names.call, apply: vm.names.apply, plain: source.simple, optimizing: true }
   let box = m.a.label()
+  let host = Scope { code, keys: source.keys.to_u64(), start: first, entry: first, registers: source.registers.to_u64() }
+  let count = end - first
   let o = Optimizer {
     m,
+    total: source.registers.to_u64(),
+    scope_of: Vec.filled(count, 0),
+    places: Vec.from_fn(count, |at| first + at),
+    entered: Vec.filled(count, NOWHERE),
+    epoch: vm.heap.epoch,
     end,
     origin,
     instructions: vm.program.instructions[first..end].to_vec(),
@@ -1188,15 +1587,19 @@ priv fn optimize(vm: Vm, code: u64, origin: u64) -> Option<Optimized> {
     attempts: vm.tiers[code].attempts,
     box,
   }
+  o.scopes.push(move host)
+  o.expand(vm)
+  o.known = Vec.filled(o.total, NOT_FOUND)
+  o.fixed = Vec.filled(o.total, 0)
   o.find_live(vm.program)
   o.find_blocks()
   o.assign_homes()
   for block in mut o.blocks {
-    if block.head && vm.heads.get_view(block.start.to_u32()) is .Some(hints) { block.hints = Vec.from_fn(hints.len(), |k| hints[k]) }
+    if block.head && block.start < end && vm.heads.get_view(block.start.to_u32()) is .Some(hints) { block.hints = Vec.from_fn(hints.len(), |k| hints[k]) }
   }
   for b in 0..o.blocks.len() {
     let start = o.blocks[b].start
-    if b > 0 && !o.blocks[b].head || o.sights[start - first].result & SEEN == 0 { continue }
+    if start >= end || b > 0 && !o.blocks[b].head || o.sights[start - first].result & SEEN == 0 { continue }
     o.forget_all()
     o.m.pc = 0
     o.join(start)
@@ -1211,4 +1614,115 @@ priv fn optimize(vm: Vm, code: u64, origin: u64) -> Option<Optimized> {
   .None
 }
 
-pub fn Optimizer.forget_all(mut o: Optimizer) { o.m.state = Vec.filled(o.m.registers.to_u64(), IN_FRAME) }
+pub fn Optimizer.forget_all(mut o: Optimizer) { o.m.state = Vec.filled(o.total, IN_FRAME) }
+
+priv fn kind_number(kind: ObjectKind) -> Option<u32> {
+  match kind {
+    .Ordinary => .Some(0)
+    .Array => .Some(KIND_ARRAY)
+    .Closure => .Some(KIND_CLOSURE)
+    .Native => .Some(KIND_NATIVE)
+    .TypedArray => .Some(KIND_TYPED_ARRAY)
+    _ => .None
+  }
+}
+
+priv fn moves_along(op: Opcode) -> bool {
+  if op == .CopyCell || op == .Closure { return false }
+  stays_inline(op) || op == .NewObject || op == .NewArray || op == .Call || op == .New || op == .Jump || op == .Return
+}
+
+priv fn relocate(i: Instruction, offset: u16, by: u64) -> Instruction {
+  if relocates(i.op) {
+    let target = i.target().wrapping_add(by)
+    return Instruction { op: i.op, x: i.x, a: if i.op == .Jump { i.a } else { i.a + offset }, b: (target & 0xffff).to_u16(), c: (target >> 16).to_u16() }
+  }
+  let (a, b, c) = match i.op {
+    .StoreCapture | .SetGlobal => (false, true, false)
+    .Constant | .Undefined | .Null | .False | .True | .Hole | .LoadCapture | .GetGlobal | .NewObject | .NewArray | .NewCell | .Callee | .NewTarget | .CheckHole | .RequireObject => (true, false, false)
+    .Move | .LoadCell | .Not | .BitNot | .ToNumber | .ToNumeric | .Negate | .Typeof | .Increment | .Decrement | .ToKey | .GetProperty | .WrapCell | .StoreCell | .ArrayPush | .Call | .New => (true, true, false)
+    .AddInteger | .SubtractInteger | .BitAndInteger | .BitOrInteger | .ShiftLeftInteger | .ShiftRightInteger | .ShiftRightUnsignedInteger => (true, true, false)
+    .SetProperty | .DefineProperty => (true, false, true)
+    .Return => (true, false, false)
+    _ => if is_test(i.op) { (true, !takes_integer(i.op), false) } else { (true, true, true) }
+  }
+  Instruction { op: i.op, x: i.x, a: if a { i.a + offset } else { i.a }, b: if b { i.b + offset } else { i.b }, c: if c { i.c + offset } else { i.c } }
+}
+
+priv fn may_enter(vm: Vm, callee: Value, constructs: bool) -> bool {
+  if kind_of(vm, callee) != .Closure { return false }
+  let code = vm.closures[vm.heap.objects[callee.id().to_u64()].data].code.to_u64()
+  let source: view Code = vm.program.codes[code]
+  if !source.simple || source.realm != vm.current || !source.handlers.is_empty() || source.size > LARGEST_INLINE || source.size == 0 || source.registers > 200 { return false }
+  if constructs && (vm.heap.objects[callee.id().to_u64()].shape != vm.realm.constructor_shape || room_class(source.room) > LARGEST_SPARE) { return false }
+  let first = source.entry.to_u64()
+  if first >= vm.sights.len() || vm.sights[first].result & SEEN == 0 { return false }
+  for pc in first..first + source.size.to_u64() {
+    let i = vm.program.instructions[pc]
+    if relocates(i.op) && i.target() <= pc || i.op == .Return && i.x != 0 || i.op == .Arguments { return false }
+  }
+  true
+}
+
+pub fn Optimizer.expand(mut o: Optimizer, vm: Vm) {
+  let at = 0u64
+  let room = o.instructions.len() + MOST_INLINED
+  while at < o.instructions.len() {
+    let i = o.instructions[at]
+    let place = o.places[at]
+    let outer = o.scope_of[at].to_u64()
+    let here = at
+    at += 1
+    if i.op != .Call && i.op != .New || o.sights[here].site == SITE_MIXED || o.sights[here].result & SEEN == 0 || o.scopes[outer].depth >= DEEPEST_INLINE { continue }
+    let constructs = i.op == .New
+    let callee = vm.callees.get(place.to_u32()) ?? UNDEFINED
+    if !may_enter(vm, callee, constructs) { continue }
+    let code = vm.closures[vm.heap.objects[callee.id().to_u64()].data].code.to_u64()
+    let source: view Code = vm.program.codes[code]
+    let size = source.size.to_u64()
+    if o.instructions.len() + size > room || o.total + source.registers.to_u64() > MOST_REGISTERS.to_u64() { continue }
+    let repeated = false
+    let current = outer
+    while true {
+      if o.scopes[current].code == code { repeated = true }
+      if current == 0 { break }
+      current = o.scopes[current].parent.to_u64()
+    }
+    let guarded = false
+    for handler in vm.program.codes[o.scopes[outer].code].handlers {
+      if place >= handler.start.to_u64() && place < handler.end.to_u64() { guarded = true }
+    }
+    if repeated || guarded { continue }
+    let offset = o.scopes[outer].offset + o.scopes[outer].registers
+    let entry = source.entry.to_u64()
+    let start = o.m.first + o.instructions.len()
+    let scope = o.scopes.len().to_u32()
+    o.scopes.push(Scope {
+      code,
+      keys: source.keys.to_u64(),
+      offset,
+      start,
+      entry,
+      parent: outer.to_u32(),
+      call: o.m.first + here,
+      callee,
+      constructs,
+      coerces: !source.strict && source.kind != .Arrow,
+      class: room_class(source.room),
+      depth: o.scopes[outer].depth + 1,
+      registers: source.registers.to_u64(),
+      parameters: source.parameters.to_u64(),
+      addresses: if code < vm.originals.len() { vm.originals[code].clone() } else { [] },
+    })
+    o.entered[here] = scope
+    o.total = std.num.max(o.total, offset + source.registers.to_u64())
+    for pc in entry..entry + size {
+      o.instructions.push(relocate(vm.program.instructions[pc], offset.to_u16(), start.wrapping_sub(entry)))
+      o.sights.push(vm.sights[pc])
+      o.caches.push(vm.caches[pc])
+      o.places.push(pc)
+      o.scope_of.push(scope)
+      o.entered.push(NOWHERE)
+    }
+  }
+}

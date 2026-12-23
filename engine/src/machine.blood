@@ -92,9 +92,11 @@ priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
   }
   while vm.addresses.len() < vm.program.instructions.len() { vm.addresses.push(0) }
   while vm.targets.len() < vm.program.codes.len() { vm.targets.push(Target {}) }
-  if vm.frames.list.len() < MAX_FRAMES && vm.frames.list.len() < index + 32 {
-    for _ in 0..std.num.min(vm.frames.list.len(), MAX_FRAMES - vm.frames.list.len()) { vm.frames.list.push(Frame {}) }
+  let most = MAX_FRAMES + INLINE_FRAMES
+  if vm.frames.list.len() < most && vm.frames.list.len() < index + 32 {
+    for _ in 0..std.num.min(vm.frames.list.len(), most - vm.frames.list.len()) { vm.frames.list.push(Frame {}) }
   }
+  ensure(mut vm, vm.frames.list[index].base.to_u64() + vm.program.codes[vm.frames.list[index].code.to_u64()].registers.to_u64() + INLINE_SLOTS + 16)
   vm.context.base = vm.frames.list[index].base.to_u64()
   let ration = std.num.min(vm.fuel, if vm.eager { 16 } else { SAMPLE })
   vm.context.fuel = ration
@@ -130,6 +132,7 @@ priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
   vm.frames.count = index + 1
   let struck = vm.context.pc & (STRUCK | TURNED) != 0
   vm.blamed = vm.context.pc & STRUCK != 0
+  let host = vm.context.pc >> 34
   vm.context.pc = vm.context.pc & EXIT_PC
   vm.frames.list[index].pc = vm.context.pc.to_u32()
   vm.fuel -= ration - vm.context.fuel
@@ -137,7 +140,7 @@ priv fn run_machine_code(mut vm: Vm) -> u64 needs { Machine } {
   let code = vm.frames.list[index].code.to_u64()
   if struck {
     vm.struck = true
-    strike(mut vm, code)
+    strike(mut vm, host)
   } else if vm.context.fuel <= 1 && vm.fuel > 1 { sample(mut vm, code) }
   if i.op == .New || i.op == .NewObject || i.op == .NewArray || i.op == .NewCell || i.op == .WrapCell || i.op == .CopyCell || i.op == .Arguments { restock(mut vm) }
   if i.op == .Call || i.op == .GetIndex { place_text(mut vm, vm.stack[vm.frames.list[index].base.to_u64() + i.b.to_u64() + (if i.op == .Call { 1 } else { 0 })]) }

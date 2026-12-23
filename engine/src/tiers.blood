@@ -49,10 +49,21 @@ priv fn note(mut vm: Vm) -> u64 {
     let hints: Vec<u8> = Vec.from_fn(hints.len(), |place| hints[place] | mask_of(vm.stack[base + place]))
     vm.heads.insert(pc.to_u32(), hints)
   }
+  if i.op == .Call || i.op == .New {
+    let known = vm.callees.get(pc.to_u32()) ?? HOLE
+    if known != HOLE {
+      if known != vm.stack[b] { vm.sights[pc].site = SITE_MIXED }
+    } else if vm.stack[b].is_object() {
+      vm.callees.insert(pc.to_u32(), vm.stack[b])
+      vm.roots.push(vm.stack[b])
+    }
+  }
   let sight = vm.sights[pc]
   let (left, right, site) = match i.op {
     .GetIndex => (mask_of(vm.stack[c]), 0u8, site_of(vm, vm.stack[b], true))
     .SetIndex => (mask_of(vm.stack[b]), mask_of(vm.stack[c]), if grows(vm, vm.stack[a], vm.stack[b]) { SITE_MIXED } else { site_of(vm, vm.stack[a], true) })
+    .Call => (0u8, mask_of(vm.stack[b + 1]), sight.site)
+    .New => (0u8, 0u8, sight.site)
     .GetProperty => (0u8, 0u8, site_of(vm, vm.stack[b], false))
     .SetProperty => (0u8, mask_of(vm.stack[c]), site_of(vm, vm.stack[a], false))
     .Add | .Subtract | .Multiply | .Divide | .Remainder | .ShiftLeft | .ShiftRight | .ShiftRightUnsigned | .BitAnd | .BitOr | .BitXor | .Equal | .NotEqual | .StrictEqual | .StrictNotEqual | .Less | .LessEqual | .Greater | .GreaterEqual => (mask_of(vm.stack[b]), mask_of(vm.stack[c]), 0u8)

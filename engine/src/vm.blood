@@ -306,6 +306,7 @@ pub linear struct Vm {
   priv sights: Vec<Sight> = []
   priv tiers: Vec<Tier> = []
   priv heads: Map<u32, Vec<u8>> = Map.new()
+  priv callees: Map<u32, Value> = Map.new()
   priv originals: Vec<Vec<u64>> = []
   priv subject: u64 = 0
   priv watching: u32 = 0

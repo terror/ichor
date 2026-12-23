@@ -118,6 +118,24 @@ function mix(foo, bar, bob, first, step) {
   return [whole, real, bits, foo[1], Object.is(bob.foo, -0)].join();
 }
 for (const step of [0, 1, 0.25, 2 ** 24]) for (const foo of [[1, 2, 3], new Int32Array(4), new Float64Array(3), new Uint8Array(5)]) console.log(mix(foo, 120, { foo: 0 }, 7, step), mix(foo, 131, { foo: 1.5 }, 0.5, step));
+
+function Link(foo, bar) { this.foo = foo; this.next = bar; if (foo > 60) this.big = foo; }
+Link.prototype.sum = function (bar) { return this.next === null ? this.foo : this.foo + this.next.add(bar); };
+Link.prototype.add = function (bar) { if (bar === undefined) throw this.foo; return this.foo * bar; };
+function sloppy() { return this === globalThis; }
+function strict() { 'use strict'; return this === undefined; }
+function walk(bar) {
+  let total = 0, caught = 0, last = null;
+  for (let i = 0; i < 90; i++) {
+    last = new Link(i, last);
+    try { total += last.sum(i === 70 ? undefined : bar); } catch (error) { caught += error; }
+    if (sloppy() && strict()) total++;
+  }
+  return [total, caught, last.big, last.next.foo].join();
+}
+for (const bar of [2, 0.5, 2]) console.log(walk(bar));
+Link.prototype.add = () => 1;
+console.log(walk(2));
 function structuredTransfer(foo) { foo.buffer.transfer() }
 """
 
@@ -208,6 +226,10 @@ undefined,object,boolean,number,number,string,symbol,bigint,object,object,functi
 -1.018832531954678e+226,1995370222.9333334,185283412,2013265920,false -6.838855561477588e+245,-101781777.06666666,-1072726936,-83886080,false
 -3.156993023585772e+169,1994091958.857143,313351173,2013265920,false -4.614855838820728e+183,4191907254.857143,-1631969362,4211081216,false
 -6.069015810779101e+283,1.204959932551442e-181,427562755,0,false -1.065631929953555e+308,3.3444356521734666e-198,-1872998462,0,false
+11719,69,89,88
+5948.5,69,89,88
+11719,69,89,88
+4184,0,89,88
 """
 
 priv fn run(compiled: bool) -> str needs { ichor.Machine } {

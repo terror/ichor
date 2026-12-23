@@ -283,6 +283,10 @@ pub struct Builder {
   reals: Vec<u32> = []
   live: Vec<u64> = []
   width: u64 = 0
+  site: u64 = 0
+  taken: u64 = 0
+  after: u64 = 0
+  callee: u64 = 0
   snapshots: Vec<Vec<u8>> = []
 }
 
@@ -554,7 +558,7 @@ pub fn Builder.locate(mut m: Builder, target: u32, id: u32) {
 }
 
 pub fn Builder.cache(mut m: Builder) {
-  let offset = m.pc.to_u32() * CACHE_WIDTH
+  let offset = (if m.optimizing { m.site } else { m.pc }).to_u32() * CACHE_WIDTH
   m.a.immediate(0x9140_0000, 17, CACHES, offset >> 12)
   m.a.immediate(ADD_IMMEDIATE, 17, 17, offset & 0xfff)
 }
@@ -977,7 +981,7 @@ pub fn Builder.closure(mut m: Builder, target: u32, object: u32) {
 }
 
 pub fn Builder.capture(mut m: Builder, index: u16) {
-  m.a.immediate(LOAD, 1, RECORD, RECORD_CALLEE)
+  if m.callee != 0 { m.a.load(1, m.callee) } else { m.a.immediate(LOAD, 1, RECORD, RECORD_CALLEE) }
   m.locate(3, 1)
   m.closure(17, 3)
   m.a.immediate(LOAD_WORD, 16, 17, CLOSURE_START)
@@ -2023,7 +2027,7 @@ priv fn translate(mut m: Builder, program: Program, i: Instruction) {
     }
     .TestLess | .TestLessEqual | .TestGreater | .TestGreaterEqual | .TestLessInteger | .TestLessEqualInteger | .TestGreaterInteger | .TestGreaterEqualInteger => {
       m.read(1, i.a)
-      let target = m.at(program.instructions[next].target())
+      let target = m.at(if m.optimizing { m.taken } else { program.instructions[next].target() })
       let done = m.at(next + 1)
       if i.op == .TestLess || i.op == .TestLessEqual || i.op == .TestGreater || i.op == .TestGreaterEqual { m.read(3, i.b) } else { m.a.load(3, Value.integer(i.integer()).bits) }
       let (integer, fraction) = conditions(i.op)
@@ -2031,7 +2035,7 @@ priv fn translate(mut m: Builder, program: Program, i: Instruction) {
     }
     .TestEqual | .TestStrictEqual | .TestEqualInteger | .TestStrictEqualInteger => {
       m.read(1, i.a)
-      let target = m.at(program.instructions[next].target())
+      let target = m.at(if m.optimizing { m.taken } else { program.instructions[next].target() })
       let done = m.at(next + 1)
       if i.op == .TestEqual || i.op == .TestStrictEqual { m.read(3, i.b) } else { m.a.load(3, Value.integer(i.integer()).bits) }
       m.same(i.op == .TestEqual || i.op == .TestEqualInteger, target, i.x == 1, done)
@@ -2126,10 +2130,11 @@ priv fn trampoline() -> Vec<u8> {
   a.emit(0xa905_73fb)
   a.three(COMBINE, STACK_START, ichor.jit.ZERO, 1)
   a.three(ADD | 3 << 10, STACK_LIMIT, 1, 2)
+  a.immediate(0xd140_0000, STACK_LIMIT, STACK_LIMIT, INLINE_SLOTS.to_u32() * 8 >> 12)
   a.three(COMBINE, CELLS, ichor.jit.ZERO, 7)
   a.immediate(STORE, 5, CONTEXT, TABLE_FRAMES)
   a.three(COMBINE, 16, ichor.jit.ZERO, 5)
-  a.immediate(0xd100_0000, 8, 6, 1)
+  a.immediate(0xd100_0000, 8, 6, 1 + INLINE_FRAMES.to_u32())
   a.three(COMBINE, SLOTS, ichor.jit.ZERO, 3)
   a.immediate(LOAD, OBJECTS, CONTEXT, CONTEXT_OBJECTS)
   a.immediate(LOAD, CACHES, CONTEXT, TABLE_CACHES)
