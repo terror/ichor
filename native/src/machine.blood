@@ -5,6 +5,10 @@ pub shareable extern service Memory {
   fn munmap(address: u64, bytes: u64) -> i32 = "munmap";
   fn mprotect(address: u64, bytes: u64, protection: i32) -> i32 = "mprotect";
   fn page_bytes() -> i32 = "getpagesize";
+  fn virtual_alloc(address: u64, bytes: u64, kind: u32, protection: u32) -> u64 = "VirtualAlloc";
+  fn virtual_free(address: u64, bytes: u64, kind: u32) -> i32 = "VirtualFree";
+  fn virtual_protect(address: u64, bytes: u64, protection: u32, mut previous: u32) -> i32 = "VirtualProtect";
+  fn flush(process: u64, address: u64, bytes: u64) -> i32 = "FlushInstructionCache";
   fn clear_cache(start: u64, end: u64) = "__clear_cache";
   fn copy(target: u64, source: [u8]) -> u64 = "memcpy";
   fn objects_at(objects: [ichor.Object], count: u64) -> u64 = "memset";
@@ -39,8 +43,15 @@ priv const WRITING: i32 = 3
 priv const MAC_FLAGS: i32 = 0x1802
 priv const LINUX_FLAGS: i32 = 0x4022
 priv const FAILED: u64 = 0xffff_ffff_ffff_ffff
+priv const PAGES_CLOSED: u32 = 0x01
+priv const PAGES_WRITING: u32 = 0x04
+priv const PAGES_RUNNING: u32 = 0x20
+priv const COMMIT: u32 = 0x1000
+priv const RESERVE: u32 = 0x2000
+priv const RELEASE: u32 = 0x8000
+priv const THIS_PROCESS: u64 = 0xffff_ffff_ffff_ffff
 
-pub fn supported() -> bool { std.os.target() is .Linux || std.os.target() is .MacOs && std.os.host_cpu() is .Aarch64 }
+pub fn supported() -> bool { std.os.target() is .Linux || std.os.target() is .Windows || std.os.target() is .MacOs && std.os.host_cpu() is .Aarch64 }
 
 priv fn protect_pages(address: u64, bytes: u64, protection: i32) -> bool needs { Memory } {
   if std.os.target() is .Linux {
@@ -48,6 +59,14 @@ priv fn protect_pages(address: u64, bytes: u64, protection: i32) -> bool needs {
     let start = address / page * page
     let end = (address + bytes + page - 1) / page * page
     return Memory.mprotect(start, end - start, protection) == 0
+  }
+  false
+}
+
+priv fn guard_pages(address: u64, bytes: u64, protection: u32) -> bool needs { Memory } {
+  if std.os.target() is .Windows {
+    let previous: u32 = 0
+    return Memory.virtual_protect(address, bytes, protection, mut previous) != 0
   }
   false
 }
@@ -66,9 +85,13 @@ pub layer Native: ichor.Machine needs { Code, Memory } {
       if protect_pages(address, bytes, RUNNING) { return address }
       let _ = Memory.munmap(address, bytes)
     }
+    if std.os.target() is .Windows { return Memory.virtual_alloc(0, bytes, RESERVE, PAGES_CLOSED) }
     0
   }
-  fn release(address: u64, bytes: u64) { if std.os.target() is .MacOs || std.os.target() is .Linux { let _ = Memory.munmap(address, bytes) } }
+  fn release(address: u64, bytes: u64) {
+    if std.os.target() is .MacOs || std.os.target() is .Linux { let _ = Memory.munmap(address, bytes) }
+    if std.os.target() is .Windows { let _ = Memory.virtual_free(address, 0, RELEASE) }
+  }
   fn install(address: u64, code: [u8]) {
     if std.os.target() is .MacOs {
       Memory.protect(0)
@@ -81,6 +104,13 @@ pub layer Native: ichor.Machine needs { Code, Memory } {
       let _ = Memory.copy(address, code)
       assert protect_pages(address, code.len(), RUNNING)
       Memory.clear_cache(address, address + code.len())
+    }
+    if std.os.target() is .Windows {
+      assert Memory.virtual_alloc(address, code.len(), COMMIT, PAGES_WRITING) != 0
+      assert guard_pages(address, code.len(), PAGES_WRITING)
+      let _ = Memory.copy(address, code)
+      assert guard_pages(address, code.len(), PAGES_RUNNING)
+      let _ = Memory.flush(THIS_PROCESS, address, code.len())
     }
   }
   fn objects_at(objects: [ichor.Object]) -> u64 { Memory.objects_at(objects, 0) }
@@ -95,7 +125,7 @@ pub layer Native: ichor.Machine needs { Code, Memory } {
   fn stubs_at(stubs: [ichor.Stub]) -> u64 { Memory.stubs_at(stubs, 0) }
   fn windows_at(windows: [ichor.Window]) -> u64 { Memory.windows_at(windows, 0) }
   fn search(address: u64, mut search: ichor.Search, mut slots: [i64], mut stack: [u64]) { Code.search(address, mut search, mut slots, mut stack) }
-  fn compute_at() -> u64 { if std.os.target() is .MacOs || std.os.target() is .Linux { Memory.compute().raw() } else { 0 } }
+  fn compute_at() -> u64 { Memory.compute().raw() }
   fn run(address: u64, mut context: ichor.Context, mut stack: [ichor.Value], mut slots: [ichor.Value], mut frames: [ichor.Frame], mut cells: [ichor.Value]) {
     Code.enter(address, mut context, mut stack, mut slots, mut frames, mut cells)
   }
