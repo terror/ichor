@@ -1,0 +1,71 @@
+namespace ichor.runtime
+
+test "messages" {
+  let cases = [
+    ("GET / HTTP/1.1\r\nfoo: bar\r\n", "partial"),
+    ("POST /foo HTTP/1.1\r\nContent-Length: 4\r\n\r\nbar", "partial"),
+    ("POST /foo HTTP/1.1\r\nContent-Length: 3\r\n\r\nbarbaz", "POST /foo content-length=3 bar 44"),
+    ("foo\r\n\r\n", "invalid"),
+    ("GET / HTTP/1.1\r\nfoo\r\n\r\n", "invalid"),
+    ("GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", "invalid"),
+  ]
+  for case in cases {
+    let shown = match parse_message(std.bytes.of_str(case.0)) {
+      .Partial => "partial"
+      .Invalid => "invalid"
+      .Ready(message) => "${message.method} ${message.target} ${message.headers[0].0}=${message.headers[0].1} ${std.text.from_utf8(message.body) ?? ""} ${message.size}"
+    }
+    assert shown == case.1
+  }
+}
+
+priv fn exchange(mut runtime: Runtime, port: u16, request: str) -> str needs { ichor.Machine, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+  let client = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(LOOPBACK), port), .None)?
+  let raw = std.os.into_raw(move client)
+  let client = std.os.from_raw(raw)
+  let received = std.bytes.Bytes.with_capacity(256)
+  let outcome: Result<(), std.sys.IoError> = try {
+    std.sys.Net.set_nonblocking(client, true)?
+    std.sys.Net.send(client, std.bytes.of_str(request))?
+    for _ in 0..200 {
+      let _ = turn(mut runtime)?
+      let _ = std.sys.Net.recv_upto(client, mut received, 256) ?? 0
+      if received.len() > 0 { break }
+    }
+    .Ok(())
+  } catch { error => .Err(error) }
+  std.sys.Net.close_quiet(move client)
+  if outcome is .Err(error) { fail error }
+  std.bytes.to_str(received) ?? ""
+}
+
+priv fn exchanges(mut runtime: Runtime, requests: [str]) -> Vec<str> needs { ichor.Machine, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+  let _ = turn(mut runtime)?
+  let port = port_of(runtime)
+  let replies: Vec<str> = []
+  for request in requests { replies.push(exchange(mut runtime, port, request)?) }
+  while turn(mut runtime)? {}
+  replies
+}
+
+priv fn check_serving() needs { ichor.Machine, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+  std.sys.Fs.write("foo", b"baz")?
+  let runtime = open_runtime("0", std.bytes.of_str("const foo = async ({ method, url, body }) => { if (url === '/throw') { clearInterval(bar); stop(); throw 1 } await new Promise((resolve) => setTimeout(resolve, 5)); const file = await readFile('foo'); return { status: 201, headers: { bar: method }, body: String.fromCharCode(...file, ...body) } }; serve(0, foo).then(({ port }) => console.log(port > 0)); readFile('bar').catch((error) => console.log(error.message)); const bar = setInterval(() => {}, 1)"), false)?
+  let replies = exchanges(mut runtime, ["POST /bar HTTP/1.1\r\ncontent-length: 3\r\n\r\nbob", "GET /throw HTTP/1.1\r\n\r\n"]) ?? []
+  close_runtime(move runtime)
+  assert replies == ["HTTP/1.1 201 Created\r\nbar: POST\r\ncontent-length: 6\r\n\r\nbazbob", "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n"]
+}
+
+test "serving on a simulated network" {
+  provide { std.Unsafe } { provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore() } { provide { ichor.Machine = ichor.native.Native, std.sim.SimClock, std.sim.SimNet, std.sim.SimPoll, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Capture } {
+    check_serving()?
+    assert std.sys.Stdio.Capture.stdout_text()? == "true\nCannot read 'bar'\n"
+  } } }
+}
+
+test "serving on sockets" {
+  provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Capture } {
+    check_serving()?
+    assert std.sys.Stdio.Capture.stdout_text()? == "true\nCannot read 'bar'\n"
+  } }
+}

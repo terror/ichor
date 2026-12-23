@@ -1,0 +1,25 @@
+namespace ichor.runtime
+
+priv const USAGE: str = "usage: ichor-runtime [--module] PATH"
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+  let arguments = std.os.args()
+  let module = arguments.len() == 2 && arguments[0] == "--module"
+  if arguments.len() != 1 && !module {
+    std.sys.Stdio.eprintln(USAGE)
+    return 2
+  }
+  let path = arguments[arguments.len() - 1]
+  let source = std.sys.Fs.read(path)?
+  provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native } {
+    let runtime = open_runtime(path, source, module)?
+    let outcome: Result<(), std.sys.IoError> = try {
+      while turn(mut runtime)? {}
+      .Ok(())
+    } catch { error => .Err(error) }
+    let code: u8 = if runtime.failed || runtime.vm.uncaught is .Some(_) { 1 } else { 0 }
+    close_runtime(move runtime)
+    if outcome is .Err(error) { fail error }
+    code
+  } }
+}

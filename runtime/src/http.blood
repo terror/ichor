@@ -1,0 +1,67 @@
+namespace ichor.runtime
+
+pub struct Message {
+  pub method: str
+  pub target: str
+  pub headers: Vec<(str, str)>
+  pub body: Vec<u8>
+  pub size: u64
+}
+
+pub enum Parsed {
+  Partial
+  Invalid
+  Ready(Message)
+}
+
+priv const LARGEST_HEAD: u64 = 65536
+
+priv fn head_end(bytes: [u8]) -> Option<u64> {
+  if bytes.len() < 4 { return .None }
+  for i in 0..bytes.len() - 3 {
+    if bytes[i] == '\r' && bytes[i + 1] == '\n' && bytes[i + 2] == '\r' && bytes[i + 3] == '\n' { return .Some(i) }
+  }
+  .None
+}
+
+pub fn parse_message(bytes: [u8]) -> Parsed {
+  let end = head_end(bytes) ?? { return if bytes.len() > LARGEST_HEAD { .Invalid } else { .Partial } }
+  let head = std.text.from_utf8_slice(bytes[0..end]) ?? { return .Invalid }
+  let lines = std.slice.to_vec(head.split("\r\n"))
+  let parts = std.slice.to_vec(lines[0].split(" "))
+  if parts.len() != 3 || !parts[2].starts_with("HTTP/1.") { return .Invalid }
+  let headers: Vec<(str, str)> = []
+  let length: u64 = 0
+  for i in 1..lines.len() {
+    let pair = lines[i].split_once(":") ?? { return .Invalid }
+    let name = std.text.ascii_lower_str(pair.before)
+    let value = pair.after.trim()
+    if name == "transfer-encoding" { return .Invalid }
+    if name == "content-length" { length = std.num.parse_u64(value) ?? { return .Invalid } }
+    headers.push((name, value))
+  }
+  let start = end + 4
+  if length > bytes.len() - start { return .Partial }
+  .Ready(Message { method: parts[0].clone(), target: parts[1].clone(), headers, body: std.slice.to_vec(bytes[start..start + length]), size: start + length })
+}
+
+priv fn reason(status: u64) -> str {
+  match status {
+    200 => "OK"
+    201 => "Created"
+    204 => "No Content"
+    400 => "Bad Request"
+    404 => "Not Found"
+    500 => "Internal Server Error"
+    _ => "Unknown"
+  }
+}
+
+pub fn write_response(status: u64, headers: [(str, str)], body: [u8]) -> Vec<u8> {
+  let head = "HTTP/1.1 $status ${reason(status)}\r\n"
+  for header in headers { head.push("${header.0}: ${header.1}\r\n") }
+  head.push("content-length: ${body.len()}\r\n\r\n")
+  let result = std.slice.to_vec(std.bytes.of_str(head))
+  result.push_bytes(body)
+  result
+}

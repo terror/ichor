@@ -1,0 +1,293 @@
+namespace ichor.runtime
+
+priv const READ_FILE: u8 = 0
+priv const SERVE: u8 = 1
+priv const STOP: u8 = 2
+priv const RESPOND: u8 = 3
+priv const LISTENER: u64 = 0
+priv const SLICE: u64 = 1_000_000
+priv const CHUNK: u64 = 65536
+priv const LOOPBACK: u32 = 2130706433
+
+priv struct Connection {
+  fd: i32
+  inbox: std.bytes.Bytes
+  outbox: std.bytes.Bytes
+  busy: bool = false
+}
+
+pub linear struct Runtime {
+  vm: ichor.Vm
+  poller: std.sys.Poller
+  offset: f64
+  listener: i32 = -1
+  handler: u32 = 0
+  connections: Map<u32, Connection>
+  next: u32 = 1
+  failed: bool = false
+}
+
+pub fn open_runtime(path: str, source: [u8], module: bool) -> Runtime needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+  let poller = std.sys.Poll.open()?
+  let vm = ichor.Vm.new()
+  vm.locales = ichor.locales.parts()
+  vm.now = ichor.shell.milliseconds()
+  vm.ticking = true
+  vm.compiles = ichor.native.supported()
+  vm.seed = vm.now.to_bits() | 1
+  vm.set_zone(ichor.shell.zone_name(), -(std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0).to_f64() / 60.0)
+  vm.define_host("readFile", 1, READ_FILE)
+  vm.define_host("serve", 2, SERVE)
+  vm.define_host("stop", 0, STOP)
+  let offset = vm.now - ichor.shell.elapsed()
+  let failed = if vm.start(std.path.normalize(path), source, module) is .Some(failure) {
+    std.sys.Stdio.eprintln("$path:${failure.start}: ${failure.message}")
+    true
+  } else {
+    false
+  }
+  Runtime { vm, poller, offset, connections: Map.new(), failed }
+}
+
+pub fn close_runtime(move runtime: Runtime) needs { ichor.Machine, std.sys.Net, std.sys.Poll } {
+  let ids = runtime.connections.keys()
+  for id in ids { drop_connection(mut runtime, id) }
+  close_listener(mut runtime)
+  let Runtime { vm, poller, .. } = move runtime
+  let poller = poller
+  std.sys.Poll.close(mut poller) ?? ()
+  vm.release_code()
+  vm.close()
+}
+
+pub fn port_of(runtime: Runtime) -> u16 needs { std.sys.Net } {
+  if runtime.listener < 0 { return 0 }
+  let fd = std.os.from_raw(runtime.listener)
+  let port = std.sys.Net.local_port(fd) ?? 0
+  let _ = std.os.into_raw(move fd)
+  port
+}
+
+pub fn turn(mut runtime: Runtime) -> bool needs { ichor.Machine, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+  if runtime.failed { return false }
+  runtime.vm.now = runtime.offset + ichor.shell.elapsed()
+  let status = runtime.vm.advance_compiled(SLICE)
+  ichor.shell.print_lines(mut runtime.vm)?
+  let calls = runtime.vm.take_calls()
+  let busy = !calls.is_empty()
+  for call in move calls { perform(mut runtime, move call) }
+  let limit: Option<u64> = match status {
+    .Running => .Some(0)
+    .Waiting { delay } => .Some(std.f64.ceil(delay * 1000000.0).to_u64())
+    .Loading => {
+      ichor.shell.load_modules(mut runtime.vm)
+      .Some(0)
+    }
+    .Finished => {
+      if !busy && runtime.listener < 0 && runtime.connections.is_empty() { return false }
+      .None
+    }
+  }
+  wait(mut runtime, if busy { .Some(0) } else { limit })?
+  true
+}
+
+priv fn wait(mut runtime: Runtime, limit: Option<u64>) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+  let events: Vec<std.sys.PollEvent> = []
+  let _ = std.sys.Poll.wait(mut runtime.poller, mut events, limit)?
+  for event in events {
+    if event.token.raw == LISTENER {
+      accept_all(mut runtime)
+      continue
+    }
+    let id = event.token.raw.to_u32()
+    if event.error { drop_connection(mut runtime, id) } else { serve_connection(mut runtime, id, event.readable || event.hangup) }
+  }
+}
+
+priv fn perform(mut runtime: Runtime, move call: ichor.HostCall) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+  let ichor.HostCall { operation, ticket, rejected, arguments } = move call
+  let operation = operation.to_u8()
+  if operation == RESPOND {
+    respond(mut runtime, ticket, rejected, arguments)
+    return
+  }
+  let outcome: Result<ichor.HostValue, str> = if operation == READ_FILE { read_file(arguments) } else if operation == SERVE { listen(mut runtime, arguments) } else {
+    close_listener(mut runtime)
+    .Ok(.Undefined)
+  }
+  match move outcome {
+    .Ok(value) => runtime.vm.complete(ticket, move value)
+    .Err(message) => runtime.vm.refuse_call(ticket, message)
+  }
+}
+
+priv fn read_file(arguments: [ichor.HostValue]) -> Result<ichor.HostValue, str> needs { std.sys.Fs } {
+  if arguments.len() > 0 && arguments[0] is .Text(path) {
+    let path = std.text.from_utf8(path) ?? { return .Err("The path is not valid Unicode") }
+    return try { .Ok(.Bytes(std.sys.Fs.read(path)?)) } catch { std.sys.IoError { .. } => .Err("Cannot read '$path'") }
+  }
+  .Err("The path must be a string")
+}
+
+priv fn listen(mut runtime: Runtime, arguments: [ichor.HostValue]) -> Result<ichor.HostValue, str> needs { std.sys.Net, std.sys.Poll } {
+  if runtime.listener >= 0 { return .Err("A server is already running") }
+  if arguments.len() < 2 { return .Err("serve needs a port and a handler") }
+  let port = if arguments[0] is .Number(port) && port >= 0.0 && port < 65536.0 { port.to_u16() } else { return .Err("The port must be a number from 0 to 65535") }
+  let handler = if arguments[1] is .Function(handler) { handler } else { return .Err("The handler must be a function") }
+  let fd = try { open_listener(mut runtime.poller, port)? } catch { std.sys.IoError { .. } => return .Err("Cannot listen on port $port") }
+  runtime.listener = fd
+  runtime.handler = handler
+  .Ok(.Record([("port", ichor.HostValue.Number(port_of(runtime).to_f64()))]))
+}
+
+priv fn open_listener(mut poller: std.sys.Poller, port: u16) -> i32 needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+  let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(LOOPBACK), port), std.sys.ListenOptions {})?
+  let ready = try {
+    std.sys.Net.set_nonblocking(listener, true)?
+    true
+  } catch { std.sys.IoError { .. } => false }
+  let fd = std.os.into_raw(move listener)
+  let watched = try {
+    std.sys.Poll.register(mut poller, fd, std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+    ready
+  } catch { std.sys.IoError { .. } => false }
+  if watched { return fd }
+  close_fd(fd)
+  fail std.sys.io(std.sys.IoKind.Invalid, "listener")
+}
+
+priv fn close_fd(fd: i32) needs { std.sys.Net } {
+  let fd = std.os.from_raw(fd)
+  std.sys.Net.close_quiet(move fd)
+}
+
+priv fn close_listener(mut runtime: Runtime) needs { std.sys.Net, std.sys.Poll } {
+  if runtime.listener < 0 { return }
+  std.sys.Poll.deregister(mut runtime.poller, runtime.listener) ?? ()
+  close_fd(runtime.listener)
+  runtime.vm.release(runtime.handler)
+  runtime.listener = -1
+  for id in runtime.connections.keys() {
+    let connection = runtime.connections.remove(id) ?? continue
+    let idle = !connection.busy && connection.outbox.len() == 0
+    runtime.connections.insert(id, move connection)
+    if idle { drop_connection(mut runtime, id) }
+  }
+}
+
+priv fn drop_connection(mut runtime: Runtime, id: u32) needs { std.sys.Net, std.sys.Poll } {
+  let connection = runtime.connections.remove(id) ?? return
+  std.sys.Poll.deregister(mut runtime.poller, connection.fd) ?? ()
+  close_fd(connection.fd)
+}
+
+priv fn accept_all(mut runtime: Runtime) needs { std.sys.Net, std.sys.Poll } {
+  loop {
+    if runtime.listener < 0 { return }
+    let listener = std.os.from_raw(runtime.listener)
+    let client: Option<i32> = try { .Some(std.os.into_raw(std.sys.Net.accept_nonblocking(listener)?)) } catch { std.sys.IoError { .. } => .None }
+    let _ = std.os.into_raw(move listener)
+    let fd = client ?? return
+    let id = runtime.next
+    runtime.next += 1
+    let watched = try {
+      std.sys.Poll.register(mut runtime.poller, fd, std.sys.Token { raw: id.to_u64() }, std.sys.Interest.of(.Readable))?
+      true
+    } catch { std.sys.IoError { .. } => false }
+    if watched { runtime.connections.insert(id, Connection { fd, inbox: std.bytes.Bytes.with_capacity(4096), outbox: std.bytes.Bytes.with_capacity(4096) }) } else { close_fd(fd) }
+    continue
+  }
+}
+
+priv fn serve_connection(mut runtime: Runtime, id: u32, readable: bool) needs { std.sys.Net, std.sys.Poll } {
+  let connection = runtime.connections.remove(id) ?? return
+  let open = !readable || receive(mut connection)
+  let open = open && flush(mut connection) && start_request(mut runtime, id, mut connection) && watch(mut runtime.poller, id, connection)
+  let finished = runtime.listener < 0 && !connection.busy && connection.outbox.len() == 0
+  runtime.connections.insert(id, move connection)
+  if !open || finished { drop_connection(mut runtime, id) }
+}
+
+priv fn watch(mut poller: std.sys.Poller, id: u32, connection: Connection) -> bool needs { std.sys.Poll } {
+  std.sys.Poll.deregister(mut poller, connection.fd) ?? ()
+  if connection.busy && connection.outbox.len() == 0 { return true }
+  let interest = std.sys.Interest.of(if connection.outbox.len() > 0 { .Writable } else { .Readable })
+  try {
+    std.sys.Poll.register(mut poller, connection.fd, std.sys.Token { raw: id.to_u64() }, interest)?
+    true
+  } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn receive(mut connection: Connection) -> bool needs { std.sys.Net } {
+  let fd = std.os.from_raw(connection.fd)
+  let open = try { std.sys.Net.recv_upto(fd, mut connection.inbox, CHUNK)? > 0 } catch { error => error.kind == .WouldBlock }
+  let _ = std.os.into_raw(move fd)
+  open
+}
+
+priv fn flush(mut connection: Connection) -> bool needs { std.sys.Net } {
+  if connection.outbox.len() == 0 { return true }
+  let fd = std.os.from_raw(connection.fd)
+  let sent: Option<u64> = try { .Some(std.sys.Net.send_from(fd, connection.outbox, 0)?) } catch { error => if error.kind == .WouldBlock { .Some(0) } else { .None } }
+  let _ = std.os.into_raw(move fd)
+  if sent is .Some(sent) {
+    connection.outbox.consume(sent)
+    return true
+  }
+  false
+}
+
+priv fn start_request(mut runtime: Runtime, id: u32, mut connection: Connection) -> bool {
+  if connection.busy || runtime.listener < 0 { return true }
+  match parse_message(connection.inbox) {
+    .Partial => true
+    .Invalid => false
+    .Ready(message) => {
+      connection.inbox.consume(message.size)
+      connection.busy = true
+      let headers: Vec<(str, ichor.HostValue)> = []
+      for header in message.headers { headers.push((header.0.clone(), text_value(header.1))) }
+      let request: ichor.HostValue = .Record([
+        ("method", text_value(message.method)),
+        ("url", text_value(message.target)),
+        ("headers", ichor.HostValue.Record(headers)),
+        ("body", ichor.HostValue.Bytes(message.body.clone())),
+      ])
+      runtime.vm.call_function(runtime.handler, move request, RESPOND.to_u32(), id)
+      true
+    }
+  }
+}
+
+priv fn text_value(text: str) -> ichor.HostValue { .Text(std.slice.to_vec(std.bytes.of_str(text))) }
+
+priv fn body_of(value: ichor.HostValue) -> Vec<u8> {
+  match value {
+    .Text(text) => text.clone()
+    .Bytes(bytes) => bytes.clone()
+    _ => []
+  }
+}
+
+priv fn respond(mut runtime: Runtime, id: u32, rejected: bool, arguments: [ichor.HostValue]) needs { std.sys.Net, std.sys.Poll } {
+  let connection = runtime.connections.remove(id) ?? return
+  let status: u64 = if rejected { 500 } else { 200 }
+  let headers: Vec<(str, str)> = []
+  let body = if rejected { [] } else { body_of(arguments[0]) }
+  if arguments[0] is .Record(fields) {
+    for field in fields {
+      if field.0 == "status" && field.1 is .Number(number) { status = number.to_u64() }
+      if field.0 == "body" { body = body_of(field.1) }
+      if field.0 == "headers" && field.1 is .Record(items) {
+        for item in items {
+          if item.1 is .Text(value) { headers.push((item.0.clone(), std.text.from_utf8(value) ?? continue)) }
+        }
+      }
+    }
+  }
+  connection.outbox.push_bytes(write_response(status, headers, body))
+  connection.busy = false
+  runtime.connections.insert(id, move connection)
+  serve_connection(mut runtime, id, false)
+}
