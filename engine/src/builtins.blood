@@ -77,7 +77,7 @@ priv fn call_native(mut vm: Vm, native: Native, call: Call) -> Value fails { Thr
     }
     .Math => math_function(mut vm, call)?
     .IteratorNext => {
-      if kind_of(vm, call.receiver) != .Iterator { fail incompatible(mut vm, "next", call.receiver) }
+      if !steps_natively(vm, call.callee, call.receiver) { fail incompatible(mut vm, "next", call.receiver) }
       let done = step_iterator(mut vm, call.receiver)?
       let value = vm.result
       step_result(mut vm, value, done)
@@ -228,6 +228,7 @@ priv fn function_bind(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let captures: Vec<Value> = [target, argument(vm, call, 0)]
   for i in 1..std.num.max(call.count, 1) { captures.push(argument(vm, call, i)) }
   let bound = std.num.max(call.count, 1) - 1
+  let prototype = prototype_of(mut vm, target)?
   let length = copy_length(mut vm, target)?
   let length = if length > bound.to_f64() { length - bound.to_f64() } else { 0.0 }
   let name = get(mut vm, target, vm.names.name)?
@@ -235,7 +236,6 @@ priv fn function_bind(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let prefix = vm.heap.string("bound ")
   let name = vm.heap.concat(prefix, name)
   let data = wrap_captures(mut vm, 0, captures)
-  let prototype = prototype_of(mut vm, target)?
   let function = vm.heap.add_object(Object { kind: .Bound, prototype, data })
   vm.heap.define(function, vm.names.length, Value.number(length), CONFIGURABLE)
   vm.heap.define(function, vm.names.name, name, CONFIGURABLE)
@@ -458,7 +458,7 @@ priv fn object_function(mut vm: Vm, call: Call) -> Value fails { Throw } {
         for key in own_keys(mut vm, source.id())? {
           if own_slot(mut vm, source.id(), key)? is .Some(slot) {
             if slot.flags & ENUMERABLE == 0 { continue }
-            let value = read_slot(mut vm, slot, source)?
+            let value = if is_proxy(vm, source.id()) { get(mut vm, source, key)? } else { read_slot(mut vm, slot, source)? }
             set(mut vm, object, key, value, true)?
           }
         }
@@ -646,18 +646,18 @@ priv fn iterator_of(mut vm: Vm, call: Call) -> Value fails { Throw } {
   if kind < 3 {
     let object = to_object(mut vm, call.receiver)?
     let prototype = vm.realm.array_iterator
-    return new_iterator(mut vm, prototype, object, kind)
+    return new_iterator(mut vm, prototype, object, .Array, kind)
   }
   if kind == 3 {
     if call.receiver.is_nullish() { fail type_error(mut vm, "String.prototype[Symbol.iterator] called on null or undefined") }
     let text = to_text(mut vm, call.receiver)?
     let prototype = vm.realm.string_iterator
-    return new_iterator(mut vm, prototype, text, 0)
+    return new_iterator(mut vm, prototype, text, .String, 0)
   }
   if kind >= 10 {
     let _ = check_typed(mut vm, call.receiver)?
     let prototype = vm.realm.array_iterator
-    return new_iterator(mut vm, prototype, call.receiver, kind - 10)
+    return new_iterator(mut vm, prototype, call.receiver, .Array, kind - 10)
   }
   let map = kind < 7
   if kind_of(vm, call.receiver) != (if map { .Map } else { .Set }) { fail incompatible(mut vm, if map { "Map.prototype.entries" } else { "Set.prototype.values" }, call.receiver) }

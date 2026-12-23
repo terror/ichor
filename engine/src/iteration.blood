@@ -9,6 +9,10 @@ priv fn step_result(mut vm: Vm, value: Value, done: bool) -> Value {
 
 priv fn get_iterator(mut vm: Vm, value: Value, target: u64) fails { Throw } {
   let method = if value.is_nullish() { UNDEFINED } else { get(mut vm, value, Key.symbol(SYMBOL_ITERATOR))? }
+  start_iterator(mut vm, value, method, target)?
+}
+
+priv fn start_iterator(mut vm: Vm, value: Value, method: Value, target: u64) fails { Throw } {
   if !is_callable(vm, method) {
     let text = display(mut vm, value)
     fail type_error(mut vm, "$text is not iterable")
@@ -49,18 +53,43 @@ priv fn close_iterator_now(mut vm: Vm, iterator: Value) -> Value fails { Throw }
   invoke(mut vm, method, iterator, [])?
 }
 
-priv fn new_iterator(mut vm: Vm, prototype: Value, target: Value, kind: u64) -> Value {
-  Value.object(vm.heap.add_object(Object { kind: .Iterator, prototype, inner: target, data: kind }))
+@repr(u8)
+@derive(Copy, Eq)
+priv enum Walked { Array, String, Map, Set }
+
+priv const WALKED: [Walked; 4] = [.Array, .String, .Map, .Set]
+
+priv fn new_iterator(mut vm: Vm, prototype: Value, target: Value, walked: Walked, kind: u64) -> Value {
+  Value.object(vm.heap.add_object(Object { kind: .Iterator, prototype, inner: target, data: walked_code(walked) << 2 | kind }))
+}
+
+priv fn walked_code(walked: Walked) -> u64 {
+  match walked {
+    .Array => 0
+    .String => 1
+    .Map => 2
+    .Set => 3
+  }
+}
+
+priv fn walked_by(vm: Vm, iterator: Value) -> Walked { WALKED[vm.heap.objects[iterator.id().to_u64()].data >> 2 & 3] }
+
+priv fn steps_natively(vm: Vm, next: Value, iterator: Value) -> bool {
+  if kind_of(vm, iterator) != .Iterator || kind_of(vm, next) != .Native { return false }
+  let native = vm.natives[vm.heap.objects[next.id().to_u64()].data]
+  native.id == .IteratorNext && WALKED[native.magic.to_u64()] == walked_by(vm, iterator)
 }
 
 priv fn step_iterator(mut vm: Vm, iterator: Value) -> bool fails { Throw } {
   let id = iterator.id().to_u64()
   let target = vm.heap.objects[id].inner
-  let kind = vm.heap.objects[id].data & 3
-  let position = vm.heap.objects[id].data >> 2
+  let flags = vm.heap.objects[id].data & 15
+  let kind = flags & 3
+  let position = vm.heap.objects[id].data >> 4
   vm.result = UNDEFINED
   if target == UNDEFINED { return true }
-  if target.is_string() {
+  let walked = walked_by(vm, iterator)
+  if walked == .String {
     let length = vm.heap.length_of(target).to_u64()
     if position >= length {
       vm.heap.objects[id].inner = UNDEFINED
@@ -69,12 +98,12 @@ priv fn step_iterator(mut vm: Vm, iterator: Value) -> bool fails { Throw } {
     let first = vm.heap.unit_at(target, position)
     let pair = first >= 0xd800 && first < 0xdc00 && position + 1 < length && vm.heap.unit_at(target, position + 1) >> 10 == 0x37
     let width: u64 = if pair { 2 } else { 1 }
-    vm.heap.objects[id].data = (position + width) << 2 | kind
+    vm.heap.objects[id].data = (position + width) << 4 | flags
     vm.result = vm.heap.substring(target, position, position + width)
     return false
   }
   let source = kind_of(vm, target)
-  if source == .Map || source == .Set {
+  if walked == .Map || walked == .Set {
     let table = vm.heap.objects[target.id().to_u64()].data
     let at = position
     while at < vm.tables[table].entries.len() / 2 && vm.tables[table].entries[at * 2] == HOLE { at += 1 }
@@ -82,7 +111,7 @@ priv fn step_iterator(mut vm: Vm, iterator: Value) -> bool fails { Throw } {
       vm.heap.objects[id].inner = UNDEFINED
       return true
     }
-    vm.heap.objects[id].data = (at + 1) << 2 | kind
+    vm.heap.objects[id].data = (at + 1) << 4 | flags
     let key = vm.tables[table].entries[at * 2]
     let value = vm.tables[table].entries[at * 2 + 1]
     vm.result = if kind == 0 { key } else if kind == 1 { value } else { new_array(mut vm, [key, value]) }
@@ -93,7 +122,7 @@ priv fn step_iterator(mut vm: Vm, iterator: Value) -> bool fails { Throw } {
     vm.heap.objects[id].inner = UNDEFINED
     return true
   }
-  vm.heap.objects[id].data = (position + 1) << 2 | kind
+  vm.heap.objects[id].data = (position + 1) << 4 | flags
   if kind == 0 {
     vm.result = Value.count(position)
     return false
@@ -126,15 +155,19 @@ priv fn feed(mut vm: Vm, target: Value, adder: Value, keyed: bool, value: Value)
 }
 
 priv fn iterate(mut vm: Vm, source: Value, target: Value, adder: Value, keyed: bool) fails { Throw } {
+  let method = if source.is_nullish() { UNDEFINED } else { get(mut vm, source, Key.symbol(SYMBOL_ITERATOR))? }
+  iterate_with(mut vm, source, method, target, adder, keyed)?
+}
+
+priv fn iterate_with(mut vm: Vm, source: Value, method: Value, target: Value, adder: Value, keyed: bool) fails { Throw } {
   let start = vm.top
   ensure(mut vm, start + 3)
   vm.top = start + 2
-  get_iterator(mut vm, source, start)?
+  start_iterator(mut vm, source, method, start)?
   while true {
     let iterator = vm.stack[start]
     let next = vm.stack[start + 1]
-    let native = is_native(vm, next, .IteratorNext) && kind_of(vm, iterator) == .Iterator
-    if native {
+    if steps_natively(vm, next, iterator) {
       if step_iterator(mut vm, iterator)? { break }
     } else {
       let result = invoke(mut vm, next, iterator, [])?

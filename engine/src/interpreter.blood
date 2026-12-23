@@ -765,14 +765,11 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
           let iterator = vm.stack[b]
           let next = vm.stack[b + 1]
           let landing = Landing { delivery: .Step, dst: i.a, second: i.c }
-          if next.is_object() && vm.heap.objects[next.id().to_u64()].kind == .Native {
-            let native = vm.natives[vm.heap.objects[next.id().to_u64()].data].id
-            if native == .IteratorNext && kind_of(vm, iterator) == .Iterator {
-              let done = step_iterator(mut vm, iterator)?
-              vm.stack[a] = vm.result
-              vm.stack[c] = Value.boolean(done)
-              continue
-            }
+          if steps_natively(vm, next, iterator) {
+            let done = step_iterator(mut vm, iterator)?
+            vm.stack[a] = vm.result
+            vm.stack[c] = Value.boolean(done)
+            continue
           }
           let start = vm.top
           if begin_call(mut vm, Call { callee: next, receiver: iterator, start, count: 0 }, landing)? { break }

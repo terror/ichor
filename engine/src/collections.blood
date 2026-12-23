@@ -77,15 +77,23 @@ priv fn compact(mut vm: Vm, table: u64) {
   moved.push(entries.len() / 2)
   vm.tables[table].entries = entries
   let iterators = std.mem.take(mut vm.tables[table].iterators)
+  iterators.sort()
   let kept: Vec<u32> = []
   for iterator in iterators {
     let id = iterator.to_u64()
-    if vm.heap.objects[id].kind != .Iterator || vm.heap.objects[id].inner == UNDEFINED || vm.heap.objects[vm.heap.objects[id].inner.id().to_u64()].data != table { continue }
-    let position = vm.heap.objects[id].data >> 2
-    vm.heap.objects[id].data = moved[std.num.min(position, moved.len() - 1)] << 2 | vm.heap.objects[id].data & 3
+    if !kept.is_empty() && kept[kept.len() - 1] == iterator || !walks_table(vm, id, table) { continue }
+    let position = vm.heap.objects[id].data >> 4
+    vm.heap.objects[id].data = moved[std.num.min(position, moved.len() - 1)] << 4 | vm.heap.objects[id].data & 15
     kept.push(iterator)
   }
   vm.tables[table].iterators = kept
+}
+
+priv fn walks_table(vm: Vm, id: u64, table: u64) -> bool {
+  let object = vm.heap.objects[id]
+  if object.kind != .Iterator || object.inner == UNDEFINED { return false }
+  let walked = walked_by(vm, Value.object(id.to_u32()))
+  (walked == .Map || walked == .Set) && table_of(vm, object.inner) == table
 }
 
 priv fn collection_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {

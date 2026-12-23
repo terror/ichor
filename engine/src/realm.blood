@@ -436,7 +436,7 @@ pub fn Vm.new() -> Vm {
     ticking: false,
     ticked: 0.0,
     started: 0.0,
-    zone: 0.0,
+    zone: Zone {},
     inspecting: [],
     roots: [],
     pending: false,
@@ -911,11 +911,10 @@ priv fn build_iterators(mut vm: Vm) {
   vm.realm.async_iterator = new_object(mut vm, object)
   let asynchronous = vm.realm.async_iterator
   let _ = symbol_method(mut vm, asynchronous, SYMBOL_ASYNC_ITERATOR, "[Symbol.asyncIterator]", 0, .Receiver, 0)
-  let step = native(mut vm, "next", 0, .IteratorNext, 0, false)
   let made: Vec<Value> = []
   for name in ["Array Iterator", "String Iterator", "Map Iterator", "Set Iterator"] {
     let prototype = new_object(mut vm, iterator)
-    let step = if name == "Array Iterator" { step } else { native(mut vm, "next", 0, .IteratorNext, 0, false) }
+    let step = native(mut vm, "next", 0, .IteratorNext, made.len().to_u8(), false)
     vm.heap.define(prototype.id(), vm.names.next, step, HIDDEN_FLAGS)
     tag(mut vm, prototype, name)
     made.push(prototype)

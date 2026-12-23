@@ -200,7 +200,7 @@ priv fn encode_text(mut vm: Vm, call: Call) -> Value fails { Throw } {
     return vm.heap.string_of_units(move units)
   }
   for i in 0..(length + 2) / 3 {
-    let at = view.offset + i * 3
+    let at = i * 3
     let count = std.num.min(length - i * 3, 3)
     let chunk: u32 = 0
     for j in 0..3 { chunk = chunk << 8 | (if j < count { bytes[at + j].to_u32() } else { 0 }) }

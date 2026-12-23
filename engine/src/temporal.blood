@@ -282,7 +282,7 @@ priv fn relative_time(mut vm: Vm, anchor: Temporal, fields: [f64; 10]) -> Span f
 }
 
 priv fn temporal_now(mut vm: Vm, call: Call) -> Value fails { Throw } {
-  let zone = if vm.zone == 0.0 { Zone {} } else { offset_zone(-vm.zone.to_i64()) }
+  let zone = vm.zone
   if call.magic == 0 { return vm.heap.string(zone_text(zone)) }
   let value = argument(vm, call, 0)
   let zone = if call.magic == 1 || value == UNDEFINED { zone } else { to_zone(mut vm, value)? }

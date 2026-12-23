@@ -7,10 +7,10 @@ pub struct Session {
   printed: bool = false
 }
 
-pub fn Session.new(source: [u8], module: bool, now: f64, zone: f64, seed: u64) -> Session {
+pub fn Session.new(source: [u8], zone: str, module: bool, now: f64, seed: u64) -> Session {
   let vm = ichor.Vm.new()
   vm.now = now
-  vm.zone = zone
+  vm.set_zone(zone, 0.0)
   vm.seed = seed | 1
   vm.locales = [ichor.locales.ENGLISH.clone()]
   let pending: Vec<ichor.Line> = []
@@ -71,7 +71,7 @@ pub fn Session.output(session: Session) -> Vec<u8> {
 }
 
 priv fn played(source: str) -> str {
-  let session = Session.new(std.bytes.of_str(source), false, 0.0, 0.0, 1)
+  let session = Session.new(std.bytes.of_str(source), "UTC", false, 0.0, 1)
   let now = 0.0
   while true {
     let status = session.advance(1000, now)

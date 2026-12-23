@@ -418,9 +418,8 @@ priv fn typed_constructor(mut vm: Vm, call: Call) -> Value fails { Throw } {
   }
   let method = get(mut vm, first, Key.symbol(SYMBOL_ITERATOR))?
   let source = if method.is_nullish() { first } else {
-    check_callable(mut vm, method)?
     let list = new_array(mut vm, [])
-    iterate(mut vm, first, list, UNDEFINED, false)?
+    iterate_with(mut vm, first, method, list, UNDEFINED, false)?
     list
   }
   let length = length_of(mut vm, source)?
@@ -653,8 +652,8 @@ priv fn typed_set(mut vm: Vm, call: Call) -> Value fails { Throw } {
   let source = argument(vm, call, 0)
   if kind_of(vm, source) == .TypedArray {
     let count = check_typed(mut vm, source)?
-    check_content(mut vm, view_of(vm, source).element, view_of(vm, this).element)?
     if offset + count.to_f64() > length.to_f64() { fail range_error(mut vm, "offset is out of bounds") }
+    check_content(mut vm, view_of(vm, source).element, view_of(vm, this).element)?
     copy_typed(mut vm, source, 0, this, offset.to_u64(), count, false)
     return UNDEFINED
   }

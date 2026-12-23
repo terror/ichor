@@ -64,9 +64,10 @@ type Exports = {
   ichor_start: (
     source: number,
     length: number,
+    zone: number,
+    zoneLength: number,
     module: number,
     now: number,
-    zone: number,
     seed: number
   ) => bigint;
 };
@@ -156,14 +157,19 @@ export function createSession(
 ): Session {
   const { wasm, read, send } = connect(module);
 
+  const { timeZone } = new Intl.DateTimeFormat().resolvedOptions();
+
   const session = send(source, (pointer, length) =>
-    wasm.ichor_start(
-      pointer,
-      length,
-      kind === 'module' ? 1 : 0,
-      now(),
-      new Date().getTimezoneOffset(),
-      crypto.getRandomValues(new Uint32Array(1))[0]
+    send(timeZone, (zone, zoneLength) =>
+      wasm.ichor_start(
+        pointer,
+        length,
+        zone,
+        zoneLength,
+        kind === 'module' ? 1 : 0,
+        now(),
+        crypto.getRandomValues(new Uint32Array(1))[0]
+      )
     )
   );
 

@@ -23,7 +23,7 @@ priv fn meta_zone(vm: Vm, id: str, seconds: i64) -> str {
   for period in periods.split("|") {
     let fields = period.split(",")
     if fields.len() < 3 { continue }
-    let after = minute >= (fields[1].parse_i64() ?? 0)
+    let after = (fields[1].is_empty() || minute >= (fields[1].parse_i64() ?? 0))
     let before = fields[2].is_empty() || minute < (fields[2].parse_i64() ?? 0)
     if after && before { return fields[0].clone() }
   }
@@ -88,6 +88,13 @@ priv fn specific_name(vm: Vm, format: DateRecord, view: ZoneView, long: bool) ->
   let name = zone_word(vm, format.chain, view, (if long { 1 } else { 4 }) + (if view.daylight { 1 } else { 0 }))
   if !name.is_empty() { return name }
   offset_name(vm, format, view.offset, long)
+}
+
+priv fn zone_label(vm: Vm, time: f64) -> str {
+  if vm.locales.is_empty() { return "" }
+  let format = DateRecord { locale: "en", chain: locale_chain(vm, "en"), calendar: .Gregory, system: "latn", zeros: system_digits(vm, "latn"), zone: vm.zone, cycle: 2 }
+  let view = view_zone(vm, vm.zone, Span { seconds: std.f64.floor(time / 1000.0).to_i64(), nanos: 0 })
+  " (${specific_name(vm, format, view, true)})"
 }
 
 priv fn generic_name(vm: Vm, format: DateRecord, zone: Zone, view: ZoneView, long: bool) -> str {

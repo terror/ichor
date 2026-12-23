@@ -37,7 +37,12 @@ priv fn text_of(lines: Vec<Line>) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 153] = [
+  let cases: [(str, str); 158] = [
+    ("const foo = []; Function.prototype.bind.call(new Proxy(function () {}, new Proxy({}, { get(_, key) { foo.push(key) } }))); console.log(foo.join())", "getPrototypeOf,getOwnPropertyDescriptor,get,get"),
+    ("const foo = [1][Symbol.iterator](), bar = new Map([[1, 2]])[Symbol.iterator](); for (const baz of [() => foo.next.call(bar), () => ''[Symbol.iterator]().next.call(foo), () => [].values.call(new Map([[1, 2]])).next().done]) try { console.log(baz()) } catch (e) { console.log(e.name) }", "TypeError\nTypeError\ntrue"),
+    ("const foo = Array.from({ length: 40 }, (_, i) => [i, i]), bar = new Map(foo), baz = bar.keys(); baz.next(); for (let i = 0; i < 39; i++) bar.delete(i); for (let i = 40; i < 100; i++) bar.set(i, i); console.log(baz.next().value, bar.size)", "39 61"),
+    ("try { new Uint8Array(1).set(new BigInt64Array(2)) } catch (e) { console.log(e.name) } console.log('foo'.padEnd(1, Symbol()), new Uint8Array([1, 2, 3, 4]).subarray(1).toBase64())", "RangeError\nfoo AgME"),
+    ("const foo = [], bar = new Proxy([1], { get(target, key) { foo.push(key); return key === 'constructor' ? Array : target[key] } }); new Uint8Array(bar); Object.assign({}, bar); console.log(foo.map(String).join())", "Symbol(Symbol.iterator),length,0,length,0"),
     ("const foo = [1, 2]; foo[4000000000] = 3; const bar = [0].concat(foo); console.log(bar.length, bar[4000000001], foo.indexOf(3), foo.lastIndexOf(4), foo.includes(5), Object.keys(foo.slice(1)))", "4000000002 3 4000000000 -1 false [ '0', '3999999999' ]"),
     ("console.log(/(a?)*?b/.exec('ac'), /(?:a?){2,}?b/.exec('aac'))", "null null"),
     ("console.log('foo', 1 + 2, [1, 'bar'], { baz: null })", "foo 3 [ 1, 'bar' ] { baz: null }"),
@@ -193,6 +198,26 @@ test "programs" {
     ("let x; let x", "SyntaxError: `x` has already been declared"),
   ]
   for case in cases { assert printed(case.0) == case.1 }
+}
+
+test "local time" {
+  let cases: [(str, str, str); 5] = [
+    ("America/New_York", "new Date(2024, 0, 1)", "Mon Jan 01 2024 00:00:00 GMT-0500 (Eastern Standard Time) 300"),
+    ("America/New_York", "new Date(2024, 2, 10, 2, 30)", "Sun Mar 10 2024 03:30:00 GMT-0400 (Eastern Daylight Time) 240"),
+    ("America/New_York", "new Date('2024-11-03 01:30')", "Sun Nov 03 2024 01:30:00 GMT-0400 (Eastern Daylight Time) 240"),
+    ("Pacific/Majuro", "new Date(new Date(0).toString())", "Thu Jan 01 1970 12:00:00 GMT+1200 (Marshall Islands Time) -720"),
+    ("foo", "new Date(0)", "Thu Jan 01 1970 01:00:00 GMT+0100 (GMT+01:00) -60"),
+  ]
+  for (zone, source, expected) in cases {
+    let vm = Vm.new()
+    vm.locales = ichor.locales.parts()
+    vm.set_zone(zone, -60.0)
+    let _ = vm.start("", "const foo = $source; console.log(foo.toString(), foo.getTimezoneOffset())", false)
+    let _ = vm.advance(10_000)
+    let output = text_of(vm.take_output())
+    vm.close()
+    assert output == expected
+  }
 }
 
 test "modules" {

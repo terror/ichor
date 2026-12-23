@@ -371,7 +371,7 @@ pub linear struct Vm {
   pub ticking: bool
   priv ticked: f64
   priv started: f64
-  pub zone: f64
+  priv zone: Zone
   priv inspecting: Vec<u32>
   priv roots: Vec<Value>
   priv pending: bool

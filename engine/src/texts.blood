@@ -148,11 +148,12 @@ priv fn string_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
     }
     19 | 20 => {
       let target = to_length(mut vm, first)?
+      if target <= length { return text }
       let filler: Vec<u16> = if second == UNDEFINED { [32] } else {
         let filler = to_text(mut vm, second)?
         vm.heap.units(filler)
       }
-      if target <= length || filler.is_empty() { return text }
+      if filler.is_empty() { return text }
       if target > 0x1fff_ffe8 { fail range_error(mut vm, "Invalid string length") }
       let units: Vec<u16> = []
       for i in 0..target - length { units.push(filler[i % filler.len()]) }

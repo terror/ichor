@@ -33,8 +33,9 @@ priv fn table_has(mut vm: Vm, collection: Value, key: Value) -> bool {
 }
 
 priv fn table_iterator(mut vm: Vm, collection: Value, kind: u64) -> Value {
-  let prototype = if kind_of(vm, collection) == .Map { vm.realm.map_iterator } else { vm.realm.set_iterator }
-  let iterator = new_iterator(mut vm, prototype, collection, kind)
+  let map = kind_of(vm, collection) == .Map
+  let prototype = if map { vm.realm.map_iterator } else { vm.realm.set_iterator }
+  let iterator = new_iterator(mut vm, prototype, collection, if map { .Map } else { .Set }, kind)
   let table = table_of(vm, collection)
   vm.tables[table].iterators.push(iterator.id())
   iterator
@@ -66,7 +67,7 @@ priv fn open_iterable(mut vm: Vm, base: u64, source: Value) fails { Throw } {
 
 priv fn next_natively(mut vm: Vm, base: u64) -> bool fails { Throw } {
   let iterator = vm.stack[base + ITERATOR]
-  if kind_of(vm, iterator) != .Iterator || !is_native(vm, vm.stack[base + NEXT], .IteratorNext) { return false }
+  if !steps_natively(vm, vm.stack[base + NEXT], iterator) { return false }
   let done = step_iterator(mut vm, iterator)?
   vm.stack[base + RESULT] = vm.result
   vm.stack[base + DONE] = Value.boolean(done)
