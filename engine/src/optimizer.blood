@@ -65,6 +65,7 @@ priv struct Optimized {
   code: Vec<u8>
   heads: Vec<Entry>
   landings: Vec<Entry>
+  depends: Vec<u32>
 }
 
 priv struct Scope {
@@ -97,6 +98,7 @@ priv struct Optimizer {
   fixed: Vec<u64> = []
   outs: Vec<u64> = []
   epoch: u64 = 0
+  depends: Vec<u32> = []
   end: u64
   instructions: Vec<Instruction>
   sights: Vec<Sight>
@@ -1043,11 +1045,8 @@ pub fn Optimizer.require_shape(mut o: Optimizer, place: u16, object: u32, shape:
 }
 
 pub fn Optimizer.require_fit(mut o: Optimizer, object: u32, cache: Cache) {
+  if cache.prototype == HOLE { return }
   let exit = o.strike()
-  o.m.a.immediate(LOAD, 16, CONTEXT, CONTEXT_EPOCH)
-  o.m.a.load(8, cache.epoch)
-  o.m.a.three(COMPARE, 0, 16, 8)
-  o.m.a.branch(.NotEqual, exit)
   o.m.a.immediate(LOAD, 16, object, OBJECT_PROTOTYPE)
   o.m.a.load(8, cache.prototype.bits)
   o.m.a.three(COMPARE, 0, 16, 8)
@@ -1667,8 +1666,8 @@ pub fn Optimizer.generate(mut o: Optimizer, program: Program) {
 
 priv fn placed(a: ichor.jit.Assembler, entries: Vec<Entry>) -> Vec<Entry> { Vec.from_fn(entries.len(), |i| Entry { pc: entries[i].pc, offset: a.place(entries[i].offset) }) }
 
-priv fn optimize(vm: Vm, code: u64, origin: u64, platform: ichor.jit.Platform) -> Option<Optimized> {
-  let source: view Code = vm.program.codes[code]
+priv fn optimize(mut vm: Vm, code: u64, origin: u64, platform: ichor.jit.Platform) -> Option<Optimized> {
+  let source = vm.program.codes[code].clone()
   let first = source.entry.to_u64()
   let end = first + source.size.to_u64()
   if source.size == 0 || source.size > LARGEST_OPTIMIZED || source.registers > MOST_REGISTERS || source.generator || source.asynchronous { return .None }
@@ -1678,6 +1677,8 @@ priv fn optimize(vm: Vm, code: u64, origin: u64, platform: ichor.jit.Platform) -
   let box = m.a.label()
   let host = Scope { code, keys: source.keys.to_u64(), start: first, entry: first, registers: source.registers.to_u64() }
   let count = end - first
+  let depends: Vec<u32> = []
+  let variants = Vec.from_fn(count, |at| variants_at(mut vm, source.keys.to_u64(), first + at, mut depends))
   let o = Optimizer {
     m,
     total: source.registers.to_u64(),
@@ -1688,13 +1689,14 @@ priv fn optimize(vm: Vm, code: u64, origin: u64, platform: ichor.jit.Platform) -
     end,
     instructions: vm.program.instructions[first..end].to_vec(),
     sights: vm.sights[first..end].to_vec(),
-    variants: Vec.from_fn(count, |at| variants_at(vm, first + at)),
+    variants,
+    depends,
     addresses: vm.originals[code].clone(),
     attempts: vm.tiers[code].attempts,
     box,
   }
   o.scopes.push(move host)
-  o.expand(vm)
+  o.expand(mut vm)
   o.known = Vec.filled(o.total, NOT_FOUND)
   o.fixed = Vec.filled(o.total, 0)
   o.find_live(vm.program)
@@ -1714,7 +1716,7 @@ priv fn optimize(vm: Vm, code: u64, origin: u64, platform: ichor.jit.Platform) -
     o.generate(vm.program)
     if !o.changed {
       if !o.m.a.finish() { return .None }
-      return .Some(Optimized { code: o.m.a.bytes(), heads: placed(o.m.a, o.heads), landings: placed(o.m.a, o.landings) })
+      return .Some(Optimized { code: o.m.a.bytes(), heads: placed(o.m.a, o.heads), landings: placed(o.m.a, o.landings), depends: o.depends.clone() })
     }
   }
   .None
@@ -1733,13 +1735,55 @@ priv fn kind_number(kind: ObjectKind) -> Option<u32> {
   }
 }
 
-priv fn variants_at(vm: Vm, pc: u64) -> Vec<Cache> {
+priv fn variants_at(mut vm: Vm, keys: u64, pc: u64, mut depends: Vec<u32>) -> Vec<Cache> {
+  let i = vm.program.instructions[pc]
+  if i.op != .GetProperty && i.op != .SetProperty { return [] }
+  let key = vm.program.keys[keys + (if i.op == .GetProperty { i.c } else { i.b }).to_u64()]
+  let known: Vec<Cache> = if vm.variants.get_view(pc.to_u32()) is .Some(variants) { Vec.from_fn(variants.len(), |k| variants[k]) } else { [] }
   let result: Vec<Cache> = []
-  if vm.variants.get_view(pc.to_u32()) is .Some(variants) {
-    for variant in variants[..] { result.push(variant) }
+  for cache in known {
+    if refresh(mut vm, key, cache, i.op == .SetProperty, mut depends) is .Some(cache) { result.push(cache) }
   }
   result
 }
+
+priv fn refresh(mut vm: Vm, key: Key, cache: Cache, stores: bool, mut depends: Vec<u32>) -> Option<Cache> {
+  if cache.holder == 0 || cache.holder == VIEW { return .Some(cache) }
+  let shape = cache.shape.to_u64()
+  if vm.heap.shapes[shape].unique {
+    if cache.holder == LEXICAL { return .None }
+    let holder = cache.holder.to_u64()
+    let slot = vm.heap.shapes[shape].find(key)
+    if vm.heap.objects[holder].shape != cache.shape || slot == NOT_FOUND { return .None }
+    let flags = vm.heap.shapes[shape].properties[slot.to_u64()].flags
+    if flags & ACCESSOR != 0 || stores && flags & WRITABLE == 0 { return .None }
+    vm.heap.objects[holder].watched = true
+    depend(mut depends, cache.holder)
+    return .Some(Cache { shape: cache.shape, slot, holder: cache.holder, kind: cache.kind, epoch: vm.heap.epoch, prototype: HOLE })
+  }
+  let prototype = if vm.heap.shapes[shape].home != NOT_FOUND { HOLE } else { cache.prototype }
+  if !cache.prototype.is_object() {
+    return if cache.holder == LEXICAL && cache.prototype == NULL { .Some(Cache { shape: cache.shape, slot: cache.slot, holder: LEXICAL, kind: cache.kind, epoch: vm.heap.epoch, prototype }) } else { .None }
+  }
+  let start = cache.prototype.id().to_u64()
+  if vm.heap.objects[start].kind == .Free { return .None }
+  vm.heap.objects[start].watched = true
+  let holder = find_holder(mut vm, start, key) ?? return .None
+  let current = Value.object(start.to_u32())
+  while current.is_object() {
+    depend(mut depends, current.id())
+    if current.id() == holder { break }
+    current = vm.heap.objects[current.id().to_u64()].prototype
+  }
+  let from = if holder == 0 { 0u64 } else { vm.heap.objects[holder.to_u64()].shape.to_u64() }
+  let slot = if holder == 0 { 0u32 } else { vm.heap.shapes[from].find(key) }
+  let flags = if holder == 0 { WRITABLE } else { vm.heap.shapes[from].properties[slot.to_u64()].flags }
+  if flags & ACCESSOR != 0 || cache.holder == LEXICAL && flags & WRITABLE == 0 { return .None }
+  let (slot, holder) = if cache.holder == LEXICAL { (cache.slot, LEXICAL) } else if holder == 0 { (0u32, absent_holder(mut vm)) } else { (slot, holder) }
+  .Some(Cache { shape: cache.shape, slot, holder, kind: cache.kind, epoch: vm.heap.epoch, prototype })
+}
+
+priv fn depend(mut depends: Vec<u32>, id: u32) { if !depends.contains(id) { depends.push(id) } }
 
 priv fn moves_along(op: Opcode) -> bool {
   if op == .CopyCell || op == .Closure { return false }
@@ -1778,7 +1822,7 @@ priv fn may_enter(vm: Vm, callee: Value, constructs: bool) -> bool {
   true
 }
 
-pub fn Optimizer.expand(mut o: Optimizer, vm: Vm) {
+pub fn Optimizer.expand(mut o: Optimizer, mut vm: Vm) {
   let at = 0u64
   let room = o.instructions.len() + MOST_INLINED
   while at < o.instructions.len() {
@@ -1834,7 +1878,7 @@ pub fn Optimizer.expand(mut o: Optimizer, vm: Vm) {
     for pc in entry..entry + size {
       o.instructions.push(relocate(vm.program.instructions[pc], offset.to_u16(), start.wrapping_sub(entry)))
       o.sights.push(vm.sights[pc])
-      o.variants.push(variants_at(vm, pc))
+      o.variants.push(variants_at(mut vm, vm.program.codes[code].keys.to_u64(), pc, mut o.depends))
       o.places.push(pc)
       o.scope_of.push(scope)
       o.entered.push(NOWHERE)

@@ -8,7 +8,9 @@ priv const SAMPLE: u64 = 1500
 priv const WARM: u32 = 3
 priv const WATCHED: u32 = 3000
 priv const STRIKES: u32 = 24
-priv const MOST_ATTEMPTS: u32 = 10
+priv const GLANCE: u32 = 300
+priv const MOST_ATTEMPTS: u32 = 40
+priv const MOST_UPSETS: u32 = 20
 priv const MOST_VARIANTS: u64 = 4
 
 @derive(Copy)
@@ -22,6 +24,8 @@ priv struct Tier {
   samples: u32 = 0
   attempts: u32 = 0
   strikes: u32 = 0
+  lessons: u32 = 0
+  upsets: u32 = 0
   optimized: bool = false
   patches: Vec<Patch> = []
 }
@@ -81,6 +85,13 @@ priv fn note(mut vm: Vm) -> u64 {
 
 priv fn count_variants(vm: Vm, pc: u64) -> u64 { if vm.variants.get_view(pc.to_u32()) is .Some(variants) { variants.len() } else { 0 } }
 
+priv fn same_cache(a: Cache, b: Cache) -> bool { a.shape == b.shape && a.slot == b.slot && a.holder == b.holder && a.kind == b.kind && a.epoch == b.epoch && a.prototype == b.prototype }
+
+priv fn learn(mut vm: Vm, pc: u64) {
+  vm.lessons += 1
+  vm.learned[pc] = vm.lessons
+}
+
 priv fn note_variant(mut vm: Vm, pc: u64) {
   let i = vm.program.instructions[pc]
   if vm.viewed == NOT_FOUND || vm.sights[pc].site == SITE_MIXED || i.op != .GetProperty && i.op != .SetProperty { return }
@@ -89,11 +100,21 @@ priv fn note_variant(mut vm: Vm, pc: u64) {
     if vm.sights[pc].site != SITE_LIST { vm.sights[pc].site = SITE_MIXED }
     return
   }
+  keep_variant(mut vm, pc, cache)
+}
+
+priv fn keep_variant(mut vm: Vm, pc: u64, cache: Cache) {
+  prepare_sights(mut vm)
+  if vm.sights[pc].site == SITE_MIXED { return }
   let known: Vec<Cache> = []
   if vm.variants.get_view(pc.to_u32()) is .Some(variants) {
-    for variant in variants[..] { if variant.shape != cache.shape { known.push(variant) } }
+    for variant in variants[..] {
+      if same_cache(variant, cache) { return }
+      if variant.shape != cache.shape { known.push(variant) }
+    }
   }
   known.push(cache)
+  learn(mut vm, pc)
   if known.len() > MOST_VARIANTS { vm.sights[pc].site = SITE_MIXED } else { vm.variants.insert(pc.to_u32(), known) }
 }
 
@@ -109,6 +130,7 @@ priv fn same_sight(a: Sight, b: Sight) -> bool { a.result == b.result && a.left 
 
 priv fn prepare_sights(mut vm: Vm) {
   while vm.sights.len() < vm.program.instructions.len() { vm.sights.push(Sight {}) }
+  while vm.learned.len() < vm.program.instructions.len() { vm.learned.push(0) }
   while vm.tiers.len() < vm.program.codes.len() { vm.tiers.push(Tier {}) }
 }
 
@@ -138,7 +160,9 @@ priv fn sample(mut vm: Vm, code: u64) {
 priv fn strike(mut vm: Vm, code: u64) needs { Machine } {
   prepare_sights(mut vm)
   vm.tiers[code].strikes += 1
-  if vm.tiers[code].strikes < (if vm.eager { 2 } else { STRIKES }) { return }
+  vm.striker = code
+  vm.glance = GLANCE
+  if vm.tiers[code].strikes < (if vm.eager { 2 } else { STRIKES << vm.tiers[code].attempts / 8 }) { return }
   if vm.tiers[code].optimized { discard(mut vm, code) }
   if vm.tiers[code].attempts < MOST_ATTEMPTS { watch(mut vm, code) }
 }
@@ -151,14 +175,30 @@ priv fn discard(mut vm: Vm, code: u64) needs { Machine } {
   vm.tiers[code].optimized = false
 }
 
+priv fn settle_dependents(mut vm: Vm) needs { Machine } {
+  let disturbed = std.mem.take(mut vm.heap.disturbed)
+  for id in disturbed {
+    let codes = vm.dependents.remove(id) ?? continue
+    for code in codes {
+      let code = code.to_u64()
+      if !vm.tiers[code].optimized { continue }
+      discard(mut vm, code)
+      vm.tiers[code].upsets += 1
+      vm.tiers[code].samples = WARM - 1
+      if vm.tiers[code].upsets <= MOST_UPSETS { vm.tiers[code].attempts -= 1 }
+    }
+  }
+}
+
 priv fn promote(mut vm: Vm, code: u64) needs { Machine } {
   vm.watching = 0
   if code >= vm.originals.len() || vm.originals[code].is_empty() || vm.tiers[code].optimized { return }
   vm.tiers[code].attempts += 1
   vm.tiers[code].strikes = 0
+  vm.tiers[code].lessons = vm.lessons
   let start = vm.code_start + vm.code_used
   let first = vm.program.codes[code].entry.to_u64()
-  if optimize(vm, code, start, Machine.platform()) is .Some(optimized) {
+  if optimize(mut vm, code, start, Machine.platform()) is .Some(optimized) {
     if vm.code_used + optimized.code.len() > CODE_BYTES { return }
     Machine.install(start, optimized.code)
     vm.code_used += optimized.code.len()
@@ -172,6 +212,12 @@ priv fn promote(mut vm: Vm, code: u64) needs { Machine } {
       let original = vm.originals[code][head.pc - first]
       Machine.install(original, ichor.jit.detour(Machine.platform(), original, start + head.offset))
       patches.push(Patch { pc: head.pc, original, branch: true })
+    }
+    for id in optimized.depends {
+      let codes = vm.dependents.remove(id) ?? []
+      if !codes.contains(code.to_u32()) { codes.push(code.to_u32()) }
+      vm.dependents.insert(id, codes)
+      vm.heap.tracks = true
     }
     vm.tiers[code].patches = patches
     vm.tiers[code].optimized = true

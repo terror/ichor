@@ -1114,6 +1114,11 @@ priv fn absent_holder(mut vm: Vm) -> u32 {
 @inline(always)
 priv fn fits(vm: Vm, id: u64, cache: Cache) -> bool { cache.holder != VIEW && cache.epoch == vm.heap.epoch && vm.heap.objects[id].prototype == cache.prototype && vm.heap.objects[id].kind == cache.kind }
 
+priv fn keep_cache(mut vm: Vm, pc: u64, cache: Cache) {
+  vm.caches[pc] = cache
+  if vm.compiles { keep_variant(mut vm, pc, cache) }
+}
+
 priv fn get_cached(mut vm: Vm, object: Value, key: Key, pc: u64) -> Value fails { Throw } {
   let source = if object.is_string() && key != vm.names.length && !key.is_index() { vm.realm.string } else { object }
   if source.is_object() {
@@ -1121,11 +1126,11 @@ priv fn get_cached(mut vm: Vm, object: Value, key: Key, pc: u64) -> Value fails 
     let stub = vm.stubs[stub_index(vm.heap.objects[id].shape, key)]
     if stub.key == key && stub.cache.shape == vm.heap.objects[id].shape && stub.cache.holder != LEXICAL {
       if stub.cache.holder == 0 {
-        vm.caches[pc] = stub.cache
+        keep_cache(mut vm, pc, stub.cache)
         return vm.heap.slot_of(id, stub.cache.slot.to_u64())
       }
       if fits(vm, id, stub.cache) {
-        vm.caches[pc] = stub.cache
+        keep_cache(mut vm, pc, stub.cache)
         return vm.heap.slot_of(stub.cache.holder.to_u64(), stub.cache.slot.to_u64())
       }
     }
@@ -1134,7 +1139,7 @@ priv fn get_cached(mut vm: Vm, object: Value, key: Key, pc: u64) -> Value fails 
         let shape = vm.heap.objects[id].shape
         if !vm.heap.shapes[shape.to_u64()].unique {
           let cache = Cache { shape, slot: 0, holder: absent_holder(mut vm), kind: vm.heap.objects[id].kind, epoch: vm.heap.epoch, prototype: vm.heap.objects[id].prototype }
-          vm.caches[pc] = cache
+          keep_cache(mut vm, pc, cache)
           vm.stubs[stub_index(shape, key)] = Stub { key, cache }
         }
         return UNDEFINED
@@ -1148,7 +1153,7 @@ priv fn get_cached(mut vm: Vm, object: Value, key: Key, pc: u64) -> Value fails 
           if unique { vm.heap.objects[id].watched = true }
           let prototype = vm.heap.objects[id].prototype
           let cache = Cache { shape, slot, holder: if holder.to_u64() == id && !unique { 0 } else { holder }, kind: vm.heap.objects[id].kind, epoch: vm.heap.epoch, prototype }
-          vm.caches[pc] = cache
+          keep_cache(mut vm, pc, cache)
           vm.stubs[stub_index(shape, key)] = Stub { key, cache }
         }
         return vm.heap.slot_of(holder.to_u64(), slot.to_u64())
@@ -1176,7 +1181,7 @@ priv fn set_cached(mut vm: Vm, object: Value, key: Key, value: Value, strict: bo
     let place = stub_index(shape ^ 0x155, key)
     let stub = vm.stubs[place]
     if stub.key == key && stub.cache.shape == shape && stub.cache.holder == LEXICAL && fits(vm, id, stub.cache) && vm.heap.objects[id].extensible && !vm.heap.objects[id].watched {
-      vm.caches[pc] = stub.cache
+      keep_cache(mut vm, pc, stub.cache)
       vm.heap.objects[id].shape = stub.cache.slot
       vm.heap.push_slot(id, value)
       return
@@ -1188,19 +1193,19 @@ priv fn set_cached(mut vm: Vm, object: Value, key: Key, value: Value, strict: bo
         if !unique || vm.heap.objects[id].unrest < MOST_UNREST {
           if unique { vm.heap.objects[id].watched = true }
           let cache = Cache { shape, slot, holder: if unique { object.id() } else { 0 }, epoch: vm.heap.epoch }
-          vm.caches[pc] = cache
+          keep_cache(mut vm, pc, cache)
           vm.stubs[place] = Stub { key, cache }
         }
         vm.heap.set_slot(id, slot.to_u64(), value)
         return
       }
     } else if vm.heap.objects[id].extensible && may_add(mut vm, id, key) {
-      vm.heap.define(object.id(), key, value, DEFAULT_FLAGS)
+      vm.heap.append(object.id(), key, value)
       let next = vm.heap.objects[id].shape
       if !vm.heap.shapes[next.to_u64()].unique {
         let prototype = vm.heap.objects[id].prototype
         let cache = Cache { shape, slot: next, holder: LEXICAL, kind: vm.heap.objects[id].kind, epoch: vm.heap.epoch, prototype }
-        vm.caches[pc] = cache
+        keep_cache(mut vm, pc, cache)
         vm.stubs[place] = Stub { key, cache }
       }
       return

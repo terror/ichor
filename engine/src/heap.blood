@@ -118,6 +118,8 @@ pub struct Heap {
   priv free_bigints: Vec<u32> = []
   priv big_names: Map<str, u32>
   pub epoch: u64 = 1
+  pub tracks: bool = false
+  pub disturbed: Vec<u32> = []
 }
 
 @derive(Copy)
@@ -206,6 +208,7 @@ pub fn Heap.touch(mut heap: Heap, id: u64) {
   if heap.objects[id].watched {
     heap.objects[id].watched = false
     heap.epoch += 1
+    if heap.tracks { heap.disturbed.push(id.to_u32()) }
     if heap.objects[id].unrest < MOST_UNREST && heap.shapes[heap.objects[id].shape.to_u64()].unique { heap.objects[id].unrest += 1 }
   }
 }
@@ -585,6 +588,19 @@ pub fn Heap.unmap(mut heap: Heap, object: u32, key: Key) {
   }
   let slot = heap.shapes[heap.objects[id].shape.to_u64()].find(key)
   if slot != NOT_FOUND { heap.set_slot(id, slot.to_u64(), heap.unwrap(heap.slot_of(id, slot.to_u64()))) }
+}
+
+pub fn Heap.append(mut heap: Heap, object: u32, key: Key, value: Value) {
+  let id = object.to_u64()
+  heap.settle(id)
+  let shape = heap.objects[id].shape
+  if heap.shapes[shape.to_u64()].properties.len() >= NAMED_LIMIT {
+    heap.define(object, key, value, DEFAULT_FLAGS)
+    return
+  }
+  heap.objects[id].shape = heap.extend_shape(shape, key, DEFAULT_FLAGS)
+  heap.push_slot(id, value)
+  heap.touch(id)
 }
 
 pub fn Heap.define(mut heap: Heap, object: u32, key: Key, value: Value, flags: u8) {

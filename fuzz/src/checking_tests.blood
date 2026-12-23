@@ -2,7 +2,15 @@ namespace ichor.fuzz
 
 test "programs agree in every mode" {
   provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native } {
-    assert compare("let foo = 0; for (let i = 0; i < 100; i++) foo += i; console.log(foo)") is .None
+    let cases: [str; 6] = [
+      "let foo = 0; for (let i = 0; i < 100; i++) foo += i; console.log(foo)",
+      "function Foo() { this.a = 1 } Foo.prototype.bar = function () { return this.a }; const run = (foo) => { let baz = 0; for (let i = 0; i < 3000; i++) baz += foo.bar(); return baz }; for (let i = 0; i < 20; i++) { console.log(run(new Foo())); if (i % 5 === 4) Foo.prototype.bar = () => i; if (i === 12) { delete Foo.prototype.bar; Object.prototype.bar = () => 7 } }",
+      "function Foo() { this.a = 1 } Foo.prototype.b = 2; const all = Array.from({ length: 20 }, () => new Foo()); const run = (foo) => { let bar = 0; for (let i = 0; i < 3000; i++) bar += foo.a + foo.b; return bar }; for (let i = 0; i < 20; i++) { if (i === 9) Object.setPrototypeOf(all[i], { b: 5 }); if (i === 14) all[i].b = 6; if (i === 17) Object.defineProperty(all[i], 'a', { get: () => 8 }); console.log(run(all[i])) }",
+      "function Foo() { this.a = 1 } const run = () => { let bar = 0; for (let i = 0; i < 3000; i++) { const foo = new Foo(); if (foo.b === undefined) foo.b = i; bar += foo.b } return bar }; for (let i = 0; i < 20; i++) { console.log(run()); if (i === 9) Foo.prototype.b = 1; if (i === 14) Object.defineProperty(Foo.prototype, 'b', { set() {}, get: () => undefined, configurable: true }) }",
+      "const Foo = new Function(Array.from({ length: 600 }, (_, i) => 'this.a' + i + ' = ' + i).join(';')); const run = (foo) => { let bar = 0; for (let i = 0; i < 3000; i++) bar += foo.a3 + foo.a500 + foo.a599; return bar }; for (let i = 0; i < 12; i++) { const foo = new Foo(); if (i === 8) delete foo.a3; if (i === 9) foo.b = 1; console.log(run(foo), Object.keys(foo).length) }",
+      "const run = (foo) => { let bar = 0; for (let i = 0; i < 2000; i++) bar += foo.a; return bar }; for (let i = 0; i < 40; i++) console.log(run(i % 7 === 0 ? { b: 0, a: 1.5 } : i % 5 === 0 ? { c: 0, a: 2 } : i > 30 ? { ['d' + i]: 0, a: '1' }.a.length ? { a: 3, e: 1 } : 0 : { a: 1 }))",
+    ]
+    for source in cases { assert compare(source) is .None }
     assert run_program(write_program(1), .Interpreted) is .Some(_)
   } }
 }

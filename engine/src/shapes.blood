@@ -23,6 +23,7 @@ pub struct Shape {
   pub properties: Vec<Property>
   priv table: Map<Key, u32>
   pub unique: bool
+  pub home: u32 = NOT_FOUND
 }
 
 @derive(Copy, Eq, Hash)
@@ -36,6 +37,7 @@ priv const KEY_SYMBOL: u64 = 1
 priv const KEY_INDEX: u64 = 2
 priv const LINEAR_LIMIT: u64 = 8
 priv const SHARED_LIMIT: u64 = 64
+priv const NAMED_LIMIT: u64 = 512
 priv const ROOTED: u64 = 1 << 32
 priv const ROOT_USES: u64 = 8
 
@@ -86,6 +88,7 @@ pub fn Heap.extend_shape(mut heap: Heap, shape: u32, key: Key, flags: u8) -> u32
   let next = heap.shapes.len().to_u32()
   heap.allocated += 64 + properties.len() * 16
   heap.shapes.push(new_shape(move properties, false))
+  heap.shapes[next.to_u64()].home = heap.shapes[id].home
   heap.transitions.insert(transition, next)
   next
 }
@@ -102,6 +105,7 @@ pub fn Heap.root_shape(mut heap: Heap, prototype: Value) -> u32 {
   let shape = heap.shapes.len()
   heap.allocated += 64
   heap.shapes.push(new_shape([], false))
+  heap.shapes[shape].home = id.to_u32()
   heap.objects[id].data = ROOTED | shape
   shape.to_u32()
 }

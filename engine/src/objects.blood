@@ -515,6 +515,7 @@ priv fn raw_set_prototype(mut vm: Vm, object: Value, prototype: Value) -> bool {
     if is_proxy(vm, current.id()) { break }
     current = vm.heap.objects[current.id().to_u64()].prototype
   }
+  if vm.heap.shapes[vm.heap.objects[id].shape.to_u64()].home != NOT_FOUND { let _ = vm.heap.own_shape(object.id()) }
   vm.heap.record(id)
   vm.heap.objects[id].prototype = prototype
   vm.heap.touch(id)

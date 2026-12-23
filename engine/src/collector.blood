@@ -531,7 +531,10 @@ priv fn free_object(mut vm: Vm, i: u64) -> u64 {
     vm.heap.shapes[shape.to_u64()] = new_shape([], true)
     vm.heap.free_shapes.push(shape)
   }
-  if vm.heap.objects[i].watched { vm.heap.epoch += 1 }
+  if vm.heap.objects[i].watched {
+    vm.heap.epoch += 1
+    if vm.heap.tracks { vm.heap.disturbed.push(i.to_u32()) }
+  }
   vm.heap.drop_slots(i)
   vm.heap.drop_elements(i)
   vm.heap.objects[i] = Object { kind: .Free }
