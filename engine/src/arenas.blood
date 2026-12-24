@@ -16,7 +16,7 @@ pub struct Arena {
   pub next: u64 = 0
   pub end: u64 = 0
   first: u64 = 0
-  lent: Run = Run {}
+  lent: Vec<Run> = []
   vacant: Vec<u64> = []
   cursor: u64 = 0
   taken: Vec<Run> = []
@@ -75,19 +75,29 @@ pub fn Arena.open(mut a: Arena, run: Run) {
   a.end = run.end
 }
 
-pub fn Arena.lend(mut a: Arena, run: Run) {
-  if a.lent.len() > 0 { a.taken.push(a.lent) }
-  a.lent = run
+pub fn Arena.lend(mut a: Arena, run: Run, mut ids: [u32]) -> u64 {
+  let count = std.num.min(run.len(), ids.len())
+  for i in 0..count { ids[i] = (run.start + i).to_u32() }
+  a.lent.push(Run { start: run.start, end: run.start + count })
+  a.vacate(Run { start: run.start + count, end: run.end })
+  count
+}
+
+pub fn Arena.settle(mut a: Arena, unused: u64) {
+  let left = unused
+  for run in std.mem.take(mut a.lent) {
+    let start = std.num.min(run.start + left, run.end)
+    left -= start - run.start
+    a.vacate(Run { start: run.start, end: start })
+    if start < run.end { a.taken.push(Run { start, end: run.end }) }
+  }
 }
 
 pub fn Arena.close(mut a: Arena, unused: u64) {
   let left = Run { start: a.next, end: a.end }
   a.open(Run {})
   a.vacate(left)
-  let left = Run { start: a.lent.start, end: a.lent.start + unused }
-  a.lent.start = left.end
-  a.lend(Run {})
-  a.vacate(left)
+  a.settle(unused)
 }
 
 pub fn Arena.reclaim(mut a: Arena) -> u64 {

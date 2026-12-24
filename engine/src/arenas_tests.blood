@@ -14,9 +14,9 @@ test "ids around survivors are taken again" {
 test "only ids that were used are taken" {
   let arena = Arena {}
   let foo = arena.extend(0)
-  arena.lend(foo)
-  arena.close(1000)
-  assert arena.keep_all() == [Run { start: 1000, end: 1024 }]
-  assert arena.take(2000) == Run { start: 0, end: 960 }
-  assert arena.take(2000) == Run { start: 960, end: 1000 }
+  let ids: Vec<u32> = Vec.filled(4, 0)
+  assert arena.lend(foo, mut ids[..]) == 4 && ids == [0, 1, 2, 3]
+  arena.close(3)
+  assert arena.keep_all() == [Run { start: 3, end: 4 }]
+  assert [arena.take(2000), arena.take(2000)] == [Run { start: 0, end: 3 }, Run { start: 4, end: 1024 }]
 }

@@ -193,6 +193,10 @@ priv fn locate_tables(mut vm: Vm) needs { Machine } {
   vm.context.stubs = Machine.stubs_at(vm.stubs)
   vm.context.windows = Machine.windows_at(vm.windows)
   vm.context.spare = Machine.words_at(vm.spare)
+  vm.context.objects_start = vm.context.spare + OBJECTS_START * 4
+  vm.context.cells_start = vm.context.spare + CELLS_START * 4
+  vm.context.strings_start = vm.context.spare + STRINGS_START * 4
+  vm.context.closures_start = vm.context.spare + CLOSURES_START * 4
 }
 
 priv fn close_windows(mut vm: Vm) {
@@ -212,35 +216,47 @@ priv fn drain_marks(mut vm: Vm) {
 }
 
 priv fn restock(mut vm: Vm) {
-  if vm.spare.is_empty() { vm.spare = Vec.filled((MOST_MARKS * 2).to_u64(), 0) }
+  if vm.spare.is_empty() { vm.spare = Vec.filled(SPARE_WORDS, 0) }
   let most = if vm.stress { LONGEST_RUN / 64 } else { LONGEST_RUN }
   if vm.context.spare_objects == 0 {
-    let run = vm.heap.find_objects(most)
-    vm.heap.object_ids.lend(run)
-    vm.heap.allocated += run.len() * OBJECT_SIZE
-    vm.context.first_object = run.start
-    vm.context.spare_objects = run.len()
+    vm.heap.object_ids.settle(0)
+    let count: u64 = 0
+    while count < most {
+      let run = vm.heap.find_objects(most - count)
+      count += vm.heap.object_ids.lend(run, mut vm.spare[OBJECTS_START + count..OBJECTS_START + most])
+    }
+    vm.heap.allocated += count * OBJECT_SIZE
+    vm.context.spare_objects = count
   }
   if vm.context.spare_cells == 0 {
-    let run = vm.heap.find_cells(most)
-    vm.heap.cell_ids.lend(run)
-    vm.heap.allocated += run.len() * CELL_SIZE
-    vm.context.first_cell = run.start
-    vm.context.spare_cells = run.len()
+    vm.heap.cell_ids.settle(0)
+    let count: u64 = 0
+    while count < most {
+      let run = vm.heap.find_cells(most - count)
+      count += vm.heap.cell_ids.lend(run, mut vm.spare[CELLS_START + count..CELLS_START + most])
+    }
+    vm.heap.allocated += count * CELL_SIZE
+    vm.context.spare_cells = count
   }
   if vm.context.spare_strings == 0 {
-    let run = vm.heap.find_strings(most)
-    vm.heap.string_ids.lend(run)
-    vm.heap.allocated += run.len() * TEXT_SIZE
-    vm.context.first_string = run.start
-    vm.context.spare_strings = run.len()
+    vm.heap.string_ids.settle(0)
+    let count: u64 = 0
+    while count < most {
+      let run = vm.heap.find_strings(most - count)
+      count += vm.heap.string_ids.lend(run, mut vm.spare[STRINGS_START + count..STRINGS_START + most])
+    }
+    vm.heap.allocated += count * TEXT_SIZE
+    vm.context.spare_strings = count
   }
   if vm.context.spare_closures == 0 {
-    let run = find_closures(mut vm, most)
-    vm.closure_ids.lend(run)
-    vm.heap.allocated += run.len() * CLOSURE_SIZE
-    vm.context.first_closure = run.start
-    vm.context.spare_closures = run.len()
+    vm.closure_ids.settle(0)
+    let count: u64 = 0
+    while count < most {
+      let run = find_closures(mut vm, most - count)
+      count += vm.closure_ids.lend(run, mut vm.spare[CLOSURES_START + count..CLOSURES_START + most])
+    }
+    vm.heap.allocated += count * CLOSURE_SIZE
+    vm.context.spare_closures = count
   }
   if vm.context.spare_slots < SLOTS_AT_ONCE.to_u64() {
     let run = vm.heap.lend_slots(if vm.stress { SLOTS_AT_ONCE.to_u64() * 2 } else { LONGEST_RUN })

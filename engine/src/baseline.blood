@@ -119,6 +119,11 @@ priv const POOLS: u32 = 5
 priv const SLOTS_AT_ONCE: u32 = 256
 priv const LARGEST_SPARE: u32 = 6
 priv const MOST_MARKS: u32 = 1024
+priv const OBJECTS_START: u64 = 2048
+priv const CELLS_START: u64 = 3072
+priv const STRINGS_START: u64 = 4096
+priv const CLOSURES_START: u64 = 5120
+priv const SPARE_WORDS: u64 = 6144
 priv const SMALL_LIST: u32 = 128
 priv const LARGEST_GAP: u32 = 64
 priv const LONGEST_TEXT_SHIFT: u32 = 24
@@ -289,11 +294,11 @@ pub struct Context {
   spare_slots: u64 = 0
   spare_strings: u64 = 0
   spare_closures: u64 = 0
-  first_object: u64 = 0
-  first_cell: u64 = 0
+  objects_start: u64 = 0
+  cells_start: u64 = 0
   first_slot: u64 = 0
-  first_string: u64 = 0
-  first_closure: u64 = 0
+  strings_start: u64 = 0
+  closures_start: u64 = 0
   decimals: u64 = 0
   spills: [u64; 256] = [0; 256]
 }
@@ -2158,7 +2163,7 @@ pub fn Builder.take_spare(mut m: Builder, target: u32, pool: u32) {
   m.a.immediate(LOAD, 17, CONTEXT, place + POOLS)
   m.a.immediate(0xd100_0000, 8, 8, 1)
   m.a.immediate(STORE, 8, CONTEXT, place)
-  m.a.three(ADD, target, 17, 8)
+  m.a.three(LOAD_WORD_INDEXED, target, 17, 8)
 }
 
 pub fn Builder.take_block(mut m: Builder, target: u32, class: u32) {
