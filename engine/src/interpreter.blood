@@ -1145,14 +1145,7 @@ priv fn keep_access(mut vm: Vm, pc: u64, id: u64, callee: Value) {
   let shape = vm.heap.objects[id].shape
   if !vm.compiles || vm.heap.shapes[shape.to_u64()].unique { return }
   prepare_sights(mut vm)
-  let known = vm.callees.get(pc.to_u32()) ?? HOLE
-  if known == HOLE {
-    vm.callees.insert(pc.to_u32(), callee)
-    vm.roots.push(callee)
-  } else if known != callee {
-    vm.sights[pc].site = SITE_MIXED
-    return
-  }
+  if !keep_callee(mut vm, pc, callee, 1) { return }
   keep_variant(mut vm, pc, Cache { shape, holder: ACCESS, kind: vm.heap.objects[id].kind, prototype: vm.heap.objects[id].prototype })
 }
 

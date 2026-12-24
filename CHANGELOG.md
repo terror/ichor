@@ -7,6 +7,9 @@
 - Compile hot functions through a new optimizing compiler, which assigns
   registers across whole functions
 - Call getters and setters directly from compiled code, and inline small ones
+- Inline calls that reach up to four different functions
+- Give every object from a constructor the same hidden class from the first one
+  on
 - Allocate young objects from a nursery, so that those that die young cost
   nothing to free
 

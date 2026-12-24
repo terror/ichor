@@ -84,6 +84,8 @@ priv struct Scope {
   given: u16 = 0
   amount: u16 = 0
   result: u16 = 0
+  sibling: u32 = NOWHERE
+  open: bool = false
   class: u32 = 0
   shape: u32 = 0
   depth: u32 = 0
@@ -99,6 +101,7 @@ pub struct Optimizer {
   scope_of: Vec<u32> = []
   places: Vec<u64> = []
   entered: Vec<u32> = []
+  several: bool = false
   known: Vec<u32> = []
   fixed: Vec<u64> = []
   outs: Vec<u64> = []
@@ -206,10 +209,24 @@ pub fn Builder.live_ahead(m: Builder, pc: u64, place: u64) -> u64 {
   count + (m.live[row + place / 64] & ((1u64 << place % 64) - 1)).popcount()
 }
 
+pub fn Optimizer.inner_scopes(o: Optimizer, at: u64) -> Vec<u64> {
+  let result: Vec<u64> = []
+  let scope = o.entered[at]
+  while scope != NOWHERE {
+    result.push(scope.to_u64())
+    scope = o.scopes[scope.to_u64()].sibling
+  }
+  result
+}
+
 pub fn Optimizer.successors(o: Optimizer, pc: u64) -> Vec<u64> {
   let i = o.at(pc)
   let scope = o.scope_of[pc - o.m.first].to_u64()
-  if o.entered[pc - o.m.first] != NOWHERE { return [o.scopes[o.entered[pc - o.m.first].to_u64()].start] }
+  if o.entered[pc - o.m.first] != NOWHERE {
+    let result: Vec<u64> = if o.scopes[o.entered[pc - o.m.first].to_u64()].open { [pc + 1] } else { [] }
+    for inner in o.inner_scopes(pc - o.m.first) { result.push(o.scopes[inner].start) }
+    return result
+  }
   if scope > 0 && i.op == .Return { return [o.scopes[scope].call + 1] }
   if is_final(i.op) { return [] }
   if i.op == .Jump { return [i.target()] }
@@ -250,8 +267,11 @@ pub fn Optimizer.find_live(mut o: Optimizer, program: Program) {
       }
       let scope = o.scope_of[at].to_u64()
       if o.entered[at] != NOWHERE {
-        let inner: view Scope = o.scopes[o.entered[at].to_u64()]
-        for place in inner.offset..inner.offset + inner.registers { set[place / 64] &= ~(1u64 << place % 64) }
+        for index in o.inner_scopes(at) {
+          let inner: view Scope = o.scopes[index]
+          if inner.open { set[inner.result.to_u64() / 64] &= ~(1u64 << inner.result.to_u64() % 64) }
+          for place in inner.offset..inner.offset + inner.registers { set[place / 64] &= ~(1u64 << place % 64) }
+        }
       } else if scope > 0 && i.op == .Return {
         let place = o.scopes[scope].result.to_u64()
         set[place / 64] &= ~(1u64 << place % 64)
@@ -289,7 +309,7 @@ pub fn Optimizer.find_blocks(mut o: Optimizer) {
     let i = o.instructions[at]
     if o.entered[at] != NOWHERE {
       leaders[at + 1] |= 1
-      leaders[o.scopes[o.entered[at].to_u64()].start - first] |= 1
+      for inner in o.inner_scopes(at) { leaders[o.scopes[inner].start - first] |= 1 }
     }
     if relocates(i.op) || is_final(i.op) || is_test(i.op) {
       leaders[at + 1] |= 1
@@ -337,11 +357,11 @@ pub fn Optimizer.assign_homes(mut o: Optimizer) {
     if target > at { continue }
     for k in target..at + 1 { depths[k] = std.num.min(depths[k] + 1, 6) }
   }
-  for scope in o.scopes {
-    if scope.depth == 0 { continue }
+  for index in 1..o.scopes.len() {
+    let scope: view Scope = o.scopes[index]
     let start = scope.start - o.m.first
     for at in start..count {
-      if o.scope_of[at] == o.entered[scope.call - o.m.first] { depths[at] = depths[scope.call - o.m.first] }
+      if o.scope_of[at].to_u64() == index { depths[at] = depths[scope.call - o.m.first] }
     }
   }
   let whole: Vec<u64> = Vec.filled(registers, 0)
@@ -1720,7 +1740,7 @@ pub fn Optimizer.generate(mut o: Optimizer, program: Program) {
 
 priv fn placed(a: ichor.jit.Assembler, entries: Vec<Entry>) -> Vec<Entry> { Vec.from_fn(entries.len(), |i| Entry { pc: entries[i].pc, offset: a.place(entries[i].offset) }) }
 
-priv fn analyze(mut vm: Vm, code: u64, origin: u64, platform: ichor.jit.Platform) -> Option<Optimizer> {
+priv fn analyze(mut vm: Vm, code: u64, origin: u64, platform: ichor.jit.Platform, several: bool) -> Option<Optimizer> {
   let source = vm.program.codes[code].clone()
   let first = source.entry.to_u64()
   let end = first + source.size.to_u64()
@@ -1739,6 +1759,7 @@ priv fn analyze(mut vm: Vm, code: u64, origin: u64, platform: ichor.jit.Platform
     scope_of: Vec.filled(count, 0),
     places: Vec.from_fn(count, |at| first + at),
     entered: Vec.filled(count, NOWHERE),
+    several,
     epoch: vm.heap.epoch,
     end,
     instructions: vm.program.instructions[first..end].to_vec(),
@@ -1774,10 +1795,10 @@ pub fn Optimizer.reach_heads(mut o: Optimizer) {
 }
 
 priv fn optimize(mut vm: Vm, code: u64, origin: u64, platform: ichor.jit.Platform) -> Option<Optimized> {
-  if analyze(mut vm, code, origin, platform) is .Some(o) {
+  if analyze(mut vm, code, origin, platform, true) is .Some(o) {
     if compile_graph(move o, vm.program) is .Some(optimized) { return .Some(optimized) }
   }
-  let o = analyze(mut vm, code, origin, platform) ?? return .None
+  let o = analyze(mut vm, code, origin, platform, false) ?? return .None
   o.assign_homes()
   o.reach_heads()
   for _ in 0..24 {
@@ -1808,7 +1829,8 @@ priv fn variants_at(mut vm: Vm, keys: u64, pc: u64, mut depends: Vec<u32>) -> Ve
   if i.op != .GetProperty && i.op != .SetProperty { return [] }
   let key = vm.program.keys[keys + (if i.op == .GetProperty { i.c } else { i.b }).to_u64()]
   let known: Vec<Cache> = if vm.variants.get_view(pc.to_u32()) is .Some(variants) { Vec.from_fn(variants.len(), |k| variants[k]) } else { [] }
-  let callee = vm.callees.get(pc.to_u32()) ?? UNDEFINED
+  let callees = callees_at(vm, pc)
+  let callee = if callees.is_empty() { UNDEFINED } else { callees[0] }
   let result: Vec<Cache> = []
   for cache in known {
     if refresh(mut vm, key, cache, i.op == .SetProperty, callee, mut depends) is .Some(cache) { result.push(cache) }
@@ -1913,66 +1935,83 @@ pub fn Optimizer.expand(mut o: Optimizer, mut vm: Vm) {
     at += 1
     let accesses = (i.op == .GetProperty || i.op == .SetProperty) && gives_access(o.variants[here])
     if i.op != .Call && i.op != .New && !accesses || o.sights[here].site == SITE_MIXED || o.sights[here].result & SEEN == 0 || o.scopes[outer].depth >= DEEPEST_INLINE { continue }
-    let constructs = i.op == .New
-    let callee = vm.callees.get(place.to_u32()) ?? UNDEFINED
-    if !may_enter(vm, callee, constructs) { continue }
-    let code = vm.closures[vm.heap.objects[callee.id().to_u64()].data].code.to_u64()
-    let source: view Code = vm.program.codes[code]
-    let size = source.size.to_u64()
-    if o.instructions.len() + size > room || o.total + source.registers.to_u64() > MOST_REGISTERS.to_u64() { continue }
-    let repeated = false
-    let current = outer
-    while true {
-      if o.scopes[current].code == code { repeated = true }
-      if current == 0 { break }
-      current = o.scopes[current].parent.to_u64()
-    }
+    let callees = callees_at(vm, place)
+    if callees.len() > 1 && !o.several { continue }
     let guarded = false
     for handler in vm.program.codes[o.scopes[outer].code].handlers {
       if place >= handler.start.to_u64() && place < handler.end.to_u64() { guarded = true }
     }
-    if repeated || guarded { continue }
-    let offset = o.scopes[outer].offset + o.scopes[outer].registers
-    let entry = source.entry.to_u64()
-    let start = o.m.first + o.instructions.len()
-    let (receiver, given, amount, result) = match i.op {
-      .GetProperty => (i.b, i.b, 0u16, i.a)
-      .SetProperty => (i.a, i.c, 1u16, offset.to_u16())
-      _ => (i.b + 1, i.b + 2, i.c, i.a)
+    if guarded { continue }
+    let last = NOWHERE
+    let open = false
+    for callee in callees {
+      if o.enclose(mut vm, here, callee, room) is .Some(scope) {
+        if last == NOWHERE { o.entered[here] = scope } else { o.scopes[last.to_u64()].sibling = scope }
+        last = scope
+      } else { open = true }
     }
-    let scope = o.scopes.len().to_u32()
-    o.scopes.push(Scope {
-      code,
-      keys: source.keys.to_u64(),
-      offset,
-      start,
-      entry,
-      parent: outer.to_u32(),
-      call: o.m.first + here,
-      callee,
-      constructs,
-      coerces: !accesses && !source.strict && source.kind != .Arrow,
-      accesses,
-      receiver,
-      given,
-      amount,
-      result,
-      class: room_class(source.room),
-      shape: vm.heap.objects[callee.id().to_u64()].shape,
-      depth: o.scopes[outer].depth + 1,
-      registers: source.registers.to_u64(),
-      parameters: source.parameters.to_u64(),
-      addresses: if code < vm.originals.len() { vm.originals[code].clone() } else { [] },
-    })
-    o.entered[here] = scope
-    o.total = std.num.max(o.total, offset + source.registers.to_u64())
-    for pc in entry..entry + size {
-      o.instructions.push(relocate(vm.program.instructions[pc], offset.to_u16(), start.wrapping_sub(entry)))
-      o.sights.push(vm.sights[pc])
-      o.variants.push(variants_at(mut vm, vm.program.codes[code].keys.to_u64(), pc, mut o.depends))
-      o.places.push(pc)
-      o.scope_of.push(scope)
-      o.entered.push(NOWHERE)
-    }
+    if last != NOWHERE { o.scopes[o.entered[here].to_u64()].open = open }
   }
+}
+
+priv fn callees_at(vm: Vm, pc: u64) -> Vec<Value> { if vm.callees.get_view(pc.to_u32()) is .Some(known) { Vec.from_fn(known.len(), |k| known[k]) } else { [] } }
+
+pub fn Optimizer.enclose(mut o: Optimizer, mut vm: Vm, here: u64, callee: Value, room: u64) -> Option<u32> {
+  let i = o.instructions[here]
+  let outer = o.scope_of[here].to_u64()
+  let constructs = i.op == .New
+  let accesses = i.op != .Call && i.op != .New
+  if !may_enter(vm, callee, constructs) { return .None }
+  let code = vm.closures[vm.heap.objects[callee.id().to_u64()].data].code.to_u64()
+  let source: view Code = vm.program.codes[code]
+  let size = source.size.to_u64()
+  if o.instructions.len() + size > room || o.total + source.registers.to_u64() > MOST_REGISTERS.to_u64() { return .None }
+  let current = outer
+  while true {
+    if o.scopes[current].code == code { return .None }
+    if current == 0 { break }
+    current = o.scopes[current].parent.to_u64()
+  }
+  let offset = o.scopes[outer].offset + o.scopes[outer].registers
+  let entry = source.entry.to_u64()
+  let start = o.m.first + o.instructions.len()
+  let (receiver, given, amount, result) = match i.op {
+    .GetProperty => (i.b, i.b, 0u16, i.a)
+    .SetProperty => (i.a, i.c, 1u16, offset.to_u16())
+    _ => (i.b + 1, i.b + 2, i.c, i.a)
+  }
+  let scope = o.scopes.len().to_u32()
+  o.scopes.push(Scope {
+    code,
+    keys: source.keys.to_u64(),
+    offset,
+    start,
+    entry,
+    parent: outer.to_u32(),
+    call: o.m.first + here,
+    callee,
+    constructs,
+    coerces: !accesses && !source.strict && source.kind != .Arrow,
+    accesses,
+    receiver,
+    given,
+    amount,
+    result,
+    class: room_class(source.room),
+    shape: vm.heap.objects[callee.id().to_u64()].shape,
+    depth: o.scopes[outer].depth + 1,
+    registers: source.registers.to_u64(),
+    parameters: source.parameters.to_u64(),
+    addresses: if code < vm.originals.len() { vm.originals[code].clone() } else { [] },
+  })
+  o.total = std.num.max(o.total, offset + source.registers.to_u64())
+  for pc in entry..entry + size {
+    o.instructions.push(relocate(vm.program.instructions[pc], offset.to_u16(), start.wrapping_sub(entry)))
+    o.sights.push(vm.sights[pc])
+    o.variants.push(variants_at(mut vm, vm.program.codes[code].keys.to_u64(), pc, mut o.depends))
+    o.places.push(pc)
+    o.scope_of.push(scope)
+    o.entered.push(NOWHERE)
+  }
+  .Some(scope)
 }

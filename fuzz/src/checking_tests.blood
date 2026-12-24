@@ -19,6 +19,14 @@ test "accessors agree in every mode" {
   } }
 }
 
+test "calls agree in every mode" {
+  provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native } {
+    agree([
+      "const all = [function (bar) { return this.a + bar }, function () { return typeof this }, (bar) => bar * 2, function (bar) { 'use strict'; if (bar === 390) throw 'baz'; return this }, Math.abs, () => 1.5, function () { return arguments.length }]; const foo = { a: 1 }; const run = (count) => { let bar = ''; for (let i = 0; i < 400; i++) { const call = all[i % count]; foo.b = call; const baz = foo.b(i); const bob = i % count === 3 ? 0 : call(i); if (i > 380) bar += String(baz) + bob } return bar }; for (let i = 0; i < 28; i++) { try { console.log(run(1 + (i >> 2))) } catch (baz) { console.log(baz) } }",
+    ])
+  } }
+}
+
 test "prototypes agree in every mode" {
   provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native } {
     agree([

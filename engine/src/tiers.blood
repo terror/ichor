@@ -12,6 +12,7 @@ priv const GLANCE: u32 = 300
 priv const MOST_ATTEMPTS: u32 = 40
 priv const MOST_UPSETS: u32 = 20
 priv const MOST_VARIANTS: u64 = 4
+priv const MOST_CALLEES: u64 = 4
 
 @derive(Copy)
 priv struct Patch {
@@ -42,6 +43,23 @@ priv fn site_of(vm: Vm, value: Value, access: bool) -> u8 {
   }
 }
 
+priv fn keep_callee(mut vm: Vm, pc: u64, callee: Value, most: u64) -> bool {
+  let count = if vm.callees.get_view(pc.to_u32()) is .Some(known) {
+    for value in known[..] { if value == callee { return true } }
+    known.len()
+  } else { 0 }
+  if count == most || !callee.is_object() {
+    vm.sights[pc].site = SITE_MIXED
+    return false
+  }
+  let known = vm.callees.remove(pc.to_u32()) ?? []
+  known.push(callee)
+  vm.callees.insert(pc.to_u32(), known)
+  vm.roots.push(callee)
+  if count > 0 { learn(mut vm, pc) }
+  true
+}
+
 priv fn note(mut vm: Vm) -> u64 {
   let index = vm.frames.len() - 1
   let pc = vm.frames.list[index].pc.to_u64()
@@ -55,13 +73,8 @@ priv fn note(mut vm: Vm) -> u64 {
     vm.heads.insert(pc.to_u32(), hints)
   }
   if i.op == .Call || i.op == .New {
-    let known = vm.callees.get(pc.to_u32()) ?? HOLE
-    if known != HOLE {
-      if known != vm.stack[b] { vm.sights[pc].site = SITE_MIXED }
-    } else if vm.stack[b].is_object() {
-      vm.callees.insert(pc.to_u32(), vm.stack[b])
-      vm.roots.push(vm.stack[b])
-    }
+    let callee = vm.stack[b]
+    let _ = keep_callee(mut vm, pc, callee, if i.op == .Call { MOST_CALLEES } else { 1 })
   }
   let subject = if i.op == .SetProperty { vm.stack[a] } else if i.op == .GetProperty { vm.stack[b] } else { UNDEFINED }
   vm.viewed = if subject.is_object() { vm.heap.objects[subject.id().to_u64()].shape } else { NOT_FOUND }

@@ -654,7 +654,37 @@ pub fn Composer.special(mut c: Composer, program: Program, i: Instruction) -> bo
   }
 }
 
-pub fn Composer.enter_scope(mut c: Composer, i: Instruction, scope: u64) {
+pub fn Composer.enter_scopes(mut c: Composer, i: Instruction, at: u64) {
+  let scopes = c.o.inner_scopes(at)
+  let open = c.o.scopes[scopes[0]].open
+  for k in 0..scopes.len() {
+    if !open && k + 1 == scopes.len() {
+      c.enter_scope(i, scopes[k], true)
+      return
+    }
+    let callee = c.boxed(i.b)
+    let wanted = c.fixed(c.o.scopes[scopes[k]].callee.bits, IN_FRAME)
+    let yes = c.g.open()
+    let no = c.g.open()
+    let _ = c.add(.Branch, test_of(TEST_LONG, .Equal), callee, wanted, ichor.jit.NONE, IN_FRAME)
+    c.g.connect(c.here, yes)
+    c.g.connect(c.here, no)
+    c.here = yes
+    c.enter_scope(i, scopes[k], false)
+    c.here = no
+  }
+  c.abandon()
+}
+
+pub fn Composer.abandon(mut c: Composer) {
+  let outer = c.o.scope_of[c.o.m.pc - c.o.m.first].to_u64()
+  c.leave(if outer == 0 { LEAVE_GENERAL } else { LEAVE_SCOPE }, false)
+  while c.o.scopes[outer].depth > 1 { outer = c.o.scopes[outer].parent.to_u64() }
+  let call = if outer == 0 { c.o.m.pc } else { c.o.scopes[outer].call }
+  if !c.outs.contains(call) { c.land(call) }
+}
+
+pub fn Composer.enter_scope(mut c: Composer, i: Instruction, scope: u64, guarded: bool) {
   let start = c.o.scopes[scope].start
   let base = c.o.scopes[scope].offset.to_u16()
   let receiver = c.o.scopes[scope].receiver
@@ -666,7 +696,7 @@ pub fn Composer.enter_scope(mut c: Composer, i: Instruction, scope: u64) {
     let object = c.object(receiver)
     let known = c.o.variants[c.o.m.pc - c.o.m.first].clone()
     if known.len() == 1 { c.require_fit(object, known[0]) } else { let _ = c.act(DO_CHECK_VARIANTS, object, ichor.jit.NONE, false, IN_FRAME) }
-  } else {
+  } else if guarded {
     let callee = c.boxed(i.b)
     let wanted = c.fixed(c.o.scopes[scope].callee.bits, IN_FRAME)
     c.guard(test_of(TEST_LONG, .Equal), callee, wanted)
@@ -783,7 +813,7 @@ pub fn Composer.step(mut c: Composer, program: Program) -> bool {
     return false
   }
   if c.o.entered[at] != NOWHERE && c.o.sight().site != SITE_MIXED {
-    c.enter_scope(i, c.o.entered[at].to_u64())
+    c.enter_scopes(i, at)
     return false
   }
   if scope > 0 && i.op == .Return {
@@ -797,11 +827,7 @@ pub fn Composer.step(mut c: Composer, program: Program) -> bool {
     return true
   }
   if scope > 0 {
-    let outer = scope
-    while c.o.scopes[outer].depth > 1 { outer = c.o.scopes[outer].parent.to_u64() }
-    let call = c.o.scopes[outer].call
-    c.leave(LEAVE_SCOPE, false)
-    if !c.outs.contains(call) { c.land(call) }
+    c.abandon()
     return false
   }
   c.leave(LEAVE_GENERAL, false)
