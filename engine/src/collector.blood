@@ -42,7 +42,13 @@ priv struct Scanned {
   symbols: u64 = 0
 }
 
+@inline(always)
 priv fn trace(mut vm: Vm, mut m: Marker, value: Value) {
+  if value.bits >> 48 >= TAG_STRING { mark_value(mut vm, mut m, value) }
+}
+
+@inline(never)
+priv fn mark_value(mut vm: Vm, mut m: Marker, value: Value) {
   let color = vm.heap.color
   if m.checking {
     if !value.is_object() && !value.is_string() && !value.is_bigint() && !value.is_cell() || !m.seen.insert(value.bits) { return }

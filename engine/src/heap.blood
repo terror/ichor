@@ -398,7 +398,7 @@ pub fn Heap.is_fresh(heap: Heap, start: u32) -> bool { heap.fresh[start.to_u64()
 
 pub fn Heap.move_block(mut heap: Heap, room: u8, start: u32, count: u32) -> u32 {
   let next = heap.take_settled(room)
-  for i in 0..count.to_u64() { heap.slots[next.to_u64() + i] = heap.slots[start.to_u64() + i] }
+  heap.slots.copy_within(next.to_u64(), start.to_u64(), count.to_u64())
   next
 }
 
