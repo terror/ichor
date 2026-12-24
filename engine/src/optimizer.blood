@@ -1826,7 +1826,7 @@ priv fn refresh(mut vm: Vm, key: Key, cache: Cache, stores: bool, callee: Value,
     if vm.heap.objects[holder].shape != cache.shape || slot == NOT_FOUND { return .None }
     let flags = vm.heap.shapes[shape].properties[slot.to_u64()].flags
     if flags & ACCESSOR != 0 || stores && flags & WRITABLE == 0 { return .None }
-    vm.heap.objects[holder].watched = true
+    vm.heap.watch(holder)
     depend(mut depends, cache.holder)
     return .Some(Cache { shape: cache.shape, slot, holder: cache.holder, kind: cache.kind, epoch: vm.heap.epoch, prototype: HOLE })
   }
@@ -1836,7 +1836,7 @@ priv fn refresh(mut vm: Vm, key: Key, cache: Cache, stores: bool, callee: Value,
   }
   let start = cache.prototype.id().to_u64()
   if vm.heap.objects[start].kind == .Free { return .None }
-  vm.heap.objects[start].watched = true
+  vm.heap.watch(start)
   let holder = find_holder(mut vm, start, key) ?? return .None
   let current = Value.object(start.to_u32())
   while current.is_object() {
