@@ -617,6 +617,7 @@ pub fn Heap.define(mut heap: Heap, object: u32, key: Key, value: Value, flags: u
   }
   if slot != NOT_FOUND {
     heap.set_flags(object, slot, flags)
+    if flags & ACCESSOR != 0 { heap.touch(id) }
     let old = heap.slot_of(id, slot.to_u64())
     if old.is_cell() && !value.is_cell() { heap.set_cell(old, value) } else { heap.set_slot(id, slot.to_u64(), value) }
     return

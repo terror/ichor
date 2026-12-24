@@ -473,7 +473,16 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
             }
           }
           let key = vm.program.keys[keys + i.c.to_u64()]
-          vm.stack[a] = get_cached(mut vm, object, key, pc - 1)?
+          let value = find_cached(mut vm, object, key, pc - 1)?
+          if value == HOLE {
+            vm.frames.list[index].pc = pc.to_u32()
+            let getter = vm.accessor
+            let top = vm.top
+            if enter_simple(mut vm, getter, object, top, 0, i.a) { break }
+            vm.stack[a] = invoke(mut vm, getter, object, [])?
+          } else {
+            vm.stack[a] = value
+          }
         }
         .GetIndex => {
           let object = vm.stack[b]
@@ -521,7 +530,13 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
             }
           }
           let key = vm.program.keys[keys + i.b.to_u64()]
-          set_cached(mut vm, object, key, vm.stack[c], strict || i.x == 1, pc - 1)?
+          let value = vm.stack[c]
+          if store_cached(mut vm, object, key, value, strict || i.x == 1, pc - 1)? { continue }
+          vm.frames.list[index].pc = pc.to_u32()
+          let setter = vm.accessor
+          let registers = vm.program.codes[code].registers
+          if registers < 0xffff && enter_simple(mut vm, setter, object, c, 1, registers.to_u16()) { break }
+          let _ = invoke(mut vm, setter, object, [value])?
         }
         .SetIndex => {
           let object = vm.stack[a]
@@ -1119,7 +1134,29 @@ priv fn keep_cache(mut vm: Vm, pc: u64, cache: Cache) {
   if vm.compiles { keep_variant(mut vm, pc, cache) }
 }
 
+priv fn keep_access(mut vm: Vm, pc: u64, id: u64, callee: Value) {
+  let shape = vm.heap.objects[id].shape
+  if !vm.compiles || vm.heap.shapes[shape.to_u64()].unique { return }
+  prepare_sights(mut vm)
+  let known = vm.callees.get(pc.to_u32()) ?? HOLE
+  if known == HOLE {
+    vm.callees.insert(pc.to_u32(), callee)
+    vm.roots.push(callee)
+  } else if known != callee {
+    vm.sights[pc].site = SITE_MIXED
+    return
+  }
+  keep_variant(mut vm, pc, Cache { shape, holder: ACCESS, kind: vm.heap.objects[id].kind, prototype: vm.heap.objects[id].prototype })
+}
+
 priv fn get_cached(mut vm: Vm, object: Value, key: Key, pc: u64) -> Value fails { Throw } {
+  let value = find_cached(mut vm, object, key, pc)?
+  if value != HOLE { return value }
+  let getter = vm.accessor
+  invoke(mut vm, getter, object, [])?
+}
+
+priv fn find_cached(mut vm: Vm, object: Value, key: Key, pc: u64) -> Value fails { Throw } {
   let source = if object.is_string() && key != vm.names.length && !key.is_index() { vm.realm.string } else { object }
   if source.is_object() {
     let id = source.id().to_u64()
@@ -1161,19 +1198,31 @@ priv fn get_cached(mut vm: Vm, object: Value, key: Key, pc: u64) -> Value fails 
       if vm.heap.objects[id].kind == .TypedArray && holder.to_u64() != id && !vm.heap.shapes[vm.heap.objects[id].shape.to_u64()].unique && is_length_getter(vm, vm.heap.slot_of(holder.to_u64(), slot.to_u64())) {
         vm.caches[pc] = Cache { shape: vm.heap.objects[id].shape, slot: 0, holder: VIEW, kind: .TypedArray, epoch: vm.heap.epoch, prototype: vm.heap.objects[id].prototype }
       }
+      let getter = vm.heap.slot_of(vm.heap.slot_of(holder.to_u64(), slot.to_u64()).id().to_u64(), 0)
+      if kind_of(vm, getter) == .Closure {
+        if object.is_object() && holder.to_u64() != id { keep_access(mut vm, pc, id, getter) }
+        vm.accessor = getter
+        return HOLE
+      }
     }
   }
   get(mut vm, object, key)?
 }
 
 priv fn set_cached(mut vm: Vm, object: Value, key: Key, value: Value, strict: bool, pc: u64) fails { Throw } {
+  if store_cached(mut vm, object, key, value, strict, pc)? { return }
+  let setter = vm.accessor
+  let _ = invoke(mut vm, setter, object, [value])?
+}
+
+priv fn store_cached(mut vm: Vm, object: Value, key: Key, value: Value, strict: bool, pc: u64) -> bool fails { Throw } {
   if object.is_object() {
     let id = object.id().to_u64()
     if vm.heap.objects[id].shape == vm.heap.lazy_shape {
       if key == vm.names.prototype {
         vm.heap.objects[id].shape = vm.heap.settled_shape
         vm.heap.set_slot(id, PROTOTYPE_SLOT.to_u64(), value)
-        return
+        return true
       }
       vm.heap.settle(id)
     }
@@ -1184,7 +1233,7 @@ priv fn set_cached(mut vm: Vm, object: Value, key: Key, value: Value, strict: bo
       keep_cache(mut vm, pc, stub.cache)
       vm.heap.objects[id].shape = stub.cache.slot
       vm.heap.push_slot(id, value)
-      return
+      return true
     }
     let slot = vm.heap.shapes[shape.to_u64()].find(key)
     if slot != NOT_FOUND {
@@ -1197,7 +1246,7 @@ priv fn set_cached(mut vm: Vm, object: Value, key: Key, value: Value, strict: bo
           vm.stubs[place] = Stub { key, cache }
         }
         vm.heap.set_slot(id, slot.to_u64(), value)
-        return
+        return true
       }
     } else if vm.heap.objects[id].extensible && may_add(mut vm, id, key) {
       vm.heap.append(object.id(), key, value)
@@ -1208,10 +1257,24 @@ priv fn set_cached(mut vm: Vm, object: Value, key: Key, value: Value, strict: bo
         keep_cache(mut vm, pc, cache)
         vm.stubs[place] = Stub { key, cache }
       }
-      return
+      return true
+    }
+    let holder = find_holder(mut vm, id, key) ?? 0
+    if holder != 0 {
+      let from = vm.heap.objects[holder.to_u64()].shape.to_u64()
+      let slot = vm.heap.shapes[from].find(key)
+      if vm.heap.shapes[from].properties[slot.to_u64()].flags & ACCESSOR != 0 {
+        let setter = vm.heap.slot_of(vm.heap.slot_of(holder.to_u64(), slot.to_u64()).id().to_u64(), 1)
+        if kind_of(vm, setter) == .Closure {
+          if holder.to_u64() != id { keep_access(mut vm, pc, id, setter) }
+          vm.accessor = setter
+          return false
+        }
+      }
     }
   }
   set(mut vm, object, key, value, strict)?
+  true
 }
 
 priv fn display_key(mut vm: Vm, value: Value) -> str {

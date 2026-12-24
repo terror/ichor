@@ -1,0 +1,858 @@
+namespace ichor
+
+priv const MOST_SPILLS: u32 = 256
+priv const CONTEXT_SPILLS: u32 = 64
+priv const SWAPPED: u32 = 17
+priv const STEPPED: u32 = 0x1100_0000
+
+@derive(Copy)
+priv struct Tail {
+  block: u64
+  step: u64
+}
+
+pub struct Emitter {
+  c: Composer
+  allocation: ichor.jit.Allocation
+  homes: Vec<u32>
+  reals: Vec<u32>
+  labels: Vec<ichor.jit.Label> = []
+  tails: Vec<Option<Tail>> = []
+  refusals: Vec<(ichor.jit.Label, u64)> = []
+  landings: Vec<Entry> = []
+  heads: Vec<Entry> = []
+  block: u64 = 0
+  step: u64 = 0
+}
+
+pub fn Emitter.is_real(e: Emitter, place: ichor.jit.Location) -> bool {
+  match place {
+    .Register(k) => k.to_u64() >= e.homes.len()
+    _ => false
+  }
+}
+
+pub fn Emitter.word(mut e: Emitter, from: ichor.jit.Location, spare: u32) -> u32 {
+  match from {
+    .Register(k) => e.homes[k.to_u64()]
+    .Literal(value) => {
+      e.c.o.m.a.load(spare, value)
+      spare
+    }
+    .Slot(k) => {
+      if k >= ichor.jit.HOME { e.c.o.m.a.immediate(LOAD, spare, FRAME, k - ichor.jit.HOME) } else { e.c.o.m.a.immediate(LOAD, spare, CONTEXT, CONTEXT_SPILLS + k) }
+      spare
+    }
+    .Scratch => SWAPPED
+    .Nowhere => {
+      e.c.o.m.a.load(spare, UNDEFINED.bits)
+      spare
+    }
+  }
+}
+
+pub fn Emitter.real(mut e: Emitter, from: ichor.jit.Location, spare: u32) -> u32 {
+  match from {
+    .Register(k) => e.reals[k.to_u64() - e.homes.len()]
+    _ => {
+      let bits = e.word(from, 8)
+      e.c.o.m.a.two(DOUBLE_FROM_BITS, spare, bits)
+      spare
+    }
+  }
+}
+
+pub fn Emitter.transfer(mut e: Emitter, target: u32, source: u32) {
+  if target != source { e.c.o.m.a.three(COMBINE, target, ichor.jit.ZERO, source) }
+}
+
+pub fn Emitter.target(e: Emitter, to: ichor.jit.Location, spare: u32) -> u32 {
+  match to {
+    .Register(k) => e.homes[k.to_u64()]
+    _ => spare
+  }
+}
+
+pub fn Emitter.real_target(e: Emitter, to: ichor.jit.Location, spare: u32) -> u32 {
+  match to {
+    .Register(k) => e.reals[k.to_u64() - e.homes.len()]
+    _ => spare
+  }
+}
+
+pub fn Emitter.keep(mut e: Emitter, to: ichor.jit.Location, register: u32) {
+  match to {
+    .Register(k) => e.transfer(e.homes[k.to_u64()], register)
+    .Slot(k) => if k < ichor.jit.HOME { e.c.o.m.a.immediate(STORE, register, CONTEXT, CONTEXT_SPILLS + k) }
+    .Scratch => e.transfer(SWAPPED, register)
+    .Nowhere | .Literal(_) => {}
+  }
+}
+
+pub fn Emitter.keep_real(mut e: Emitter, to: ichor.jit.Location, register: u32) {
+  match to {
+    .Register(k) => {
+      let home = e.reals[k.to_u64() - e.homes.len()]
+      if home != register { e.c.o.m.a.two(COPY_DOUBLE, home, register) }
+    }
+    .Nowhere | .Literal(_) => {}
+    _ => {
+      e.c.o.m.a.two(BITS_FROM_DOUBLE, 8, register)
+      e.keep(to, 8)
+    }
+  }
+}
+
+pub fn Emitter.move_value(mut e: Emitter, from: ichor.jit.Location, to: ichor.jit.Location) {
+  if e.is_real(from) {
+    let register = e.real(from, 0)
+    e.keep_real(to, register)
+  } else if e.is_real(to) {
+    let register = e.real(from, e.real_target(to, 0))
+    e.keep_real(to, register)
+  } else {
+    let register = e.word(from, e.target(to, 8))
+    e.keep(to, register)
+  }
+}
+
+pub fn Emitter.box_into(mut e: Emitter, from: ichor.jit.Location, kind: u8, shared: bool) -> u32 {
+  if kind == IN_FRAME { return e.word(from, 8) }
+  if kind == IN_INTEGER {
+    let register = e.word(from, 8)
+    e.c.o.m.a.three(COMBINE, 8, register, INTEGER_BITS)
+    return 8
+  }
+  let register = e.real(from, 0)
+  if register != 0 { e.c.o.m.a.two(COPY_DOUBLE, 0, register) }
+  if shared {
+    let after = e.c.o.m.a.label()
+    e.c.o.m.a.address(3, after)
+    e.c.o.m.a.jump(e.c.o.box)
+    e.c.o.m.a.bind(after)
+  } else { e.c.o.m.box_double() }
+  8
+}
+
+pub fn Emitter.state_at(e: Emitter, place: u64) -> (ichor.jit.Location, u8) {
+  let step: view ichor.jit.Step = e.allocation.steps[e.block][e.step]
+  let frame = e.c.g.nodes[step.node.to_u64()].frame.to_u64()
+  let pc = e.c.reasons[frame].pc
+  let k = e.c.o.m.live_ahead(pc, place)
+  (step.state[k], e.c.kinds[e.c.g.frames[frame][k].to_u64()])
+}
+
+pub fn Emitter.flush(mut e: Emitter, block: u64, step: u64, only: Option<Vec<u16>>, shared: bool) {
+  let node = e.allocation.steps[block][step].node.to_u64()
+  let frame = e.c.g.nodes[node].frame.to_u64()
+  let pc = e.c.reasons[frame].pc
+  let k = 0u64
+  let after = e.c.o.m.next_live(pc, 0, e.c.o.total)
+  while after < e.c.o.total {
+    let place = after
+    after = e.c.o.m.next_live(pc, place + 1, e.c.o.total)
+    let from = e.allocation.steps[block][step].state[k]
+    let value = e.c.g.frames[frame][k].to_u64()
+    k += 1
+    if value == e.c.absent.to_u64() || e.c.g.home(e.c.g.resolve(value.to_u32())) == ichor.jit.HOME + place.to_u32() { continue }
+    let wanted = match only {
+      .Some(places) => places.contains(place.to_u16())
+      .None => true
+    }
+    if !wanted { continue }
+    let register = e.box_into(from, e.c.kinds[value], shared)
+    e.c.o.m.write(register, place.to_u16())
+  }
+}
+
+pub fn Emitter.sync(mut e: Emitter, tail: Option<Tail>) {
+  while e.tails.len() < e.c.o.m.exits.len() { e.tails.push(tail) }
+}
+
+pub fn Emitter.out(mut e: Emitter, frame: u32) -> ichor.jit.Label {
+  let reason = e.c.reasons[frame.to_u64()]
+  if reason.refused {
+    for (label, pc) in e.refusals { if pc == reason.pc { return label } }
+    let label = e.c.o.m.a.label()
+    e.refusals.push((label, reason.pc))
+    return label
+  }
+  let pc = e.c.o.m.pc
+  e.c.o.m.pc = reason.pc
+  let label = e.c.o.m.exit()
+  e.c.o.m.pc = pc
+  let last = e.c.o.m.exits.len() - 1
+  e.c.o.m.exits[last].strike = reason.strike
+  e.c.o.m.exits[last].turned = reason.turned
+  label
+}
+
+pub fn Emitter.compare(mut e: Emitter, data: u64, a: ichor.jit.Location, b: ichor.jit.Location) -> ichor.jit.Condition {
+  let kind = data >> 2 & 3
+  if kind == TEST_REAL {
+    let x = e.real(a, 0)
+    let y = e.real(b, 1)
+    e.c.o.m.a.three(COMPARE_DOUBLE, 0, x, y)
+  } else {
+    let x = e.word(a, 1)
+    let small = match b {
+      .Literal(value) => if kind == TEST_WORD && value < 4096 { Option.Some(value.to_u32()) } else { Option.None<u32> }
+      _ => Option.None<u32>
+    }
+    if small is .Some(value) { e.c.o.m.a.immediate(COMPARE_BYTE, 0, x, value) } else {
+      let y = e.word(b, 3)
+      e.c.o.m.a.three(if kind == TEST_WORD { COMPARE_WORD } else { COMPARE }, 0, x, y)
+    }
+  }
+  CONDITIONS[data >> 8 & 0xff]
+}
+
+pub fn Emitter.jump(mut e: Emitter, to: u32, next: u32) {
+  if to != next { e.c.o.m.a.jump(e.labels[to.to_u64()]) }
+}
+
+pub fn Emitter.prepare(mut e: Emitter, at: u64) -> Instruction {
+  e.c.o.m.pc = e.c.o.m.first + at
+  let scope = e.c.o.scope_of[at].to_u64()
+  e.c.o.m.after = e.c.o.m.pc + 1
+  e.c.o.m.site = e.c.o.places[at]
+  e.c.o.m.keys = e.c.o.scopes[scope].keys
+  e.c.o.m.callee = if scope > 0 { e.c.o.scopes[scope].callee.bits } else { 0 }
+  e.c.o.instructions[at]
+}
+
+pub fn Emitter.read_places(e: Emitter, program: Program, i: Instruction) -> Option<Vec<u16>> { reads(program, e.c.o.m.code.to_u64(), i) }
+
+pub fn Emitter.derive(mut e: Emitter, data: u64, step: view ichor.jit.Step) {
+  let code = data & 0xff
+  match code {
+    BOX_INTEGER => {
+      let x = e.word(step.a, 8)
+      let to = e.target(step.to, 8)
+      e.c.o.m.a.three(COMBINE, to, x, INTEGER_BITS)
+      e.keep(step.to, to)
+    }
+    BOX_REAL => {
+      let _ = e.box_into(step.a, IN_DOUBLE, false)
+      e.keep(step.to, 8)
+    }
+    WHOLE_TO_REAL | UNSIGNED_TO_REAL => {
+      let x = e.word(step.a, 8)
+      let to = e.real_target(step.to, 0)
+      e.c.o.m.a.two(if code == WHOLE_TO_REAL { TO_DOUBLE } else { TO_DOUBLE_UNSIGNED }, to, x)
+      e.keep_real(step.to, to)
+    }
+    WRAP_REAL => {
+      let x = e.real(step.a, 0)
+      let to = e.target(step.to, 8)
+      e.c.o.m.a.two(TO_WRAPPED, to, x)
+      e.keep(step.to, to)
+    }
+    HOLDER_OF => {
+      let to = e.target(step.to, 8)
+      e.c.o.m.a.load(16, (data >> 8) * OBJECT_SIZE)
+      e.c.o.m.a.three(ADD, to, OBJECTS, 16)
+      e.keep(step.to, to)
+    }
+    NEGATE_REAL => {
+      let x = e.real(step.a, 0)
+      let to = e.real_target(step.to, 0)
+      e.c.o.m.a.two(0x1e61_4000, to, x)
+      e.keep_real(step.to, to)
+    }
+    _ => {
+      let condition = e.compare(data >> 8, step.a, step.b)
+      let truthy = e.c.o.m.a.label()
+      let done = e.c.o.m.a.label()
+      e.c.o.m.a.branch(condition, truthy)
+      e.c.o.m.a.immediate(ADD_IMMEDIATE, 8, SPECIAL_BITS, 2)
+      e.c.o.m.a.jump(done)
+      e.c.o.m.a.bind(truthy)
+      e.c.o.m.a.immediate(ADD_IMMEDIATE, 8, SPECIAL_BITS, 3)
+      e.c.o.m.a.bind(done)
+      e.keep(step.to, 8)
+    }
+  }
+}
+
+pub fn Emitter.check(mut e: Emitter, code: u64, frame: u32, step: view ichor.jit.Step) {
+  let exit = e.out(frame)
+  match code {
+    TAKE_INTEGER => {
+      let x = e.word(step.a, 8)
+      let to = e.target(step.to, 8)
+      e.c.o.m.require_integer(x, exit)
+      e.c.o.m.a.three(MOVE_WORD, to, 0, x)
+      e.keep(step.to, to)
+    }
+    TAKE_REAL => {
+      let x = e.word(step.a, 8)
+      let to = e.real_target(step.to, 0)
+      e.c.o.m.to_double(to, x, exit)
+      e.keep_real(step.to, to)
+    }
+    TAKE_OBJECT => {
+      let x = e.word(step.a, 8)
+      let to = e.target(step.to, 8)
+      e.c.o.m.object(to, x, exit)
+      e.keep(step.to, to)
+    }
+    TAKE_PRIMITIVE => {
+      let x = e.word(step.a, 8)
+      e.c.o.m.a.two(TAG_OF, 16, x)
+      e.c.o.m.a.three(COMPARE_WORD, 0, 16, OBJECT_TAG)
+      e.c.o.m.a.branch(.Equal, exit)
+      e.keep(step.to, x)
+    }
+    TAKE_WHOLE => {
+      let x = e.real(step.a, 0)
+      let ready = e.c.o.m.a.label()
+      e.c.o.m.a.two(TO_WORD, 8, x)
+      e.c.o.m.a.two(TO_DOUBLE, 2, 8)
+      e.c.o.m.a.three(COMPARE_DOUBLE, 0, 2, x)
+      e.c.o.m.a.branch(.NotEqual, exit)
+      e.c.o.m.a.branch_nonzero(8, ready)
+      e.c.o.m.a.two(BITS_FROM_DOUBLE, 16, x)
+      e.c.o.m.a.branch_nonzero(16, exit)
+      e.c.o.m.a.bind(ready)
+      e.keep(step.to, 8)
+    }
+    TAKE_PRODUCT => {
+      let x = e.word(step.a, 1)
+      let y = e.word(step.b, 3)
+      let ready = e.c.o.m.a.label()
+      e.c.o.m.a.three(0x9b20_7c00, 8, x, y)
+      e.c.o.m.a.three(0xeb20_c01f, 0, 8, 8)
+      e.c.o.m.a.branch(.NotEqual, exit)
+      e.c.o.m.a.branch_nonzero(8, ready)
+      e.c.o.m.a.three(0x2a00_0000, 16, x, y)
+      e.c.o.m.a.three(COMPARE_WORD, 0, 16, ichor.jit.ZERO)
+      e.c.o.m.a.branch(.Less, exit)
+      e.c.o.m.a.bind(ready)
+      let to = e.target(step.to, 8)
+      e.c.o.m.a.three(MOVE_WORD, to, 0, 8)
+      e.keep(step.to, to)
+    }
+    TAKE_REMAINDER => {
+      let x = e.word(step.a, 1)
+      let y = e.word(step.b, 3)
+      e.c.o.m.a.three(COMPARE_WORD, 0, x, ichor.jit.ZERO)
+      e.c.o.m.a.branch(.Less, exit)
+      e.c.o.m.a.three(COMPARE_WORD, 0, y, ichor.jit.ZERO)
+      e.c.o.m.a.branch(.LessEqual, exit)
+      e.c.o.m.a.three(0x1ac0_0800, 16, x, y)
+      e.c.o.m.a.emit(0x1b00_8000 | y << 16 | x << 10 | 16 << 5 | 8)
+      e.keep(step.to, 8)
+    }
+    _ => {
+      let x = e.word(step.a, 1)
+      e.c.o.m.a.branch_zero(x, exit)
+      e.c.o.m.a.three(SUBTRACT_SETTING, 8, ichor.jit.ZERO, x)
+      e.c.o.m.a.branch(.Overflow, exit)
+      e.keep(step.to, 8)
+    }
+  }
+}
+
+pub fn Emitter.get_element(mut e: Emitter, step: view ichor.jit.Step) {
+  let sight = e.c.o.sight()
+  let object = e.word(step.a, 3)
+  let index = e.word(step.b, 1)
+  if sight.site == SITE_LIST || sight.site == SITE_RECORD {
+    let mask = sight.result & SAW_ANY
+    if mask & SAW_OTHER == 0 {
+      let outside = e.c.o.strike()
+      e.c.o.find_element(object, index, outside)
+      e.c.o.require_element()
+      e.keep(step.to, 8)
+      return
+    }
+    let exit = e.c.o.m.exit()
+    let missing = e.c.o.m.a.label()
+    let found = e.c.o.m.a.label()
+    e.c.o.find_element(object, index, missing)
+    e.c.o.m.a.three(COMPARE, 0, 8, HOLES)
+    e.c.o.m.a.branch(.Equal, missing)
+    e.c.o.m.a.two(TAG_OF, 16, 8)
+    e.c.o.m.a.three(COMPARE_WORD, 0, 16, CELL_TAG)
+    e.c.o.m.a.branch(.NotEqual, found)
+    e.c.o.m.a.bind(missing)
+    e.transfer(28, object)
+    if index != 1 { e.c.o.m.a.three(MOVE_WORD, 1, 0, index) }
+    e.c.o.m.a.immediate(LOAD, 16, CONTEXT, CONTEXT_MISSING)
+    e.c.o.m.visit(exit)
+    e.c.o.m.a.bind(found)
+    e.keep(step.to, 8)
+    return
+  }
+  let element = sight.site.to_u32() - 1
+  let words: [u32; 10] = [0x38e0_6800, 0x3860_6800, 0x3860_6800, 0x78e0_7800, 0x7860_7800, 0xb860_7800, 0xb860_7800, 0, 0xbc60_7800, 0xfc60_7800]
+  let word = words[element.to_u64()]
+  e.c.o.find_window(object, index, element)
+  if element >= 8 {
+    let to = e.real_target(step.to, 0)
+    e.c.o.m.a.three(word, to, 17, index)
+    if element == 8 { e.c.o.m.a.two(0x1e22_c000, to, to) }
+    e.keep_real(step.to, to)
+    return
+  }
+  e.c.o.m.a.three(word, 8, 17, index)
+  if element == 6 {
+    if sight.result & SAW_DOUBLE != 0 {
+      let to = e.real_target(step.to, 0)
+      e.c.o.m.a.two(TO_DOUBLE_UNSIGNED, to, 8)
+      e.keep_real(step.to, to)
+      return
+    }
+    let exit = e.c.o.strike()
+    e.c.o.m.a.three(COMPARE_WORD, 0, 8, ichor.jit.ZERO)
+    e.c.o.m.a.branch(.Less, exit)
+  }
+  e.keep(step.to, 8)
+}
+
+pub fn Emitter.set_element(mut e: Emitter, i: Instruction, step: view ichor.jit.Step) {
+  let sight = e.c.o.sight()
+  let (from, kind) = e.state_at(i.c.to_u64())
+  if sight.site == SITE_LIST || sight.site == SITE_RECORD {
+    let object = e.word(step.a, 28)
+    let index = e.word(step.b, 1)
+    let exit = e.c.o.m.exit()
+    let inside = e.c.o.m.a.label()
+    let outside = e.c.o.m.a.label()
+    let done = e.c.o.m.a.label()
+    e.c.o.m.a.immediate(LOAD_WORD, 16, object, OBJECT_LENGTH)
+    e.c.o.m.a.three(COMPARE_WORD, 0, index, 16)
+    e.c.o.m.a.branch(.HigherSame, outside)
+    e.c.o.m.a.immediate(LOAD_WORD, 16, object, OBJECT_ELEMENTS)
+    e.c.o.m.a.three(ADD_WORD, 17, 16, index)
+    e.c.o.m.a.three(LOAD_INDEXED, 8, SLOTS, 17)
+    e.c.o.m.a.three(COMPARE, 0, 8, HOLES)
+    e.c.o.m.a.branch(.Equal, outside)
+    e.c.o.m.a.two(TAG_OF, 16, 8)
+    e.c.o.m.a.three(COMPARE_WORD, 0, 16, CELL_TAG)
+    e.c.o.m.a.branch(.NotEqual, inside)
+    e.c.o.m.a.bind(outside)
+    e.transfer(28, object)
+    if index != 1 { e.c.o.m.a.three(MOVE_WORD, 1, 0, index) }
+    let value = e.box_into(from, kind, false)
+    e.c.o.m.a.immediate(STORE, value, CONTEXT, CONTEXT_VALUE)
+    e.c.o.m.a.immediate(LOAD, 16, CONTEXT, CONTEXT_STORE_ELEMENT)
+    e.c.o.m.visit(exit)
+    e.c.o.m.a.jump(done)
+    e.c.o.m.a.bind(inside)
+    if kind == IN_FRAME {
+      let value = e.word(from, 1)
+      e.transfer(1, value)
+      e.c.o.m.guard_element(object, 17, exit)
+    }
+    let value = e.box_into(from, kind, false)
+    e.c.o.m.a.three(STORE_INDEXED, value, SLOTS, 17)
+    e.c.o.m.a.bind(done)
+    return
+  }
+  let element = sight.site.to_u32() - 1
+  let words: [u32; 10] = [0x3820_6800, 0x3820_6800, 0, 0x7820_7800, 0x7820_7800, 0xb820_7800, 0xb820_7800, 0, 0xbc20_7800, 0xfc20_7800]
+  let object = e.word(step.a, 3)
+  let index = e.word(step.b, 1)
+  e.c.o.find_window(object, index, element)
+  if element >= 8 {
+    let value = if kind == IN_INTEGER {
+      let whole = e.word(from, 8)
+      e.c.o.m.a.two(TO_DOUBLE, 0, whole)
+      0
+    } else { e.real(from, 0) }
+    if element == 8 { e.c.o.m.a.two(0x1e62_4000, 1, value) }
+    e.c.o.m.a.three(words[element.to_u64()], if element == 8 { 1 } else { value }, 17, index)
+    return
+  }
+  let value = if kind == IN_INTEGER { e.word(from, 8) } else {
+    let real = e.real(from, 0)
+    e.c.o.m.a.two(TO_WRAPPED, 8, real)
+    8
+  }
+  e.c.o.m.a.three(words[element.to_u64()], value, 17, index)
+}
+
+pub fn Emitter.append(mut e: Emitter, step: view ichor.jit.Step) {
+  let exit = e.c.o.m.exit()
+  let object = e.word(step.a, 28)
+  let value = e.word(step.b, 1)
+  e.transfer(1, value)
+  e.c.o.m.guard_object(object, exit)
+  e.transfer(3, object)
+  e.c.o.m.append_slot(exit)
+  e.transfer(17, 8)
+  let value = e.word(step.b, 8)
+  e.c.o.m.a.three(STORE_INDEXED, value, SLOTS, 17)
+}
+
+pub fn Emitter.act(mut e: Emitter, program: Program, data: u64, step: view ichor.jit.Step) {
+  let i = e.prepare(data >> 8)
+  match data & 0xff {
+    DO_GENERAL => {
+      let places = e.read_places(program, i)
+      e.flush(e.block, e.step, places, false)
+      e.c.o.general(program, i)
+      if writes(i) {
+        let to = e.target(step.to, 8)
+        e.c.o.m.read(to, i.a)
+        e.keep(step.to, to)
+      }
+    }
+    DO_SPEND => {
+      let exit = e.c.o.m.exit()
+      e.c.o.m.spend(exit)
+    }
+    DO_BARRIER => {
+      let exit = e.c.o.m.exit()
+      let object = e.word(step.a, 3)
+      let value = e.word(step.b, 1)
+      e.transfer(1, value)
+      e.c.o.m.guard_object(object, exit)
+    }
+    DO_LENGTH => {
+      let exit = e.c.o.strike()
+      let object = e.word(step.a, 3)
+      let to = e.target(step.to, 8)
+      e.c.o.m.a.immediate(LOAD_BYTE, 16, object, OBJECT_KIND)
+      e.c.o.m.a.immediate(COMPARE_BYTE, 0, 16, KIND_ARRAY)
+      e.c.o.m.a.branch(.NotEqual, exit)
+      e.c.o.m.a.immediate(LOAD_BYTE, 16, object, OBJECT_INDEXED)
+      e.c.o.m.a.branch_nonzero(16, exit)
+      e.c.o.m.a.immediate(LOAD_WORD, to, object, OBJECT_LENGTH)
+      e.keep(step.to, to)
+    }
+    DO_GET_VARIANT => {
+      let known = e.c.o.usable()
+      let object = e.word(step.a, 3)
+      let labels = e.c.o.choose_variant(object, known)
+      let done = e.c.o.m.a.label()
+      for k in 0..known.len() {
+        e.c.o.m.a.bind(labels[k])
+        e.c.o.load_variant(object, known[k])
+        if k + 1 < known.len() { e.c.o.m.a.jump(done) }
+      }
+      e.c.o.m.a.bind(done)
+      e.keep(step.to, 8)
+    }
+    DO_CHECK_VARIANTS => {
+      let known = e.c.o.variants[e.c.o.m.pc - e.c.o.m.first].clone()
+      let object = e.word(step.a, 3)
+      e.c.o.check_variants(object, known)
+    }
+    DO_SET_VARIANT => {
+      let known = e.c.o.usable()
+      let exit = e.c.o.m.exit()
+      let object = e.word(step.a, 3)
+      let labels = e.c.o.choose_variant(object, known)
+      let done = e.c.o.m.a.label()
+      for k in 0..known.len() {
+        e.c.o.m.a.bind(labels[k])
+        e.c.o.find_slot(object, known[k].slot)
+        if k + 1 < known.len() { e.c.o.m.a.jump(done) }
+      }
+      e.c.o.m.a.bind(done)
+      let value = e.word(step.b, 1)
+      e.transfer(1, value)
+      e.c.o.m.guard_object(object, exit)
+      let value = e.word(step.b, 8)
+      e.c.o.m.a.three(STORE_INDEXED, value, SLOTS, 17)
+    }
+    DO_APPEND => e.append(step)
+    DO_GET_ELEMENT => e.get_element(step)
+    DO_SET_ELEMENT => e.set_element(i, step)
+    DO_ALLOCATE => {
+      let scope = e.c.o.entered[data >> 8].to_u64()
+      let place = e.c.o.scopes[scope].offset.to_u16()
+      e.c.o.allocate(scope, place)
+      let to = e.target(step.to, 8)
+      e.c.o.m.read(to, place)
+      e.keep(step.to, to)
+    }
+    _ => {
+      let to = e.target(step.to, 8)
+      e.c.o.m.a.immediate(LOAD, to, CONTEXT, CONTEXT_GLOBAL)
+      e.keep(step.to, to)
+    }
+  }
+}
+
+pub fn Emitter.integer(mut e: Emitter, node: ichor.jit.Node, step: view ichor.jit.Step) {
+  let exit = if node.frame != ichor.jit.NONE { Option.Some(e.out(node.frame)) } else { Option.None<ichor.jit.Label> }
+  let x = e.word(step.a, 1)
+  let y = e.word(step.b, 3)
+  let to = e.target(step.to, 8)
+  let to = if exit is .Some(_) { 8 } else { to }
+  e.c.o.m.a.three(match node.operation {
+    .Add => if exit is .Some(_) { ADD_SETTING } else { ADD_WORD }
+    .Subtract => if exit is .Some(_) { SUBTRACT_SETTING } else { 0x4b00_0000 }
+    .And => 0x0a00_0000
+    .Or => 0x2a00_0000
+    .Xor => 0x4a00_0000
+    .ShiftLeft => 0x1ac0_2000
+    .ShiftRight => 0x1ac0_2800
+    _ => 0x1ac0_2400
+  }, to, x, y)
+  if exit is .Some(exit) { e.c.o.m.a.branch(.Overflow, exit) }
+  e.keep(step.to, to)
+}
+
+pub fn Emitter.arithmetic(mut e: Emitter, node: ichor.jit.Node, step: view ichor.jit.Step) {
+  let x = e.real(step.a, 0)
+  let y = e.real(step.b, 1)
+  let to = e.real_target(step.to, 0)
+  e.c.o.m.a.three(match node.operation {
+    .AddReal => 0x1e60_2800
+    .SubtractReal => 0x1e60_3800
+    .MultiplyReal => 0x1e60_0800
+    _ => 0x1e60_1800
+  }, to, x, y)
+  e.keep_real(step.to, to)
+}
+
+pub fn Emitter.load(mut e: Emitter, field: u64, step: view ichor.jit.Step) {
+  let from = e.word(step.a, 3)
+  let to = e.target(step.to, 8)
+  match field {
+    FIELD_SHAPE => e.c.o.m.a.immediate(LOAD_WORD, to, from, OBJECT_SHAPE)
+    FIELD_START => e.c.o.m.a.immediate(LOAD_WORD, to, from, OBJECT_START)
+    FIELD_KIND => e.c.o.m.a.immediate(LOAD_BYTE, to, from, OBJECT_KIND)
+    FIELD_PROTOTYPE => e.c.o.m.a.immediate(LOAD, to, from, OBJECT_PROTOTYPE)
+    _ => {
+      let index = if field == FIELD_FIRST { from } else {
+        e.c.o.m.a.immediate(STEPPED, 17, from, (field - FIELD_FIRST).to_u32())
+        17
+      }
+      e.c.o.m.a.three(LOAD_INDEXED, to, SLOTS, index)
+    }
+  }
+  e.keep(step.to, to)
+}
+
+pub fn Emitter.store(mut e: Emitter, field: u64, step: view ichor.jit.Step) {
+  let to = e.word(step.a, 3)
+  let value = e.word(step.b, 8)
+  if field == FIELD_SHAPE {
+    e.c.o.m.a.immediate(STORE_WORD, value, to, OBJECT_SHAPE)
+    return
+  }
+  let index = if field == FIELD_FIRST { to } else {
+    e.c.o.m.a.immediate(STEPPED, 17, to, (field - FIELD_FIRST).to_u32())
+    17
+  }
+  e.c.o.m.a.three(STORE_INDEXED, value, SLOTS, index)
+}
+
+pub fn Emitter.fork(mut e: Emitter, program: Program, node: ichor.jit.Node, step: view ichor.jit.Step, next: u32) {
+  let after = e.c.g.blocks[node.block.to_u64()].after.clone()
+  let yes = e.labels[after[0].to_u64()]
+  if node.data == 0 {
+    let x = e.word(step.a, 1)
+    if after[0] == next { e.c.o.m.a.branch_zero(x, e.labels[after[1].to_u64()]) } else {
+      e.c.o.m.a.branch_nonzero(x, yes)
+      e.jump(after[1], next)
+    }
+    return
+  }
+  if node.data >> 2 & 7 == TEST_NULLISH {
+    let x = e.word(step.a, 8)
+    e.c.o.m.a.three(SUBTRACT, 16, x, SPECIAL_BITS)
+    e.c.o.m.a.immediate(COMPARE_SMALL, 0, 16, 1)
+    e.c.o.m.a.branch(.LowerSame, yes)
+    e.c.o.m.a.immediate(LOAD, 16, CONTEXT, CONTEXT_UNDETECTABLE)
+    e.c.o.m.a.three(COMPARE, 0, x, 16)
+    e.c.o.m.a.branch(.Equal, yes)
+    e.jump(after[1], next)
+    return
+  }
+  if node.data >> 2 & 7 == TEST_TRANSLATED {
+    let i = e.prepare(node.data >> 16)
+    let first = e.c.o.m.first
+    let tests = is_test(i.op)
+    let taken = if tests { e.c.o.at(e.c.o.m.pc + 1).target() } else { i.target() }
+    let rest = e.c.o.m.pc + (if tests { 2 } else { 1 })
+    let places = e.read_places(program, i)
+    e.flush(e.block, e.step, places, false)
+    let past = e.c.o.m.a.label()
+    e.c.o.m.labels[taken - first] = yes
+    e.c.o.m.labels[rest - first] = past
+    e.c.o.m.taken = taken
+    translate(mut e.c.o.m, program, i)
+    e.c.o.m.a.bind(past)
+    e.jump(after[1], next)
+    return
+  }
+  let condition = e.compare(node.data, step.a, step.b)
+  if after[0] == next { e.c.o.m.a.branch(condition.inverse(), e.labels[after[1].to_u64()]) } else {
+    e.c.o.m.a.branch(condition, yes)
+    e.jump(after[1], next)
+  }
+}
+
+pub fn Emitter.depart(mut e: Emitter, program: Program, node: ichor.jit.Node, next: u32) {
+  let at = node.data >> 8
+  let i = e.prepare(at)
+  if node.data & 0xff == LEAVE_STRIKE {
+    let exit = e.out(node.frame)
+    e.c.o.m.a.jump(exit)
+    return
+  }
+  e.flush(e.block, e.step, .None, false)
+  if node.data & 0xff == LEAVE_SCOPE {
+    e.c.o.leave_scope(e.c.o.scope_of[at].to_u64())
+    return
+  }
+  if i.op == .Call || i.op == .New || i.op == .Return || i.op == .Arguments { e.c.o.restore_fixed() }
+  e.c.o.general(program, i)
+  if is_final(i.op) { return }
+  for (block, pc, head) in e.c.entries {
+    if !head && pc == e.c.o.m.pc + 1 { e.jump(block, next) }
+  }
+}
+
+pub fn Emitter.emit_step(mut e: Emitter, program: Program, next: u32) {
+  let step: ichor.jit.Step = e.allocation.steps[e.block][e.step].clone()
+  if step.node == ichor.jit.NONE {
+    e.move_value(step.a, step.to)
+    return
+  }
+  let node = e.c.g.nodes[step.node.to_u64()]
+  match node.operation {
+    .Parameter => {
+      if e.c.g.home(step.node) != ichor.jit.NONE { return }
+      let to = e.target(step.to, 8)
+      e.c.o.m.read(to, node.data.to_u16())
+      e.keep(step.to, to)
+    }
+    .Add | .Subtract | .And | .Or | .Xor | .ShiftLeft | .ShiftRight | .ShiftRightUnsigned => e.integer(node, step)
+    .AddReal | .SubtractReal | .MultiplyReal | .DivideReal => e.arithmetic(node, step)
+    .Pure => e.derive(node.data, step)
+    .Check => e.check(node.data & 0xff, node.frame, step)
+    .Guard => {
+      let exit = e.out(node.frame)
+      let condition = e.compare(node.data, step.a, step.b)
+      e.c.o.m.a.branch(condition.inverse(), exit)
+    }
+    .Load => e.load(node.data, step)
+    .Store => e.store(node.data, step)
+    .Observe | .Effect => e.act(program, node.data, step)
+    .Jump => e.jump(e.c.g.blocks[node.block.to_u64()].after[0], next)
+    .Branch => e.fork(program, node, step, next)
+    .Leave => e.depart(program, node, next)
+    _ => {}
+  }
+}
+
+pub fn Emitter.finish_exits(mut e: Emitter) {
+  for k in 0..e.c.o.m.exits.len() {
+    let exit: view Departure = e.c.o.m.exits[k]
+    let (label, pc) = (exit.label, exit.pc.to_u64())
+    let mark = (if exit.strike { STRUCK } else { 0 }) | (if exit.turned { TURNED } else { 0 }) | e.c.o.m.code.to_u64() << 34
+    e.c.o.m.a.bind(label)
+    if e.tails[k] is .Some(tail) { e.flush(tail.block, tail.step, .None, true) }
+    e.c.o.build_frames(e.c.o.scope_of[pc - e.c.o.m.first].to_u64())
+    e.c.o.m.a.load(16, e.c.o.places[pc - e.c.o.m.first] | mark)
+    e.c.o.m.a.immediate(STORE, 16, CONTEXT, CONTEXT_PC)
+    e.c.o.m.a.immediate(LOAD, 30, CONTEXT, CONTEXT_BACK)
+    e.c.o.m.a.emit(RETURN)
+  }
+  let refusals = e.refusals.clone()
+  for (label, pc) in refusals {
+    e.c.o.m.a.bind(label)
+    e.c.o.restore_fixed()
+    let away = e.c.o.addresses[pc - e.c.o.m.first] + ichor.jit.nothing(e.c.o.m.a.platform).len()
+    e.c.o.m.a.away(away)
+  }
+}
+
+pub fn Composer.find_homes(mut c: Composer, program: Program) {
+  let homed: Vec<bool> = Vec.filled(c.o.total, true)
+  for block in c.g.order() {
+    for id in c.g.blocks[block.to_u64()].nodes {
+      let node = c.g.nodes[id.to_u64()]
+      if node.frame == ichor.jit.NONE { continue }
+      let values = c.held(node.frame)
+      let at = NOT_FOUND.to_u64()
+      if node.operation == .Observe || node.operation == .Effect {
+        if node.data & 0xff == DO_ALLOCATE { homed[c.o.scopes[c.o.entered[node.data >> 8].to_u64()].offset] = false }
+        if node.data & 0xff == DO_GENERAL { at = node.data >> 8 }
+      } else if node.operation == .Branch { at = node.data >> 16 }
+      if at != NOT_FOUND.to_u64() {
+        let i = c.o.instructions[at]
+        if writes(i) { homed[i.a.to_u64()] = false }
+        for place in reads(program, c.o.m.code.to_u64(), i) ?? [] { if values[place.to_u64()] != place.to_u32() { homed[place.to_u64()] = false } }
+      }
+      for place in 0..c.o.total {
+        let from = values[place]
+        if from == NOT_FOUND || from.to_u64() == place || values[from.to_u64()] == from { continue }
+        homed[from.to_u64()] = false
+      }
+    }
+  }
+  c.g.homed = homed
+}
+
+pub fn Composer.held(c: Composer, frame: u32) -> Vec<u32> {
+  let pc = c.reasons[frame.to_u64()].pc
+  let held: Vec<u32> = Vec.filled(c.o.total, NOT_FOUND)
+  let k = 0u64
+  let place = c.o.m.next_live(pc, 0, c.o.total)
+  while place < c.o.total {
+    let node = c.g.nodes[c.g.resolve(c.g.frames[frame.to_u64()][k]).to_u64()]
+    k += 1
+    if node.operation == .Parameter { held[place] = node.data.to_u32() }
+    place = c.o.m.next_live(pc, place + 1, c.o.total)
+  }
+  held
+}
+
+pub fn Composer.emit(move c: Composer, program: Program) -> Option<Optimized> {
+  let c = c
+  c.g.simplify()
+  c.g.sweep()
+  c.find_homes(program)
+  let platform = c.o.m.a.platform
+  let homes = homes_of(platform)
+  let reals = reals_of(platform)
+  let allocation = c.g.allocate(homes.len().to_u32(), reals.len().to_u32())
+  if allocation.slots > MOST_SPILLS { return .None }
+  let origin = c.o.m.a.origin
+  c.o.m.a = ichor.jit.Assembler.new(platform, value_registers())
+  c.o.m.a.origin = origin
+  c.o.m.labels.clear()
+  c.o.m.exits.clear()
+  c.o.m.snapshots.clear()
+  c.o.outs.clear()
+  c.o.m.homes = Vec.filled(c.o.total, 0)
+  c.o.m.reals = Vec.filled(c.o.total, 0)
+  c.o.m.state = Vec.filled(c.o.total, IN_FRAME)
+  for _ in 0..c.o.instructions.len() + 3 { c.o.m.labels.push(c.o.m.a.label()) }
+  c.o.box = c.o.m.a.label()
+  let e = Emitter { c, allocation, homes, reals }
+  for _ in 0..e.c.g.blocks.len() { e.labels.push(e.c.o.m.a.label()) }
+  let order = e.allocation.blocks.clone()
+  for k in 1..order.len() {
+    let block = order[k]
+    let next = if k + 1 < order.len() { order[k + 1] } else { ichor.jit.NONE }
+    e.c.o.m.a.bind(e.labels[block.to_u64()])
+    for (entry, pc, head) in e.c.entries {
+      if entry != block { continue }
+      if head { e.heads.push(Entry { pc, offset: e.c.o.m.a.words.len() }) } else { e.landings.push(Entry { pc, offset: e.c.o.m.a.words.len() }) }
+    }
+    e.block = k
+    for at in 0..e.allocation.steps[k].len() {
+      e.step = at
+      e.emit_step(program, next)
+      let node = e.allocation.steps[k][at].node
+      let flushed = node != ichor.jit.NONE && e.c.g.nodes[node.to_u64()].operation == .Leave && e.c.g.nodes[node.to_u64()].data & 0xff != LEAVE_STRIKE
+      e.sync(if flushed { .None } else { .Some(Tail { block: k, step: at }) })
+    }
+  }
+  e.c.o.m.a.bind(e.c.o.box)
+  e.c.o.m.box_double()
+  e.c.o.m.finish_routine()
+  e.finish_exits()
+  if !e.c.o.m.a.finish() { return .None }
+  .Some(Optimized { code: e.c.o.m.a.bytes(), heads: placed(e.c.o.m.a, e.heads), landings: placed(e.c.o.m.a, e.landings), depends: e.c.o.depends.clone() })
+}

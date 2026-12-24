@@ -96,6 +96,9 @@ priv fn note_variant(mut vm: Vm, pc: u64) {
   let i = vm.program.instructions[pc]
   if vm.viewed == NOT_FOUND || vm.sights[pc].site == SITE_MIXED || i.op != .GetProperty && i.op != .SetProperty { return }
   let cache = vm.caches[pc]
+  if vm.variants.get_view(pc.to_u32()) is .Some(variants) {
+    for variant in variants[..] { if variant.holder == ACCESS && variant.shape == vm.viewed { return } }
+  }
   if cache.shape != vm.viewed {
     if vm.sights[pc].site != SITE_LIST { vm.sights[pc].site = SITE_MIXED }
     return

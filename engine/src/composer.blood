@@ -1,0 +1,907 @@
+namespace ichor
+
+priv const LARGEST_COMPOSED: u64 = 4000
+priv const MOST_ROUNDS: u64 = 12
+
+priv const BOX_INTEGER: u64 = 1
+priv const BOX_REAL: u64 = 2
+priv const WHOLE_TO_REAL: u64 = 3
+priv const UNSIGNED_TO_REAL: u64 = 4
+priv const WRAP_REAL: u64 = 5
+priv const HOLDER_OF: u64 = 6
+priv const NEGATE_REAL: u64 = 7
+priv const BOOLEAN_OF: u64 = 8
+
+priv const TAKE_INTEGER: u64 = 20
+priv const TAKE_REAL: u64 = 21
+priv const TAKE_OBJECT: u64 = 22
+priv const TAKE_WHOLE: u64 = 23
+priv const TAKE_PRODUCT: u64 = 24
+priv const TAKE_REMAINDER: u64 = 25
+priv const TAKE_NEGATIVE: u64 = 26
+priv const TAKE_PRIMITIVE: u64 = 27
+
+priv const DO_GENERAL: u64 = 40
+priv const DO_SPEND: u64 = 41
+priv const DO_BARRIER: u64 = 42
+priv const DO_LENGTH: u64 = 43
+priv const DO_GET_VARIANT: u64 = 44
+priv const DO_SET_VARIANT: u64 = 45
+priv const DO_APPEND: u64 = 46
+priv const DO_GET_ELEMENT: u64 = 47
+priv const DO_SET_ELEMENT: u64 = 48
+priv const DO_ALLOCATE: u64 = 49
+priv const DO_GLOBAL: u64 = 50
+priv const DO_CHECK_VARIANTS: u64 = 51
+
+priv const LEAVE_STRIKE: u64 = 60
+priv const LEAVE_GENERAL: u64 = 61
+priv const LEAVE_SCOPE: u64 = 62
+
+priv const TEST_WORD: u64 = 0
+priv const TEST_LONG: u64 = 1
+priv const TEST_REAL: u64 = 2
+priv const TEST_NULLISH: u64 = 3
+priv const TEST_TRANSLATED: u64 = 4
+
+priv const FIELD_SHAPE: u64 = 1
+priv const FIELD_START: u64 = 2
+priv const FIELD_KIND: u64 = 3
+priv const FIELD_PROTOTYPE: u64 = 4
+priv const FIELD_FIRST: u64 = 16
+
+priv const CONDITIONS: [ichor.jit.Condition; 14] = [.Equal, .NotEqual, .Less, .LessEqual, .Greater, .GreaterEqual, .Minus, .Plus, .LowerSame, .Higher, .Lower, .HigherSame, .Overflow, .NoOverflow]
+
+@derive(Copy, Eq)
+priv struct Reason {
+  pc: u64
+  strike: bool = false
+  turned: bool = false
+  refused: bool = false
+}
+
+priv struct Arrival {
+  from: u32
+  values: Vec<u32>
+}
+
+pub struct Composer {
+  o: Optimizer
+  g: ichor.jit.Graph = ichor.jit.Graph {}
+  kinds: Vec<u8> = []
+  values: Vec<u32> = []
+  reasons: Vec<Reason> = []
+  starts: Vec<u32> = []
+  arrivals: Vec<Vec<Arrival>> = []
+  waiting: Vec<Vec<Arrival>> = []
+  built: Vec<bool> = []
+  order: Vec<u64> = []
+  places: Vec<Vec<u32>> = []
+  entries: Vec<(u32, u64, bool)> = []
+  outs: Vec<u64> = []
+  here: u32 = 0
+  absent: u32 = 0
+}
+
+priv fn test_of(kind: u64, condition: ichor.jit.Condition) -> u64 {
+  let index = 0u64
+  for k in 0u64..14 { if CONDITIONS[k] == condition { index = k } }
+  let same = kind != TEST_REAL && (condition == .Equal || condition == .LessEqual || condition == .GreaterEqual)
+  (if same { 1 } else { 0 }) | 2 | kind << 2 | index << 8
+}
+
+pub fn Composer.kind(c: Composer, place: u16) -> u8 { c.kinds[c.values[place.to_u64()].to_u64()] }
+
+pub fn Composer.put(mut c: Composer, place: u16, value: u32) { c.values[place.to_u64()] = value }
+
+pub fn Composer.add(mut c: Composer, operation: ichor.jit.Operation, data: u64, a: u32, b: u32, frame: u32, kind: u8) -> u32 {
+  let id = c.g.add(c.here, ichor.jit.Node { operation, kind: if kind == IN_DOUBLE { .Real } else { .Word }, a, b, data, frame })
+  while c.kinds.len() <= id.to_u64() { c.kinds.push(IN_FRAME) }
+  c.kinds[id.to_u64()] = kind
+  id
+}
+
+pub fn Composer.fixed(mut c: Composer, bits: u64, kind: u8) -> u32 { c.add(.Constant, bits, ichor.jit.NONE, ichor.jit.NONE, ichor.jit.NONE, kind) }
+
+pub fn Composer.pure(mut c: Composer, data: u64, a: u32, b: u32, kind: u8) -> u32 { c.add(.Pure, data, a, b, ichor.jit.NONE, kind) }
+
+pub fn Composer.frame(mut c: Composer, reason: Reason) -> u32 {
+  let values: Vec<u32> = []
+  let place = c.o.m.next_live(reason.pc, 0, c.o.total)
+  while place < c.o.total {
+    values.push(c.values[place])
+    place = c.o.m.next_live(reason.pc, place + 1, c.o.total)
+  }
+  if c.reasons.len() > 0 {
+    let last = c.reasons.len() - 1
+    if c.reasons[last] == reason && c.g.frames[last] == values { return last.to_u32() }
+  }
+  c.g.frames.push(values)
+  c.reasons.push(reason)
+  c.reasons.len().to_u32() - 1
+}
+
+pub fn Composer.struck(mut c: Composer) -> u32 {
+  let pc = c.o.m.pc
+  c.frame(Reason { pc, strike: true })
+}
+
+pub fn Composer.plain(mut c: Composer) -> u32 {
+  let pc = c.o.m.pc
+  c.frame(Reason { pc })
+}
+
+pub fn Composer.check(mut c: Composer, data: u64, a: u32, b: u32, kind: u8) -> u32 {
+  let frame = c.struck()
+  c.add(.Check, data, a, b, frame, kind)
+}
+
+pub fn Composer.guard(mut c: Composer, data: u64, a: u32, b: u32) {
+  let frame = c.struck()
+  let _ = c.add(.Guard, data, a, b, frame, IN_FRAME)
+}
+
+pub fn Composer.act(mut c: Composer, code: u64, a: u32, b: u32, clobbers: bool, kind: u8) -> u32 {
+  let frame = c.plain()
+  let at = c.o.m.pc - c.o.m.first
+  c.add(if clobbers { .Effect } else { .Observe }, code | at << 8, a, b, frame, kind)
+}
+
+pub fn Composer.leave(mut c: Composer, code: u64, strike: bool) {
+  let pc = c.o.m.pc
+  let frame = c.frame(Reason { pc, strike })
+  let at = pc - c.o.m.first
+  let _ = c.add(.Leave, code | at << 8, ichor.jit.NONE, ichor.jit.NONE, frame, IN_FRAME)
+}
+
+pub fn Composer.boxed_value(mut c: Composer, value: u32) -> u32 {
+  let kind = c.kinds[value.to_u64()]
+  if kind == IN_FRAME { return value }
+  c.pure(if kind == IN_INTEGER { BOX_INTEGER } else { BOX_REAL }, value, ichor.jit.NONE, IN_FRAME)
+}
+
+pub fn Composer.boxed(mut c: Composer, place: u16) -> u32 {
+  let value = c.values[place.to_u64()]
+  c.boxed_value(value)
+}
+
+pub fn Composer.integer(mut c: Composer, place: u16) -> u32 {
+  let value = c.values[place.to_u64()]
+  if c.kind(place) == IN_INTEGER { return value }
+  let result = c.check(TAKE_INTEGER, value, ichor.jit.NONE, IN_INTEGER)
+  c.put(place, result)
+  result
+}
+
+pub fn Composer.real(mut c: Composer, place: u16, mask: u8) -> u32 {
+  if c.kind(place) == IN_DOUBLE { return c.values[place.to_u64()] }
+  if numeric(c.kind(place), mask) == IN_INTEGER {
+    let whole = c.integer(place)
+    return c.pure(WHOLE_TO_REAL, whole, ichor.jit.NONE, IN_DOUBLE)
+  }
+  let value = c.values[place.to_u64()]
+  let result = c.check(TAKE_REAL, value, ichor.jit.NONE, IN_DOUBLE)
+  c.put(place, result)
+  result
+}
+
+pub fn Composer.bits(mut c: Composer, place: u16, mask: u8) -> u32 {
+  if numeric(c.kind(place), mask) == IN_INTEGER { return c.integer(place) }
+  let value = c.real(place, mask)
+  c.pure(WRAP_REAL, value, ichor.jit.NONE, IN_INTEGER)
+}
+
+pub fn Composer.object(mut c: Composer, place: u16) -> u32 {
+  let value = c.values[place.to_u64()]
+  c.check(TAKE_OBJECT, value, ichor.jit.NONE, IN_INTEGER)
+}
+
+pub fn Composer.narrow(mut c: Composer, place: u16, value: u32, mask: u8) {
+  let mask = mask & SAW_ANY
+  c.put(place, value)
+  if c.kinds[value.to_u64()] != IN_FRAME || !c.o.m.is_live(c.o.m.after, place.to_u64()) { return }
+  if mask == SAW_INTEGER {
+    let result = c.check(TAKE_INTEGER, value, ichor.jit.NONE, IN_INTEGER)
+    c.put(place, result)
+  } else if mask != 0 && mask & ~SAW_NUMBER == 0 {
+    let result = c.check(TAKE_REAL, value, ichor.jit.NONE, IN_DOUBLE)
+    c.put(place, result)
+  }
+}
+
+pub fn Composer.convert(mut c: Composer, place: u64, want: u8, reason: Reason) -> u32 {
+  let value = c.values[place]
+  let have = c.kinds[value.to_u64()]
+  if want == IN_INTEGER && have == IN_FRAME {
+    let frame = c.frame(reason)
+    return c.add(.Check, TAKE_INTEGER, value, ichor.jit.NONE, frame, IN_INTEGER)
+  }
+  if want == IN_DOUBLE && have == IN_FRAME {
+    let frame = c.frame(reason)
+    return c.add(.Check, TAKE_REAL, value, ichor.jit.NONE, frame, IN_DOUBLE)
+  }
+  if want == IN_DOUBLE && have == IN_INTEGER { return c.pure(WHOLE_TO_REAL, value, ichor.jit.NONE, IN_DOUBLE) }
+  if want == IN_FRAME || want == IN_OBJECT { return c.boxed_value(value) }
+  value
+}
+
+pub fn Composer.arrive(mut c: Composer, target: u64, reason: Reason) {
+  let block = c.o.block_of[target - c.o.m.first].to_u64()
+  let values: Vec<u32> = []
+  let place = c.o.m.next_live(target, 0, c.o.total)
+  while place < c.o.total {
+    let want = c.o.blocks[block].state[place] & KIND_BITS
+    values.push(c.convert(place, want, reason))
+    place = c.o.m.next_live(target, place + 1, c.o.total)
+  }
+  c.arrivals[block].push(Arrival { from: c.here, values })
+  let _ = c.add(.Jump, 0, ichor.jit.NONE, ichor.jit.NONE, ichor.jit.NONE, IN_FRAME)
+}
+
+pub fn Composer.flow(mut c: Composer, target: u64) {
+  let place = c.o.m.next_live(target, 0, c.o.total)
+  while place < c.o.total {
+    c.o.m.state[place] = c.kinds[c.values[place].to_u64()]
+    place = c.o.m.next_live(target, place + 1, c.o.total)
+  }
+  let changed = c.o.changed
+  c.o.changed = false
+  c.o.join(target)
+  let block = c.o.block_of[target - c.o.m.first].to_u64()
+  c.o.changed = changed || c.o.changed && c.built[block]
+  if c.built[block] {
+    c.arrive(target, Reason { pc: target, turned: true })
+    return
+  }
+  let values: Vec<u32> = []
+  let place = c.o.m.next_live(target, 0, c.o.total)
+  while place < c.o.total {
+    values.push(c.values[place])
+    place = c.o.m.next_live(target, place + 1, c.o.total)
+  }
+  c.waiting[block].push(Arrival { from: c.here, values })
+}
+
+pub fn Composer.land(mut c: Composer, call: u64) {
+  c.outs.push(call)
+  let changed = c.o.changed
+  c.o.changed = false
+  for state in mut c.o.m.state { state = IN_FRAME }
+  c.o.join(call + 1)
+  c.o.changed = changed || c.o.changed && c.built[c.o.block_of[call + 1 - c.o.m.first].to_u64()]
+}
+
+pub fn Composer.receive(mut c: Composer, block: u64) {
+  let target = c.o.blocks[block].start
+  let waiting = std.mem.take(mut c.waiting[block])
+  for arrival in waiting {
+    c.here = arrival.from
+    let k = 0u64
+    let place = c.o.m.next_live(target, 0, c.o.total)
+    while place < c.o.total {
+      c.values[place] = arrival.values[k]
+      k += 1
+      place = c.o.m.next_live(target, place + 1, c.o.total)
+    }
+    c.arrive(target, Reason { pc: target, turned: true })
+  }
+  c.built[block] = true
+}
+
+pub fn Composer.find_order(mut c: Composer) {
+  let count = c.o.blocks.len()
+  let seen: Vec<bool> = Vec.filled(count, false)
+  let after: Vec<Vec<u64>> = []
+  for b in 0..count {
+    let next: Vec<u64> = []
+    for pc in c.o.blocks[b].start..c.o.blocks[b].end {
+      let targets = c.o.successors(pc)
+      if c.o.entered[pc - c.o.m.first] != NOWHERE { targets.push(pc + 1) }
+      for target in targets {
+        let block = c.o.block_of[target - c.o.m.first]
+        if block != NOWHERE && target == c.o.blocks[block.to_u64()].start && !next.contains(block.to_u64()) { next.push(block.to_u64()) }
+      }
+    }
+    after.push(next)
+  }
+  let finished: Vec<u64> = []
+  for root in 0..count {
+    if seen[root] { continue }
+    seen[root] = true
+    let stack: Vec<(u64, u64)> = [(root, 0)]
+    while stack.try_pop() is .Some(top) {
+      let (block, k) = top
+      if k == after[block].len() {
+        finished.push(block)
+        continue
+      }
+      stack.push((block, k + 1))
+      let next = after[block][k]
+      if seen[next] { continue }
+      seen[next] = true
+      stack.push((next, 0))
+    }
+  }
+  finished.reverse()
+  c.order = finished
+}
+
+pub fn Composer.fork(mut c: Composer, data: u64, a: u32, b: u32, frame: u32, taken: u64, rest: u64) {
+  let yes = c.g.open()
+  let no = c.g.open()
+  let _ = c.add(.Branch, data, a, b, frame, IN_FRAME)
+  c.g.connect(c.here, yes)
+  c.g.connect(c.here, no)
+  c.here = yes
+  c.flow(taken)
+  c.here = no
+  c.flow(rest)
+}
+
+pub fn Composer.enter(mut c: Composer, pc: u64, head: bool) {
+  let entry = c.g.open()
+  c.g.connect(0, entry)
+  c.entries.push((entry, pc, head))
+  c.here = entry
+  for value in mut c.values { value = c.absent }
+  let place = c.o.m.next_live(pc, 0, c.o.total)
+  while place < c.o.total {
+    c.values[place] = c.add(.Parameter, place, ichor.jit.NONE, ichor.jit.NONE, ichor.jit.NONE, IN_FRAME)
+    place = c.o.m.next_live(pc, place + 1, c.o.total)
+  }
+}
+
+pub fn Composer.general(mut c: Composer, i: Instruction) {
+  let clobbers = i.op == .SetProperty || i.op == .DefineProperty || i.op == .SetGlobal || i.op == .SetIndex || i.op == .ArrayPush
+  let result = c.act(DO_GENERAL, ichor.jit.NONE, ichor.jit.NONE, clobbers, IN_FRAME)
+  if writes(i) { c.put(i.a, result) }
+}
+
+pub fn Composer.arithmetic(mut c: Composer, i: Instruction) -> bool {
+  let sight = c.o.sight()
+  let fixed = takes_integer(i.op) || i.op == .Increment || i.op == .Decrement
+  let constant = Value.integer(if i.op == .Increment || i.op == .Decrement { 1 } else { i.integer() }).bits & 0xffff_ffff
+  let op = plain_op(i.op)
+  let left = numeric(c.kind(i.b), sight.left)
+  let right = if fixed { IN_INTEGER } else { numeric(c.kind(i.c), sight.right) }
+  if left == IN_FRAME || right == IN_FRAME { return false }
+  let whole = sight.result & SAW_ANY == SAW_INTEGER
+  if whole && op != .Divide && left == IN_INTEGER && right == IN_INTEGER {
+    let x = c.integer(i.b)
+    let y = if fixed { c.fixed(constant, IN_INTEGER) } else { c.integer(i.c) }
+    let frame = c.struck()
+    let result = if op == .Multiply { c.add(.Check, TAKE_PRODUCT, x, y, frame, IN_INTEGER) } else { c.add(if op == .Add { .Add } else { .Subtract }, 0, x, y, frame, IN_INTEGER) }
+    c.put(i.a, result)
+    return true
+  }
+  let x = c.real(i.b, sight.left)
+  let y = if fixed { c.fixed(constant.to_u32().to_i32().to_f64().to_bits(), IN_DOUBLE) } else { c.real(i.c, sight.right) }
+  let operation: ichor.jit.Operation = match op {
+    .Add => .AddReal
+    .Subtract => .SubtractReal
+    .Multiply => .MultiplyReal
+    _ => .DivideReal
+  }
+  let result = c.add(operation, 0, x, y, ichor.jit.NONE, IN_DOUBLE)
+  let result = if whole { c.check(TAKE_WHOLE, result, ichor.jit.NONE, IN_INTEGER) } else { result }
+  c.put(i.a, result)
+  true
+}
+
+pub fn Composer.remainder(mut c: Composer, i: Instruction) -> bool {
+  let sight = c.o.sight()
+  if sight.result & SAW_ANY != SAW_INTEGER || numeric(c.kind(i.b), sight.left) != IN_INTEGER || numeric(c.kind(i.c), sight.right) != IN_INTEGER { return false }
+  let x = c.integer(i.b)
+  let y = c.integer(i.c)
+  let result = c.check(TAKE_REMAINDER, x, y, IN_INTEGER)
+  c.put(i.a, result)
+  true
+}
+
+pub fn Composer.bitwise(mut c: Composer, i: Instruction) -> bool {
+  let sight = c.o.sight()
+  let fixed = takes_integer(i.op)
+  if numeric(c.kind(i.b), sight.left) == IN_FRAME { return false }
+  if i.op == .BitNot {
+    let x = c.bits(i.b, sight.left)
+    let ones = c.fixed(0xffff_ffff, IN_INTEGER)
+    let result = c.add(.Xor, 0, x, ones, ichor.jit.NONE, IN_INTEGER)
+    c.put(i.a, result)
+    return true
+  }
+  if !fixed && numeric(c.kind(i.c), sight.right) == IN_FRAME { return false }
+  let x = c.bits(i.b, sight.left)
+  let y = if fixed { c.fixed(Value.integer(i.integer()).bits & 0xffff_ffff, IN_INTEGER) } else { c.bits(i.c, sight.right) }
+  let operation: ichor.jit.Operation = match plain_op(i.op) {
+    .BitAnd => .And
+    .BitOr => .Or
+    .BitXor => .Xor
+    .ShiftLeft => .ShiftLeft
+    .ShiftRight => .ShiftRight
+    _ => .ShiftRightUnsigned
+  }
+  let result = c.add(operation, 0, x, y, ichor.jit.NONE, IN_INTEGER)
+  if operation == .ShiftRightUnsigned {
+    if sight.result & SAW_ANY != SAW_INTEGER {
+      let result = c.pure(UNSIGNED_TO_REAL, result, ichor.jit.NONE, IN_DOUBLE)
+      c.put(i.a, result)
+      return true
+    }
+    let zero = c.fixed(0, IN_INTEGER)
+    c.guard(test_of(TEST_WORD, .GreaterEqual), result, zero)
+  }
+  c.put(i.a, result)
+  true
+}
+
+pub fn Composer.negate(mut c: Composer, i: Instruction) -> bool {
+  let sight = c.o.sight()
+  let kind = numeric(c.kind(i.b), sight.left)
+  if kind == IN_FRAME { return false }
+  let result = if kind == IN_INTEGER && sight.result & SAW_ANY == SAW_INTEGER {
+    let x = c.integer(i.b)
+    c.check(TAKE_NEGATIVE, x, ichor.jit.NONE, IN_INTEGER)
+  } else {
+    let x = c.real(i.b, sight.left)
+    c.pure(NEGATE_REAL, x, ichor.jit.NONE, IN_DOUBLE)
+  }
+  c.put(i.a, result)
+  true
+}
+
+pub fn Composer.transfer(mut c: Composer, i: Instruction) -> bool {
+  let kind = numeric(c.kind(i.b), c.o.sight().left)
+  if i.op != .Move {
+    if kind == IN_FRAME { return false }
+    if kind == IN_INTEGER { let _ = c.integer(i.b) } else {
+      let mask = c.o.sight().left
+      let _ = c.real(i.b, mask)
+    }
+  }
+  let value = c.values[i.b.to_u64()]
+  c.put(i.a, value)
+  true
+}
+
+pub fn Composer.constant(mut c: Composer, place: u16, value: Value) {
+  let result = if value.is_integer() { c.fixed(value.bits & 0xffff_ffff, IN_INTEGER) } else if value.is_number() { c.fixed(value.to_double().to_bits(), IN_DOUBLE) } else { c.fixed(value.bits, IN_FRAME) }
+  c.put(place, result)
+}
+
+pub fn Composer.compare(mut c: Composer, i: Instruction) -> Option<(u32, u32, u64)> {
+  let sight = c.o.sight()
+  let fixed = takes_integer(i.op)
+  let first = if is_test(i.op) { i.a } else { i.b }
+  let second = if is_test(i.op) { i.b } else { i.c }
+  let left = numeric(c.kind(first), sight.left)
+  let right = if fixed { IN_INTEGER } else { numeric(c.kind(second), sight.right) }
+  if left == IN_FRAME || right == IN_FRAME { return .None }
+  let whole = left == IN_INTEGER && right == IN_INTEGER
+  let (integer, fraction): (ichor.jit.Condition, ichor.jit.Condition) = match i.op {
+    .Equal | .StrictEqual | .TestEqual | .TestStrictEqual | .TestEqualInteger | .TestStrictEqualInteger => (.Equal, .Equal)
+    .NotEqual | .StrictNotEqual => (.NotEqual, .NotEqual)
+    _ => conditions(i.op)
+  }
+  let constant = Value.integer(i.integer()).bits & 0xffff_ffff
+  if whole {
+    let x = c.integer(first)
+    let y = if fixed { c.fixed(constant, IN_INTEGER) } else { c.integer(second) }
+    return .Some((x, y, test_of(TEST_WORD, integer)))
+  }
+  let x = c.real(first, sight.left)
+  let y = if fixed { c.fixed(constant.to_u32().to_i32().to_f64().to_bits(), IN_DOUBLE) } else { c.real(second, sight.right) }
+  .Some((x, y, test_of(TEST_REAL, fraction)))
+}
+
+pub fn Composer.load(mut c: Composer, object: u32, field: u64) -> u32 { c.add(.Load, field, object, ichor.jit.NONE, ichor.jit.NONE, IN_FRAME) }
+
+pub fn Composer.require_field(mut c: Composer, object: u32, field: u64, bits: u64, kind: u64) {
+  let found = c.load(object, field)
+  let wanted = c.fixed(bits, IN_FRAME)
+  c.guard(test_of(kind, .Equal), found, wanted)
+}
+
+pub fn Composer.require_fit(mut c: Composer, object: u32, cache: Cache) {
+  c.require_field(object, FIELD_SHAPE, cache.shape.to_u64(), TEST_WORD)
+  if cache.holder == 0 || cache.prototype == HOLE { return }
+  c.require_field(object, FIELD_PROTOTYPE, cache.prototype.bits, TEST_LONG)
+  c.require_field(object, FIELD_KIND, (kind_number(cache.kind) ?? 0).to_u64(), TEST_WORD)
+}
+
+pub fn Composer.get_property(mut c: Composer, i: Instruction, key: Key) -> bool {
+  let sight = c.o.sight()
+  if sight.site == 0 || c.kind(i.b) != IN_FRAME { return false }
+  if key == c.o.m.length {
+    if sight.site != SITE_LIST { return false }
+    let object = c.object(i.b)
+    let result = c.act(DO_LENGTH, object, ichor.jit.NONE, false, IN_INTEGER)
+    c.put(i.a, result)
+    return true
+  }
+  let known = c.o.usable()
+  if known.is_empty() { return false }
+  let object = c.object(i.b)
+  let result = if known.len() > 1 { c.act(DO_GET_VARIANT, object, ichor.jit.NONE, false, IN_FRAME) } else {
+    let cache = known[0]
+    c.require_fit(object, cache)
+    let holder = if cache.holder == 0 { object } else { c.pure(HOLDER_OF | cache.holder.to_u64() << 8, ichor.jit.NONE, ichor.jit.NONE, IN_FRAME) }
+    let start = c.load(holder, FIELD_START)
+    c.load(start, FIELD_FIRST + cache.slot.to_u64())
+  }
+  c.narrow(i.a, result, sight.result)
+  true
+}
+
+pub fn Composer.is_plain(c: Composer, place: u16) -> bool {
+  let node = c.g.nodes[c.values[place.to_u64()].to_u64()]
+  c.kind(place) != IN_FRAME || node.operation == .Constant && !Value { bits: node.data }.is_object() && node.data >= UNDEFINED.bits && node.data <= UNDEFINED.bits + 3
+}
+
+pub fn Composer.set_property(mut c: Composer, i: Instruction) -> bool {
+  let sight = c.o.sight()
+  let variants = c.o.variants[c.o.m.pc - c.o.m.first].clone()
+  if sight.site == 0 || c.kind(i.a) != IN_FRAME || variants.is_empty() { return false }
+  let first = variants[0]
+  if first.holder == LEXICAL {
+    if variants.len() != 1 || first.epoch != c.o.epoch || kind_number(first.kind) is .None { return false }
+    let object = c.object(i.a)
+    c.require_fit(object, first)
+    let value = c.boxed(i.c)
+    let _ = c.act(DO_APPEND, object, value, true, IN_FRAME)
+    let shape = c.fixed(first.slot.to_u64(), IN_FRAME)
+    let _ = c.add(.Store, FIELD_SHAPE, object, shape, ichor.jit.NONE, IN_FRAME)
+    return true
+  }
+  let known = c.o.usable()
+  if known.len() != variants.len() { return false }
+  for cache in known { if cache.holder != 0 { return false } }
+  let object = c.object(i.a)
+  if known.len() > 1 {
+    let value = c.boxed(i.c)
+    let _ = c.act(DO_SET_VARIANT, object, value, true, IN_FRAME)
+    return true
+  }
+  c.require_fit(object, first)
+  let value = c.boxed(i.c)
+  if !c.is_plain(i.c) { let _ = c.act(DO_BARRIER, object, value, false, IN_FRAME) }
+  let start = c.load(object, FIELD_START)
+  let _ = c.add(.Store, FIELD_FIRST + first.slot.to_u64(), start, value, ichor.jit.NONE, IN_FRAME)
+  true
+}
+
+pub fn Composer.get_index(mut c: Composer, i: Instruction) -> bool {
+  let sight = c.o.sight()
+  if sight.site == 0 || numeric(c.kind(i.c), sight.left) != IN_INTEGER || c.kind(i.b) != IN_FRAME { return false }
+  let element = sight.site.to_u64() - 1
+  let lists = sight.site == SITE_LIST || sight.site == SITE_RECORD
+  if !lists && (element >= 10 || element == 7) { return false }
+  let object = c.object(i.b)
+  let index = c.integer(i.c)
+  if lists {
+    let result = c.act(DO_GET_ELEMENT, object, index, false, IN_FRAME)
+    c.narrow(i.a, result, sight.result)
+    return true
+  }
+  let kind = if element >= 8 || element == 6 && sight.result & SAW_DOUBLE != 0 { IN_DOUBLE } else { IN_INTEGER }
+  let result = c.act(DO_GET_ELEMENT, object, index, false, kind)
+  c.put(i.a, result)
+  true
+}
+
+pub fn Composer.set_index(mut c: Composer, i: Instruction) -> bool {
+  let sight = c.o.sight()
+  if sight.site == 0 || numeric(c.kind(i.b), sight.left) != IN_INTEGER || c.kind(i.a) != IN_FRAME { return false }
+  if sight.site != SITE_LIST && sight.site != SITE_RECORD {
+    let element = sight.site.to_u64() - 1
+    if element >= 10 || element == 2 || element == 7 || numeric(c.kind(i.c), sight.right) == IN_FRAME { return false }
+    if numeric(c.kind(i.c), sight.right) == IN_INTEGER { let _ = c.integer(i.c) } else { let _ = c.real(i.c, sight.right) }
+  }
+  let object = c.object(i.a)
+  let index = c.integer(i.b)
+  let _ = c.act(DO_SET_ELEMENT, object, index, false, IN_FRAME)
+  true
+}
+
+pub fn Composer.special(mut c: Composer, program: Program, i: Instruction) -> bool {
+  match i.op {
+    .Constant => {
+      c.constant(i.a, program.constants[i.target()])
+      return true
+    }
+    .Undefined | .Null | .False | .True | .Hole => {
+      let offset: u64 = match i.op {
+        .Undefined => 0
+        .Null => 1
+        .False => 2
+        .True => 3
+        _ => 4
+      }
+      let result = c.fixed(UNDEFINED.bits + offset, IN_FRAME)
+      c.put(i.a, result)
+      return true
+    }
+    .Move => { return c.transfer(i) }
+    _ => {}
+  }
+  if c.o.sight().site == SITE_MIXED { return false }
+  match i.op {
+    .Add | .Subtract | .Multiply | .Divide | .AddInteger | .SubtractInteger | .Increment | .Decrement => c.arithmetic(i)
+    .Remainder => c.remainder(i)
+    .BitAnd | .BitOr | .BitXor | .ShiftLeft | .ShiftRight | .ShiftRightUnsigned | .BitAndInteger | .BitOrInteger | .ShiftLeftInteger | .ShiftRightInteger | .ShiftRightUnsignedInteger | .BitNot => c.bitwise(i)
+    .Negate => c.negate(i)
+    .ToNumber | .ToNumeric => c.transfer(i)
+    .Less | .LessEqual | .Greater | .GreaterEqual | .Equal | .NotEqual | .StrictEqual | .StrictNotEqual => {
+      if c.compare(i) is .Some(found) {
+        let (a, b, data) = found
+        let result = c.pure(BOOLEAN_OF | data << 8, a, b, IN_FRAME)
+        c.put(i.a, result)
+        true
+      } else { false }
+    }
+    .GetIndex => c.get_index(i)
+    .SetIndex => c.set_index(i)
+    .GetProperty => c.get_property(i, program.keys[c.o.m.keys + i.c.to_u64()])
+    .SetProperty => c.set_property(i)
+    .Callee | .NewTarget => {
+      let scope = c.o.scope_of[c.o.m.pc - c.o.m.first].to_u64()
+      if scope == 0 { return false }
+      let bits = if i.op == .Callee || c.o.scopes[scope].constructs { c.o.scopes[scope].callee.bits } else { UNDEFINED.bits }
+      let result = c.fixed(bits, IN_FRAME)
+      c.put(i.a, result)
+      true
+    }
+    _ => false
+  }
+}
+
+pub fn Composer.enter_scope(mut c: Composer, i: Instruction, scope: u64) {
+  let start = c.o.scopes[scope].start
+  let base = c.o.scopes[scope].offset.to_u16()
+  let receiver = c.o.scopes[scope].receiver
+  if c.o.scopes[scope].accesses {
+    if c.kind(receiver) != IN_FRAME {
+      c.leave(LEAVE_STRIKE, true)
+      return
+    }
+    let object = c.object(receiver)
+    let known = c.o.variants[c.o.m.pc - c.o.m.first].clone()
+    if known.len() == 1 { c.require_fit(object, known[0]) } else { let _ = c.act(DO_CHECK_VARIANTS, object, ichor.jit.NONE, false, IN_FRAME) }
+  } else {
+    let callee = c.boxed(i.b)
+    let wanted = c.fixed(c.o.scopes[scope].callee.bits, IN_FRAME)
+    c.guard(test_of(TEST_LONG, .Equal), callee, wanted)
+  }
+  if c.o.scopes[scope].constructs {
+    let result = c.act(DO_ALLOCATE, ichor.jit.NONE, ichor.jit.NONE, false, IN_FRAME)
+    c.put(base, result)
+  } else if c.o.m.is_live(start, base.to_u64()) {
+    let given = c.values[receiver.to_u64()]
+    if !c.o.scopes[scope].coerces { c.put(base, given) } else if c.o.sight().right & SAW_ANY == SAW_OBJECT {
+      let given = c.boxed(receiver)
+      let _ = c.check(TAKE_OBJECT, given, ichor.jit.NONE, IN_INTEGER)
+      c.put(base, given)
+    } else {
+      let given = c.boxed(receiver)
+      let none = c.fixed(UNDEFINED.bits, IN_FRAME)
+      c.guard(test_of(TEST_LONG, .Equal), given, none)
+      let global = c.act(DO_GLOBAL, ichor.jit.NONE, ichor.jit.NONE, false, IN_FRAME)
+      c.put(base, global)
+    }
+  }
+  for k in 0u16..c.o.scopes[scope].parameters.to_u16() {
+    let value = if k < c.o.scopes[scope].amount { c.values[(c.o.scopes[scope].given + k).to_u64()] } else { c.fixed(UNDEFINED.bits, IN_FRAME) }
+    c.put(base + 1 + k, value)
+  }
+  c.flow(start)
+}
+
+pub fn Composer.finish_scope(mut c: Composer, i: Instruction, scope: u64) {
+  let call = c.o.scopes[scope].call
+  let target = c.o.scopes[scope].result
+  let result = if c.o.scopes[scope].constructs {
+    if c.kind(i.a) == IN_FRAME {
+      let value = c.values[i.a.to_u64()]
+      let frame = c.plain()
+      let _ = c.add(.Check, TAKE_PRIMITIVE, value, ichor.jit.NONE, frame, IN_FRAME)
+    }
+    c.values[c.o.scopes[scope].offset]
+  } else { c.values[i.a.to_u64()] }
+  c.put(target, result)
+  c.flow(call + 1)
+}
+
+pub fn Composer.decide(mut c: Composer, i: Instruction) {
+  let taken = c.o.at(c.o.m.pc + 1).target()
+  let rest = c.o.m.pc + 2
+  let (yes, no) = if i.x == 1 { (taken, rest) } else { (rest, taken) }
+  if c.o.sight().site != SITE_MIXED {
+    if !takes_integer(i.op) && c.kind(i.b) == IN_FRAME && (i.op == .TestEqual || i.op == .TestStrictEqual) {
+      let node = c.g.nodes[c.values[i.b.to_u64()].to_u64()]
+      let special = node.operation == .Constant && node.data >= UNDEFINED.bits && node.data <= UNDEFINED.bits + 3
+      if special && i.op == .TestStrictEqual {
+        let x = c.boxed(i.a)
+        let y = c.values[i.b.to_u64()]
+        c.fork(test_of(TEST_LONG, .Equal), x, y, ichor.jit.NONE, yes, no)
+        return
+      }
+      if special && node.data <= UNDEFINED.bits + 1 {
+        let x = c.boxed(i.a)
+        c.fork(test_of(TEST_NULLISH, .Equal), x, ichor.jit.NONE, ichor.jit.NONE, yes, no)
+        return
+      }
+    }
+    if c.compare(i) is .Some(found) {
+      let (a, b, data) = found
+      c.fork(data, a, b, ichor.jit.NONE, yes, no)
+      return
+    }
+  }
+  let frame = c.plain()
+  c.fork(test_of(TEST_TRANSLATED, .Equal) | c.o.m.pc - c.o.m.first << 16, ichor.jit.NONE, ichor.jit.NONE, frame, taken, rest)
+}
+
+pub fn Composer.choose(mut c: Composer, i: Instruction) {
+  let rest = c.o.m.pc + 1
+  if i.op == .JumpTrue || i.op == .JumpFalse {
+    let (yes, no) = if i.op == .JumpTrue { (i.target(), rest) } else { (rest, i.target()) }
+    if numeric(c.kind(i.a), c.o.sight().left) == IN_INTEGER {
+      let x = c.integer(i.a)
+      c.fork(0, x, ichor.jit.NONE, ichor.jit.NONE, yes, no)
+      return
+    }
+    let node = c.g.nodes[c.values[i.a.to_u64()].to_u64()]
+    if node.operation == .Pure && node.data & 0xff == BOOLEAN_OF {
+      c.fork(node.data >> 8, node.a, node.b, ichor.jit.NONE, yes, no)
+      return
+    }
+  }
+  let frame = c.plain()
+  c.fork(test_of(TEST_TRANSLATED, .Equal) | c.o.m.pc - c.o.m.first << 16, ichor.jit.NONE, ichor.jit.NONE, frame, i.target(), rest)
+}
+
+pub fn Composer.step(mut c: Composer, program: Program) -> bool {
+  let i = c.o.at(c.o.m.pc)
+  let at = c.o.m.pc - c.o.m.first
+  let scope = c.o.scope_of[at].to_u64()
+  c.o.m.after = c.o.m.pc + 1
+  c.o.m.keys = c.o.scopes[scope].keys
+  if c.o.sight().result & SEEN == 0 && c.o.attempts < GUESSES && i.op != .Jump {
+    c.leave(LEAVE_STRIKE, true)
+    return false
+  }
+  if i.op == .Jump {
+    if i.target() <= c.o.m.pc { let _ = c.act(DO_SPEND, ichor.jit.NONE, ichor.jit.NONE, false, IN_FRAME) }
+    c.flow(i.target())
+    return false
+  }
+  if is_test(i.op) {
+    c.decide(i)
+    return false
+  }
+  if i.op == .JumpTrue || i.op == .JumpFalse || i.op == .JumpNullish || i.op == .JumpDefined || i.op == .JumpHole {
+    c.choose(i)
+    return false
+  }
+  if c.o.entered[at] != NOWHERE && c.o.sight().site != SITE_MIXED {
+    c.enter_scope(i, c.o.entered[at].to_u64())
+    return false
+  }
+  if scope > 0 && i.op == .Return {
+    c.finish_scope(i, scope)
+    return false
+  }
+  if c.special(program, i) { return true }
+  let small = (i.op == .NewObject || i.op == .NewArray) && (i.b == 0 || room_for(i.b.to_u64()).to_u32() <= LARGEST_SPARE)
+  if stays_inline(i.op) || small {
+    c.general(i)
+    return true
+  }
+  if scope > 0 {
+    let outer = scope
+    while c.o.scopes[outer].depth > 1 { outer = c.o.scopes[outer].parent.to_u64() }
+    let call = c.o.scopes[outer].call
+    c.leave(LEAVE_SCOPE, false)
+    if !c.outs.contains(call) { c.land(call) }
+    return false
+  }
+  c.leave(LEAVE_GENERAL, false)
+  if is_final(i.op) { return false }
+  c.enter(c.o.m.pc + 1, false)
+  true
+}
+
+pub fn Composer.begin(mut c: Composer) {
+  c.g = ichor.jit.Graph {}
+  c.g.inverses.push((TAKE_INTEGER, BOX_INTEGER))
+  c.g.inverses.push((TAKE_REAL, BOX_REAL))
+  c.kinds.clear()
+  c.reasons.clear()
+  c.starts.clear()
+  c.arrivals.clear()
+  c.waiting.clear()
+  c.built.clear()
+  c.places.clear()
+  c.entries.clear()
+  c.outs.clear()
+  c.here = c.g.open()
+  c.absent = c.fixed(UNDEFINED.bits, IN_FRAME)
+  c.values = Vec.filled(c.o.total, c.absent)
+  for _ in 0..c.o.blocks.len() {
+    c.starts.push(c.g.open())
+    c.arrivals.push([])
+    c.waiting.push([])
+    c.built.push(false)
+    c.places.push([])
+  }
+}
+
+pub fn Composer.build(mut c: Composer, program: Program) -> bool {
+  c.begin()
+  c.o.changed = false
+  let order = c.order.clone()
+  for b in order {
+    if !c.o.blocks[b].reached { continue }
+    c.receive(b)
+    let start = c.o.blocks[b].start
+    c.here = c.starts[b]
+    for value in mut c.values { value = c.absent }
+    let after = c.o.m.next_live(start, 0, c.o.total)
+    while after < c.o.total {
+      let place = after
+      after = c.o.m.next_live(start, place + 1, c.o.total)
+      let state = c.o.blocks[b].state[place] & KIND_BITS
+      let kind = if state == IN_OBJECT { IN_FRAME } else { state }
+      let phi = c.g.gather(c.here, if kind == IN_DOUBLE { .Real } else { .Word })
+      while c.kinds.len() <= phi.to_u64() { c.kinds.push(IN_FRAME) }
+      c.kinds[phi.to_u64()] = kind
+      c.places[b].push(phi)
+      c.values[place] = phi
+    }
+    let alive = for pc in start..c.o.blocks[b].end {
+      c.o.m.pc = pc
+      if !c.step(program) { break false }
+    } else { true }
+    if !alive { continue }
+    if b + 1 == c.o.blocks.len() { return false }
+    c.flow(c.o.blocks[b].end)
+  }
+  for b in 0..c.o.blocks.len() { if c.o.blocks[b].reached && !c.built[b] { c.o.changed = true } }
+  if c.o.changed { return true }
+  for b in 0..c.o.blocks.len() {
+    let start = c.o.blocks[b].start
+    if !c.o.blocks[b].reached || !c.o.blocks[b].head && b > 0 || start >= c.o.end { continue }
+    c.enter(start, true)
+    c.arrive(start, Reason { pc: start, refused: true })
+  }
+  let outs = c.outs.clone()
+  for call in outs {
+    let target = call + 1
+    c.enter(target, false)
+    c.arrive(target, Reason { pc: target, turned: true })
+  }
+  c.here = 0
+  let _ = c.add(.Enter, 0, ichor.jit.NONE, ichor.jit.NONE, ichor.jit.NONE, IN_FRAME)
+  for b in 0..c.o.blocks.len() {
+    for arrival in c.arrivals[b] { c.g.connect(arrival.from, c.starts[b]) }
+    for k in 0..c.places[b].len() {
+      let inputs: Vec<u32> = []
+      for arrival in c.arrivals[b] { inputs.push(arrival.values[k]) }
+      c.g.inputs.insert(c.places[b][k], inputs)
+    }
+  }
+  true
+}
+
+priv fn compile_graph(move o: Optimizer, program: Program) -> Option<Optimized> {
+  if o.instructions.len() > LARGEST_COMPOSED { return .None }
+  let c = Composer { o }
+  c.o.m.homes = Vec.filled(c.o.total, 1)
+  c.o.m.reals = Vec.filled(c.o.total, 1)
+  c.o.reach_heads()
+  c.find_order()
+  for _ in 0..MOST_ROUNDS {
+    if !c.build(program) { return .None }
+    if !c.o.changed { return c.emit(program) }
+  }
+  .None
+}

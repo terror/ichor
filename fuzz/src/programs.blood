@@ -348,7 +348,7 @@ priv fn Writer.statement(mut w: Writer, depth: u64) {
       w.line("o = small($value);")
     }
     22 => {
-      let action = w.pick(["delete o.x;", "delete p.y;", "Object.freeze(o);", "Object.setPrototypeOf(p, Solid.prototype);", "Object.defineProperty(p, 'y', { get() { effects++; return n; }, configurable: true });", "Point.prototype.z = n;", "delete Point.prototype.z;", "p = p.add(shared.point);", "o = { ...p, z: n };", "({ x: n, y: m = 3 } = p);", "[n, m = 2] = r;", "p = Object.create(shared.point);"])
+      let action = w.pick(["delete o.x;", "delete p.y;", "Object.freeze(o);", "Object.setPrototypeOf(p, Solid.prototype);", "Object.defineProperty(p, 'y', { get() { effects++; return n; }, configurable: true });", "Point.prototype.z = n;", "delete Point.prototype.z;", "p = p.add(shared.point);", "o = { ...p, z: n };", "({ x: n, y: m = 3 } = p);", "[n, m = 2] = r;", "p = Object.create(shared.point);", "Object.defineProperty(Point.prototype, 'sum', { get() { return this.y; }, set(value) { this.y = value; }, configurable: true });", "Object.defineProperty(Point.prototype, 'sum', { value: n, writable: true, configurable: true });", "Object.defineProperty(Solid.prototype, 'sum', { get() { return this.w; }, configurable: true });", "delete Solid.prototype.sum;"])
       w.line(action)
     }
     23 => {

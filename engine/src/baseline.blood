@@ -300,6 +300,7 @@ pub struct Context {
   spare_strings: u64 = 0
   spare_closures: u64 = 0
   decimals: u64 = 0
+  spills: [u64; 256] = [0; 256]
 }
 
 @repr(C)
