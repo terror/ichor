@@ -27,6 +27,15 @@ test "calls agree in every mode" {
   } }
 }
 
+test "forwarded arguments agree in every mode" {
+  provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native } {
+    agree([
+      "const create = () => function () { this.foo.apply(this, arguments) }; const A = create(); const B = create(); A.prototype = { foo(a, b) { this.a = a; this.b = b } }; B.prototype = { foo(a) { this.c = a; if (a === 390 && B.stop) throw a } }; const run = (count) => { let sum = 0; for (let i = 0; i < 400; i++) { const bar = new A(i, count ? 1 : 1.5); const baz = new B(i); sum += bar.a + (bar.b ?? 7) + baz.c } return sum }; for (let i = 0; i < 40; i++) { if (i === 12) A.prototype.foo = function (a) { this.a = arguments.length + a }; if (i === 16) B.stop = true; if (i === 20) B.stop = false; if (i === 24) A.prototype = { foo(a) { this.a = -a } }; if (i === 28) B.prototype.foo = 1; if (i === 32) B.prototype.foo = Math.abs; if (i === 36) Function.prototype.apply = function (bar, baz) { bar.c = baz.length; bar.a = 1 }; try { console.log(run(i & 1)) } catch (baz) { console.log(String(baz)) } }",
+      "function foo(a, b) { return this.a + a + (b === undefined ? 0 : b) } const bar = { a: 1, call() { const baz = foo.apply(this, arguments); return baz + 1 } }; const run = (bob) => { let sum = ''; for (let i = 0; i < 400; i++) { const baz = i % 3 ? bar.call(i, bob) : bar.call(i); if (i > 390) sum += baz + ' ' } return sum }; for (let i = 0; i < 20; i++) console.log(run(i < 10 ? i : i < 15 ? 'c' : { valueOf: () => i }))",
+    ])
+  } }
+}
+
 test "globals agree in every mode" {
   provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native } {
     agree([

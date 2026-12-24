@@ -86,6 +86,9 @@ priv struct Scope {
   result: u16 = 0
   sibling: u32 = NOWHERE
   open: bool = false
+  forward: u64 = 0
+  target: Value = UNDEFINED
+  through: Value = UNDEFINED
   class: u32 = 0
   shape: u32 = 0
   depth: u32 = 0
@@ -249,7 +252,13 @@ pub fn Optimizer.find_live(mut o: Optimizer, program: Program) {
     } else if scope > 0 && !moves_along(i.op) {
       read.push(.None)
     } else {
-      read.push(reads(program, o.scopes[scope].code, i))
+      let passed = if o.scopes[scope].forward == first + at { o.scopes[scope].amount } else { 0 }
+      let given = o.scopes[scope].given
+      let places = reads(program, o.scopes[scope].code, i)
+      read.push(if passed == 0 { places } else {
+        let own = places ?? []
+        .Some(Vec.from_fn(own.len() + passed.to_u64(), |k| if k < own.len() { own[k] } else { given + (k - own.len()).to_u16() }))
+      })
     }
   }
   let following = Vec.from_fn(count, |at| o.successors(first + at))
@@ -1932,7 +1941,7 @@ priv fn relocate(i: Instruction, offset: u16, by: u64) -> Instruction {
   Instruction { op: i.op, x: i.x, a: if a { i.a + offset } else { i.a }, b: if b { i.b + offset } else { i.b }, c: if c { i.c + offset } else { i.c } }
 }
 
-priv fn may_enter(vm: Vm, callee: Value, constructs: bool) -> bool {
+priv fn may_enter(vm: Vm, callee: Value, constructs: bool, forwards: bool) -> bool {
   if kind_of(vm, callee) != .Closure { return false }
   let code = vm.closures[vm.heap.objects[callee.id().to_u64()].data].code.to_u64()
   let source: view Code = vm.program.codes[code]
@@ -1942,7 +1951,7 @@ priv fn may_enter(vm: Vm, callee: Value, constructs: bool) -> bool {
   if first >= vm.sights.len() || vm.sights[first].result & SEEN == 0 { return false }
   for pc in first..first + source.size.to_u64() {
     let i = vm.program.instructions[pc]
-    if relocates(i.op) && i.target() <= pc || i.op == .Return && i.x != 0 || i.op == .Arguments { return false }
+    if relocates(i.op) && i.target() <= pc || i.op == .Return && i.x != 0 || i.op == .Arguments && !(forwards && forward_of(vm, code) is .Some(_)) { return false }
   }
   true
 }
@@ -1958,7 +1967,7 @@ pub fn Optimizer.expand(mut o: Optimizer, mut vm: Vm) {
     at += 1
     let accesses = (i.op == .GetProperty || i.op == .SetProperty) && gives_access(o.variants[here])
     if i.op != .Call && i.op != .New && !accesses || o.sights[here].site == SITE_MIXED || o.sights[here].result & SEEN == 0 || o.scopes[outer].depth >= DEEPEST_INLINE { continue }
-    let callees = callees_at(vm, place)
+    let callees: Vec<Value> = if o.scopes[outer].forward == o.m.first + here { [o.scopes[outer].target] } else { callees_at(vm, place) }
     if callees.len() > 1 && !o.several { continue }
     let guarded = false
     for handler in vm.program.codes[o.scopes[outer].code].handlers {
@@ -1977,6 +1986,101 @@ pub fn Optimizer.expand(mut o: Optimizer, mut vm: Vm) {
   }
 }
 
+@derive(Copy)
+priv struct Forward {
+  call: u64
+  source: u64
+  owned: bool
+}
+
+priv struct Passed {
+  target: Value = UNDEFINED
+  through: Value = UNDEFINED
+  variants: Vec<Cache> = []
+}
+
+priv fn forward_of(vm: Vm, code: u64) -> Option<Forward> {
+  let source: view Code = vm.program.codes[code]
+  if !source.variadic { return .None }
+  let first = source.entry.to_u64()
+  let size = source.size.to_u64()
+  let held: Vec<bool> = Vec.filled(source.registers.to_u64(), false)
+  let owners: Vec<bool> = Vec.from_fn(source.registers.to_u64(), |k| k == 0)
+  let origins: Vec<u64> = Vec.filled(source.registers.to_u64(), size)
+  let owned: Vec<bool> = Vec.filled(size, false)
+  for at in 0..size {
+    let i = vm.program.instructions[first + at]
+    if i.a <= source.parameters.to_u16() { return .None }
+    let a = i.a.to_u64()
+    let b = i.b.to_u64()
+    match i.op {
+      .Arguments => {
+        held[a] = true
+        owners[a] = false
+        origins[a] = size
+      }
+      .Move => {
+        held[a] = held[b]
+        owners[a] = owners[b]
+        origins[a] = origins[b]
+      }
+      .GetProperty | .GetGlobal | .Undefined => {
+        if i.op == .GetProperty && held[b] { return .None }
+        owned[at] = i.op == .GetProperty && owners[b]
+        held[a] = false
+        owners[a] = false
+        origins[a] = at
+      }
+      .Call => {
+        if i.c != 2 || held[b] || held[b + 1] || held[b + 2] || !held[b + 3] || origins[b] == size || origins[b + 1] == size { return .None }
+        let method = vm.program.instructions[first + origins[b]]
+        if method.op != .GetProperty || vm.program.keys[source.keys.to_u64() + method.c.to_u64()] != vm.names.apply { return .None }
+        held[a] = false
+        let straight = true
+        for later in at + 1..size {
+          let next = vm.program.instructions[first + later]
+          let places = reads(vm.program, code, next) ?? return .None
+          for place in places { if held[place.to_u64()] { return .None } }
+          if relocates(next.op) { straight = false }
+          if straight && writes(next) { held[next.a.to_u64()] = false }
+        }
+        let source = origins[b + 1]
+        return .Some(Forward { call: at, source, owned: owned[source] })
+      }
+      _ => { return .None }
+    }
+  }
+  .None
+}
+
+pub fn Optimizer.passed_function(mut o: Optimizer, mut vm: Vm, callee: Value, constructs: bool, forward: Forward) -> Option<Passed> {
+  let code = vm.closures[vm.heap.objects[callee.id().to_u64()].data].code.to_u64()
+  let first = vm.program.codes[code].entry.to_u64()
+  let keys = vm.program.codes[code].keys.to_u64()
+  let i = vm.program.instructions[first + forward.source]
+  let natives = callees_at(vm, first + forward.call)
+  if natives.len() != 1 || kind_of(vm, natives[0]) != .Native || vm.natives[vm.heap.objects[natives[0].id().to_u64()].data].id != .FunctionApply { return .None }
+  let variants: Vec<Cache> = if constructs && forward.owned {
+    let prototype = vm.heap.slot_of(callee.id().to_u64(), PROTOTYPE_SLOT.to_u64())
+    let shape = vm.heap.rooted_shape(prototype) ?? return .None
+    let key = vm.program.keys[keys + i.c.to_u64()]
+    let cache = Cache { shape, holder: prototype.id(), kind: .Ordinary, epoch: vm.heap.epoch, prototype }
+    [refresh(mut vm, key, cache, false, UNDEFINED, mut o.depends) ?? return .None]
+  } else { variants_at(mut vm, keys, first + forward.source, mut o.depends) }
+  if variants.len() != 1 { return .None }
+  let cache = variants[0]
+  let target = if cache.holder == SETTLED { cache.prototype } else if cache.holder == 0 || cache.holder >= SETTLED { UNDEFINED } else { vm.heap.slot_of(cache.holder.to_u64(), cache.slot.to_u64()) }
+  if !may_enter(vm, target, false, true) { return .None }
+  .Some(Passed { target, through: natives[0], variants })
+}
+
+pub fn Optimizer.resume(o: Optimizer, pc: u64) -> u64 {
+  let at = pc - o.m.first
+  if at >= o.scope_of.len() { return pc }
+  let scope: view Scope = o.scopes[o.scope_of[at].to_u64()]
+  if pc <= scope.forward { scope.start } else { pc }
+}
+
 priv fn callees_at(vm: Vm, pc: u64) -> Vec<Value> { if vm.callees.get_view(pc.to_u32()) is .Some(known) { Vec.from_fn(known.len(), |k| known[k]) } else { [] } }
 
 pub fn Optimizer.enclose(mut o: Optimizer, mut vm: Vm, here: u64, callee: Value, room: u64) -> Option<u32> {
@@ -1984,7 +2088,8 @@ pub fn Optimizer.enclose(mut o: Optimizer, mut vm: Vm, here: u64, callee: Value,
   let outer = o.scope_of[here].to_u64()
   let constructs = i.op == .New
   let accesses = i.op != .Call && i.op != .New
-  if !may_enter(vm, callee, constructs) { return .None }
+  let forwarded = o.scopes[outer].forward == o.m.first + here
+  if !may_enter(vm, callee, constructs, o.several) { return .None }
   let code = vm.closures[vm.heap.objects[callee.id().to_u64()].data].code.to_u64()
   let source: view Code = vm.program.codes[code]
   let size = source.size.to_u64()
@@ -1995,13 +2100,15 @@ pub fn Optimizer.enclose(mut o: Optimizer, mut vm: Vm, here: u64, callee: Value,
     if current == 0 { break }
     current = o.scopes[current].parent.to_u64()
   }
+  let forward = forward_of(vm, code)
+  let passed = if forward is .Some(forward) { o.passed_function(mut vm, callee, constructs, forward) ?? return .None } else { Passed {} }
   let offset = o.scopes[outer].offset + o.scopes[outer].registers
   let entry = source.entry.to_u64()
   let start = o.m.first + o.instructions.len()
   let (receiver, given, amount, result) = match i.op {
     .GetProperty => (i.b, i.b, 0u16, i.a)
     .SetProperty => (i.a, i.c, 1u16, offset.to_u16())
-    _ => (i.b + 1, i.b + 2, i.c, i.a)
+    _ => if forwarded { (i.b + 2, o.scopes[outer].given, o.scopes[outer].amount, i.a) } else { (i.b + 1, i.b + 2, i.c, i.a) }
   }
   let scope = o.scopes.len().to_u32()
   o.scopes.push(Scope {
@@ -2020,6 +2127,9 @@ pub fn Optimizer.enclose(mut o: Optimizer, mut vm: Vm, here: u64, callee: Value,
     given,
     amount,
     result,
+    forward: if forward is .Some(forward) { start + forward.call } else { 0 },
+    target: passed.target,
+    through: if forwarded { o.scopes[outer].through } else { passed.through },
     class: room_class(source.room),
     shape: vm.heap.objects[callee.id().to_u64()].shape,
     depth: o.scopes[outer].depth + 1,
@@ -2029,9 +2139,16 @@ pub fn Optimizer.enclose(mut o: Optimizer, mut vm: Vm, here: u64, callee: Value,
   })
   o.total = std.num.max(o.total, offset + source.registers.to_u64())
   for pc in entry..entry + size {
-    o.instructions.push(relocate(vm.program.instructions[pc], offset.to_u16(), start.wrapping_sub(entry)))
-    o.sights.push(vm.sights[pc])
-    o.variants.push(variants_at(mut vm, vm.program.codes[code].keys.to_u64(), pc, mut o.depends))
+    let i = vm.program.instructions[pc]
+    let i = if forward is .Some(_) && i.op == .Arguments { Instruction { op: .Undefined, a: i.a } } else { i }
+    o.instructions.push(relocate(i, offset.to_u16(), start.wrapping_sub(entry)))
+    if passed.variants.len() == 1 && forward is .Some(forward) && pc == entry + forward.source {
+      o.sights.push(Sight { result: SEEN, site: SITE_RECORD })
+      o.variants.push(passed.variants.clone())
+    } else {
+      o.sights.push(vm.sights[pc])
+      o.variants.push(variants_at(mut vm, vm.program.codes[code].keys.to_u64(), pc, mut o.depends))
+    }
     o.places.push(pc)
     o.scope_of.push(scope)
     o.entered.push(NOWHERE)

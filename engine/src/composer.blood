@@ -107,6 +107,7 @@ pub fn Composer.fixed(mut c: Composer, bits: u64, kind: u8) -> u32 { c.add(.Cons
 pub fn Composer.pure(mut c: Composer, data: u64, a: u32, b: u32, kind: u8) -> u32 { c.add(.Pure, data, a, b, ichor.jit.NONE, kind) }
 
 pub fn Composer.frame(mut c: Composer, reason: Reason) -> u32 {
+  let reason = Reason { pc: c.o.resume(reason.pc), strike: reason.strike, turned: reason.turned, refused: reason.refused }
   let values: Vec<u32> = []
   let place = c.o.m.next_live(reason.pc, 0, c.o.total)
   while place < c.o.total {
@@ -726,7 +727,13 @@ pub fn Composer.enter_scope(mut c: Composer, i: Instruction, scope: u64, guarded
     let known = c.o.variants[c.o.m.pc - c.o.m.first].clone()
     if known.len() == 1 { c.require_fit(object, known[0]) } else { let _ = c.act(DO_CHECK_VARIANTS, object, ichor.jit.NONE, false, IN_FRAME) }
   } else if guarded {
-    let callee = c.boxed(i.b)
+    let forwarded = c.o.scopes[c.o.scopes[scope].parent.to_u64()].forward == c.o.m.pc
+    if forwarded {
+      let native = c.boxed(i.b)
+      let wanted = c.fixed(c.o.scopes[scope].through.bits, IN_FRAME)
+      c.guard(test_of(TEST_LONG, .Equal), native, wanted)
+    }
+    let callee = c.boxed(if forwarded { i.b + 1 } else { i.b })
     let wanted = c.fixed(c.o.scopes[scope].callee.bits, IN_FRAME)
     c.guard(test_of(TEST_LONG, .Equal), callee, wanted)
   }

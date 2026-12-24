@@ -706,6 +706,7 @@ pub fn Emitter.depart(mut e: Emitter, program: Program, node: ichor.jit.Node, ne
   }
   e.flush(e.block, e.step, .None, false)
   if node.data & 0xff == LEAVE_SCOPE {
+    e.c.o.m.pc = e.c.o.resume(e.c.o.m.pc)
     e.c.o.leave_scope(e.c.o.scope_of[at].to_u64())
     return
   }
@@ -753,7 +754,7 @@ pub fn Emitter.emit_step(mut e: Emitter, program: Program, next: u32) {
 pub fn Emitter.finish_exits(mut e: Emitter) {
   for k in 0..e.c.o.m.exits.len() {
     let exit: view Departure = e.c.o.m.exits[k]
-    let (label, pc) = (exit.label, exit.pc.to_u64())
+    let (label, pc) = (exit.label, e.c.o.resume(exit.pc.to_u64()))
     let mark = (if exit.strike { STRUCK } else { 0 }) | (if exit.turned { TURNED } else { 0 }) | e.c.o.m.code.to_u64() << 34
     e.c.o.m.a.bind(label)
     if e.tails[k] is .Some(tail) { e.flush(tail.block, tail.step, .None, true) }

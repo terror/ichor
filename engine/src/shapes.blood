@@ -111,6 +111,12 @@ pub fn Heap.root_shape(mut heap: Heap, prototype: Value, soon: bool) -> u32 {
   shape.to_u32()
 }
 
+pub fn Heap.rooted_shape(heap: Heap, prototype: Value) -> Option<u32> {
+  if !prototype.is_object() { return .None }
+  let object = heap.objects[prototype.id().to_u64()]
+  if object.kind == .Ordinary && object.data >= ROOTED { .Some(object.data.to_u32()) } else { .None }
+}
+
 pub fn Heap.own_shape(mut heap: Heap, object: u32) -> u64 {
   let id = object.to_u64()
   heap.settle(id)

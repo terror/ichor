@@ -8,6 +8,7 @@
   registers across whole functions
 - Call getters and setters directly from compiled code, and inline small ones
 - Inline calls that reach up to four different functions
+- Inline functions that pass their arguments on with `apply`
 - Treat global variables that are never reassigned as constants in compiled code
 - Give every object from a constructor the same hidden class from the first one
   on
