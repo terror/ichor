@@ -79,6 +79,9 @@ priv const CONTEXT_STORE_ELEMENT: u32 = 49
 priv const CONTEXT_MISSING: u32 = 50
 priv const CONTEXT_VALUE: u32 = 51
 priv const CONTEXT_INDEX: u32 = 52
+priv const POOL_OBJECTS: u32 = 0
+priv const POOL_CELLS: u32 = 1
+priv const POOL_SLOTS: u32 = 2
 priv const POOL_STRINGS: u32 = 8
 priv const POOL_CLOSURES: u32 = 9
 
@@ -112,18 +115,10 @@ priv const ROUTINE_COMPUTE: u64 = 21
 priv const COMPUTED: u64 = 30
 priv const ROUTINES: u64 = 51
 
-priv const SPARE_OBJECTS: u32 = 1024
-priv const SPARE_CELLS: u32 = 1024
-priv const SPARE_BLOCKS: u32 = 256
-priv const SPARE_START: u32 = 1792
+priv const POOLS: u32 = 5
+priv const SLOTS_AT_ONCE: u32 = 256
 priv const LARGEST_SPARE: u32 = 6
-priv const STRINGS_START: u32 = 3584
-priv const SPARE_STRINGS: u32 = 1024
-priv const CLOSURES_START: u32 = 4608
-priv const SPARE_CLOSURES: u32 = 1024
-priv const MARKS_START: u32 = 5632
 priv const MOST_MARKS: u32 = 1024
-priv const SPARE_WORDS: u64 = 7680
 priv const SMALL_LIST: u32 = 128
 priv const LARGEST_GAP: u32 = 64
 priv const LONGEST_TEXT_SHIFT: u32 = 24
@@ -291,14 +286,14 @@ pub struct Context {
   index: u64 = 0
   spare_objects: u64 = 0
   spare_cells: u64 = 0
-  spare_pairs: u64 = 0
-  spare_fours: u64 = 0
-  spare_eights: u64 = 0
-  spare_sixteens: u64 = 0
-  spare_thirties: u64 = 0
-  spare_sixties: u64 = 0
+  spare_slots: u64 = 0
   spare_strings: u64 = 0
   spare_closures: u64 = 0
+  first_object: u64 = 0
+  first_cell: u64 = 0
+  first_slot: u64 = 0
+  first_string: u64 = 0
+  first_closure: u64 = 0
   decimals: u64 = 0
   spills: [u64; 256] = [0; 256]
 }
@@ -508,7 +503,7 @@ pub fn Builder.join_texts(mut m: Builder, place: u16, done: ichor.jit.Label, exi
   m.a.two(0xd340_fc00 | LONGEST_TEXT_SHIFT << 16, 8, 28)
   m.a.branch_nonzero(8, exit)
   m.require_spare(POOL_STRINGS, 1, exit)
-  m.take_spare(16, POOL_STRINGS, STRINGS_START)
+  m.take_spare(16, POOL_STRINGS)
   m.a.immediate(LOAD, 17, CONTEXT, TABLE_LENGTHS)
   m.a.three(STORE_WORD_INDEXED, 28, 17, 16)
   m.a.three(MOVE_WORD, 8, 0, 1)
@@ -813,7 +808,6 @@ pub fn Builder.mark(mut m: Builder, object: u32, entry: ichor.jit.Label) {
   m.a.load(1, 0)
   m.a.bind(entry)
   m.a.immediate(LOAD, 16, CONTEXT, TABLE_SPARE)
-  m.offset(16, 16, MARKS_START * 4)
   m.a.three(ADD | 3 << 10, 16, 16, 8)
   m.a.immediate(STORE_WORD, 1, 16, 1)
   m.a.three(SUBTRACT, 1, object, OBJECTS)
@@ -1580,24 +1574,17 @@ pub fn Builder.add_element(mut m: Builder, exit: ichor.jit.Label) {
 }
 
 pub fn Builder.grow_routine(mut m: Builder, room: u32, start: u32, count: u32) {
-  let first = m.a.label()
   let next = m.a.label()
   let copied = m.a.label()
-  let finished = m.a.label()
   let refuse = m.a.label()
   m.a.immediate(STORE, 17, CONTEXT, CONTEXT_HELD)
   m.a.immediate(STORE, 3, CONTEXT, CONTEXT_KEPT)
+  m.a.immediate(LOAD_BYTE, 1, 28, OBJECT_AGE)
+  m.a.branch_nonzero(1, refuse)
   m.a.immediate(LOAD_BYTE, 1, 28, room)
   m.a.immediate(COMPARE_BYTE, 0, 1, LARGEST_SPARE)
   m.a.branch(.HigherSame, refuse)
-  m.a.three(ADD | 3 << 10, 17, CONTEXT, 1)
-  m.a.branch_zero(1, first)
-  m.a.immediate(LOAD, 8, 17, CONTEXT_SPARE + 1)
-  m.a.immediate(COMPARE_SMALL, 0, 8, SPARE_BLOCKS)
-  m.a.branch(.HigherSame, refuse)
-  m.a.bind(first)
-  m.a.immediate(LOAD, 8, 17, CONTEXT_SPARE + 2)
-  m.a.branch_zero(8, refuse)
+  m.require_spare(POOL_SLOTS, 1, refuse)
   m.a.immediate(0x1100_0000, 1, 1, 1)
   m.take_block(16, 1)
   m.a.immediate(STORE_BYTE, 1, 28, room)
@@ -1612,19 +1599,7 @@ pub fn Builder.grow_routine(mut m: Builder, room: u32, start: u32, count: u32) {
   m.a.three(STORE_INDEXED, 8, SLOTS, 3)
   m.a.jump(next)
   m.a.bind(copied)
-  m.a.immediate(LOAD_WORD, 8, 28, start)
   m.a.immediate(STORE_WORD, 16, 28, start)
-  m.a.immediate(0x5100_0000, 1, 1, 1)
-  m.a.branch_zero(1, finished)
-  m.a.three(ADD | 3 << 10, 17, CONTEXT, 1)
-  m.a.immediate(LOAD, 16, 17, CONTEXT_SPARE + 1)
-  m.a.immediate(ADD_IMMEDIATE, 3, 16, 1)
-  m.a.immediate(STORE, 3, 17, CONTEXT_SPARE + 1)
-  m.a.three(ADD | 8 << 10, 16, 16, 1)
-  m.a.immediate(ADD_IMMEDIATE, 16, 16, SPARE_START)
-  m.a.immediate(LOAD, 17, CONTEXT, TABLE_SPARE)
-  m.a.three(STORE_WORD_INDEXED, 8, 17, 16)
-  m.a.bind(finished)
   m.a.load(8, 0)
   m.a.immediate(LOAD, 17, CONTEXT, CONTEXT_HELD)
   m.a.immediate(LOAD, 3, CONTEXT, CONTEXT_KEPT)
@@ -1733,8 +1708,7 @@ pub fn Builder.make_function(mut m: Builder, program: Program, i: Instruction) {
   let exit = m.exit()
   m.require_spare(0, 1, exit)
   m.require_spare(POOL_CLOSURES, 1, exit)
-  m.require_spare(room + 1, 2, exit)
-  if class > 0 { m.require_spare(class + 1, 1, exit) }
+  m.require_spare(POOL_SLOTS, 1, exit)
   m.take_object(KIND_CLOSURE, CONTEXT_FUNCTION)
   m.a.immediate(LOAD, 8, CONTEXT, if constructs { CONTEXT_LAZY_SHAPE } else { CONTEXT_FUNCTION_SHAPE })
   m.a.immediate(STORE_WORD, 8, 3, OBJECT_SHAPE)
@@ -1753,7 +1727,7 @@ pub fn Builder.make_function(mut m: Builder, program: Program, i: Instruction) {
     m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_PLAIN)
     m.a.immediate(STORE, 8, 17, 2)
   }
-  m.take_spare(16, POOL_CLOSURES, CLOSURES_START)
+  m.take_spare(16, POOL_CLOSURES)
   m.a.immediate(STORE, 16, 3, OBJECT_DATA)
   m.a.three(ADD | 1 << 10, 16, 16, 16)
   m.a.three(ADD | 3 << 10, 3, CLOSURES, 16)
@@ -2170,33 +2144,36 @@ priv fn forwarding(program: Program, m: Builder, i: Instruction) -> u64 {
 }
 
 pub fn Builder.require_spare(mut m: Builder, pool: u32, count: u32, exit: ichor.jit.Label) {
-  m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_SPARE + pool)
-  m.a.immediate(COMPARE_SMALL, 0, 8, count)
+  let place = pool_place(pool)
+  m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_SPARE + place)
+  m.a.immediate(COMPARE_SMALL, 0, 8, if place == POOL_SLOTS { SLOTS_AT_ONCE } else { count })
   m.a.branch(.Lower, exit)
 }
 
-pub fn Builder.take_spare(mut m: Builder, target: u32, pool: u32, start: u32) {
-  m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_SPARE + pool)
+priv fn pool_place(pool: u32) -> u32 { if pool < POOL_SLOTS { pool } else if pool < POOL_STRINGS { POOL_SLOTS } else { pool - 5 } }
+
+pub fn Builder.take_spare(mut m: Builder, target: u32, pool: u32) {
+  let place = CONTEXT_SPARE + pool_place(pool)
+  m.a.immediate(LOAD, 8, CONTEXT, place)
+  m.a.immediate(LOAD, 17, CONTEXT, place + POOLS)
   m.a.immediate(0xd100_0000, 8, 8, 1)
-  m.a.immediate(STORE, 8, CONTEXT, CONTEXT_SPARE + pool)
-  m.a.immediate(LOAD, 17, CONTEXT, TABLE_SPARE)
-  m.offset(17, 17, start * 4)
-  m.a.three(LOAD_WORD_INDEXED, target, 17, 8)
+  m.a.immediate(STORE, 8, CONTEXT, place)
+  m.a.three(ADD, target, 17, 8)
 }
 
 pub fn Builder.take_block(mut m: Builder, target: u32, class: u32) {
-  m.a.three(ADD | 3 << 10, 17, CONTEXT, class)
-  m.a.immediate(LOAD, 8, 17, CONTEXT_SPARE + 1)
-  m.a.immediate(0xd100_0000, 8, 8, 1)
-  m.a.immediate(STORE, 8, 17, CONTEXT_SPARE + 1)
-  m.a.three(ADD | 8 << 10, 8, 8, class)
-  m.a.immediate(ADD_IMMEDIATE, 8, 8, SPARE_START)
-  m.a.immediate(LOAD, 17, CONTEXT, TABLE_SPARE)
-  m.a.three(LOAD_WORD_INDEXED, target, 17, 8)
+  let place = CONTEXT_SPARE + POOL_SLOTS
+  m.a.load(8, 1)
+  m.a.three(0x1ac0_2000, 8, 8, class)
+  m.a.immediate(LOAD, 17, CONTEXT, place)
+  m.a.three(SUBTRACT, 17, 17, 8)
+  m.a.immediate(STORE, 17, CONTEXT, place)
+  m.a.immediate(LOAD, 8, CONTEXT, place + POOLS)
+  m.a.three(ADD, target, 8, 17)
 }
 
 pub fn Builder.take_object(mut m: Builder, kind: u32, prototype: u32) {
-  m.take_spare(FRESH, 0, 0)
+  m.take_spare(FRESH, POOL_OBJECTS)
   m.locate(3, FRESH)
   m.a.load(8, kind.to_u64() | 1 << 8)
   m.a.immediate(STORE, 8, 3, 0)
@@ -2267,9 +2244,7 @@ pub fn Builder.construct(mut m: Builder, i: Instruction) {
   m.a.branch_zero(16, ready)
   m.a.immediate(COMPARE_BYTE, 0, 16, LARGEST_SPARE)
   m.a.branch(.Higher, exit)
-  m.a.three(ADD | 3 << 10, 8, CONTEXT, 16)
-  m.a.immediate(LOAD, 8, 8, CONTEXT_SPARE + 1)
-  m.a.branch_zero(8, exit)
+  m.require_spare(POOL_SLOTS, 1, exit)
   m.a.bind(ready)
   m.a.three(COMBINE, INDEX_VALUE, ichor.jit.ZERO, 16)
   m.offset(16, FRAME, m.registers * 8)
@@ -2308,7 +2283,7 @@ pub fn Builder.arguments(mut m: Builder, i: Instruction) {
   m.a.immediate(COMPARE_BYTE, 0, 16, 1u32 << LARGEST_SPARE)
   m.a.branch(.Higher, exit)
   m.require_spare(0, 1, exit)
-  for class in 1u32..LARGEST_SPARE + 1 { m.require_spare(class + 1, 2, exit) }
+  m.require_spare(POOL_SLOTS, 1, exit)
   m.take_object(KIND_ARGUMENTS, CONTEXT_PLAIN)
   m.a.immediate(LOAD, 8, CONTEXT, CONTEXT_ARGUMENTS)
   m.a.immediate(STORE_WORD, 8, 3, OBJECT_SHAPE)
@@ -2353,7 +2328,7 @@ pub fn Builder.arguments(mut m: Builder, i: Instruction) {
 
 pub fn Builder.new_cell(mut m: Builder, i: Instruction) {
   let exit = m.exit()
-  m.require_spare(1, 1, exit)
+  m.require_spare(POOL_CELLS, 1, exit)
   match i.op {
     .WrapCell => m.read(1, i.b)
     .CopyCell => {
@@ -2363,7 +2338,7 @@ pub fn Builder.new_cell(mut m: Builder, i: Instruction) {
     }
     _ => m.a.immediate(ADD_IMMEDIATE, 1, SPECIAL_BITS, if i.x == 1 { 4 } else { 0 })
   }
-  m.take_spare(16, 1, SPARE_OBJECTS)
+  m.take_spare(16, POOL_CELLS)
   m.a.three(STORE_INDEXED, 1, CELLS, 16)
   m.a.three(COMBINE | 48 << 10, 8, 16, CELL_TAG)
   m.write(8, i.a)

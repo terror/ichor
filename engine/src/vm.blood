@@ -248,7 +248,8 @@ pub linear struct Vm {
   priv stack: Vec<Value>
   priv frames: Frames
   priv closures: Vec<Closure>
-  priv free_closures: Vec<u32>
+  priv closure_ids: Arena = Arena {}
+  priv large_closures: Vec<u32> = []
   priv free_coroutines: Vec<u32>
   priv young_coroutines: Vec<u32> = []
   priv recorded_coroutines: Vec<u32> = []

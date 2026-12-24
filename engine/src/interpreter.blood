@@ -1032,7 +1032,7 @@ priv fn cache_native(mut vm: Vm, id: u64, pc: u64) {
   let source: view Shape = vm.heap.shapes[shape.to_u64()]
   let slot = source.find(vm.names.prototype)
   if slot == NOT_FOUND || source.properties[slot.to_u64()].flags & ACCESSOR != 0 || source.find(Key.symbol(SYMBOL_HAS_INSTANCE)) != NOT_FOUND || vm.heap.objects[id].prototype != vm.realm.function { return }
-  vm.heap.objects[id].watched = true
+  vm.heap.watch(id)
   vm.caches[pc] = Cache { shape, slot, epoch: vm.heap.epoch }
 }
 
@@ -1078,7 +1078,7 @@ priv fn find_holder(mut vm: Vm, object: u64, key: Key) -> Option<u32> {
     let prototype = vm.heap.objects[id].prototype
     if !prototype.is_object() { return .Some(0) }
     id = prototype.id().to_u64()
-    vm.heap.objects[id].watched = true
+    vm.heap.watch(id)
   }
   .None
 }
@@ -1097,7 +1097,7 @@ priv fn cache_global(mut vm: Vm, key: Key, pc: u64, write: bool) {
     return
   }
   let global = vm.realm.global.id()
-  vm.heap.objects[global.to_u64()].watched = true
+  vm.heap.watch(global.to_u64())
   let holder = find_holder(mut vm, global.to_u64(), key) ?? return
   if holder == 0 || write && holder != global { return }
   let shape = vm.heap.objects[holder.to_u64()].shape.to_u64()
@@ -1187,7 +1187,7 @@ priv fn find_cached(mut vm: Vm, object: Value, key: Key, pc: u64) -> Value fails
         let shape = vm.heap.objects[id].shape
         let unique = vm.heap.shapes[shape.to_u64()].unique
         if !unique || vm.heap.objects[id].unrest < MOST_UNREST {
-          if unique { vm.heap.objects[id].watched = true }
+          if unique { vm.heap.watch(id) }
           let prototype = vm.heap.objects[id].prototype
           let cache = Cache { shape, slot, holder: if holder.to_u64() == id && !unique { 0 } else { holder }, kind: vm.heap.objects[id].kind, epoch: vm.heap.epoch, prototype }
           keep_cache(mut vm, pc, cache)
@@ -1240,7 +1240,7 @@ priv fn store_cached(mut vm: Vm, object: Value, key: Key, value: Value, strict: 
       if vm.heap.shapes[shape.to_u64()].properties[slot.to_u64()].flags & (ACCESSOR | WRITABLE) == WRITABLE {
         let unique = vm.heap.shapes[shape.to_u64()].unique
         if !unique || vm.heap.objects[id].unrest < MOST_UNREST {
-          if unique { vm.heap.objects[id].watched = true }
+          if unique { vm.heap.watch(id) }
           let cache = Cache { shape, slot, holder: if unique { object.id() } else { 0 }, epoch: vm.heap.epoch }
           keep_cache(mut vm, pc, cache)
           vm.stubs[place] = Stub { key, cache }

@@ -45,24 +45,16 @@ pub fn utf16_units(source: [u8]) -> Vec<u16> {
 }
 
 pub fn Heap.add_text(mut heap: Heap, move text: Text) -> u32 {
-  heap.allocated += 64 + text.bytes.len() + text.units.len() * 2
-  if heap.free_strings.try_pop() is .Some(id) {
-    heap.lengths[id.to_u64()] = text.length
-    heap.places[id.to_u64()] = 0
-    heap.halves[id.to_u64()] = 0
-    heap.aliases[id.to_u64()] = 0
-    heap.strings[id.to_u64()] = text
-    heap.young_strings.push(id)
-    return id
-  }
-  let id = heap.strings.len().to_u32()
-  heap.lengths.push(text.length)
-  heap.places.push(0)
-  heap.halves.push(0)
-  heap.aliases.push(0)
-  heap.strings.push(text)
-  heap.young_strings.push(id)
-  id
+  if heap.string_ids.next == heap.string_ids.end { heap.string_ids.open(heap.find_strings(LONGEST_RUN)) }
+  let id = heap.string_ids.next
+  let size = text_size(text)
+  heap.string_ids.next += 1
+  heap.allocated += TEXT_SIZE + size
+  if size > 0 { heap.burdened_strings.push(id.to_u32()) }
+  heap.lengths[id] = text.length
+  heap.halves[id] = 0
+  heap.strings[id] = text
+  id.to_u32()
 }
 
 pub fn Heap.string(mut heap: Heap, source: [u8]) -> Value {
@@ -135,6 +127,7 @@ pub fn Heap.flatten(mut heap: Heap, string: Value) {
     }
   }
   let TextBuilder { bytes, units, .. } = move built
+  if heap.strings[id].age == 0 { heap.burdened_strings.push(string.id()) }
   heap.strings[id].bytes = bytes
   heap.strings[id].units = units
   heap.strings[id].length = heap.lengths[id]
@@ -259,7 +252,7 @@ pub fn Heap.intern(mut heap: Heap, string: Value) -> u32 {
   let candidate = first
   while candidate != NOT_FOUND {
     if heap.same_text(string, Value.string(candidate)) {
-      heap.strings[candidate.to_u64()].age = heap.color
+      heap.darken_string(candidate)
       return candidate
     }
     candidate = heap.strings[candidate.to_u64()].next

@@ -576,16 +576,26 @@ priv const CLOSURE_SIZE: u64 = 24
 priv fn capture_of(vm: Vm, closure: u64, index: u64) -> Value { vm.heap.slots[vm.closures[closure].start.to_u64() + index] }
 
 priv fn add_closure(mut vm: Vm, code: u32, count: u64) -> u64 {
+  if vm.closure_ids.next == vm.closure_ids.end {
+    let run = find_closures(mut vm, LONGEST_RUN)
+    vm.closure_ids.open(run)
+  }
+  let id = vm.closure_ids.next
+  vm.closure_ids.next += 1
   vm.heap.allocated += CLOSURE_SIZE
   let room: u8 = if count == 0 { 0 } else { room_for(count) }
   let start = if room == 0 { 0 } else { vm.heap.take_slots(room) }
-  let closure = Closure { code, start, count: count.to_u32(), room: room.to_u32() }
-  if vm.free_closures.try_pop() is .Some(id) {
-    vm.closures[id.to_u64()] = closure
-    return id.to_u64()
-  }
-  vm.closures.push(closure)
-  vm.closures.len() - 1
+  if room > LARGEST_FRESH { vm.large_closures.push(id.to_u32()) }
+  vm.closures[id] = Closure { code, start, count: count.to_u32(), room: room.to_u32() }
+  id
+}
+
+priv fn find_closures(mut vm: Vm, most: u64) -> Run {
+  let run = vm.closure_ids.take(most)
+  if run.len() > 0 { return run }
+  let run = vm.closure_ids.extend(vm.closures.len())
+  for _ in run.start..run.end { vm.closures.push(Closure {}) }
+  run
 }
 
 priv fn wrap_captures(mut vm: Vm, code: u32, captures: [Value]) -> u64 {

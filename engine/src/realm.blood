@@ -376,7 +376,6 @@ pub fn Vm.new() -> Vm {
     stack: Vec.filled(1024, UNDEFINED),
     frames: Frames {},
     closures: [Closure {}],
-    free_closures: [],
     free_coroutines: [],
     free_promises: [],
     free_tables: [],

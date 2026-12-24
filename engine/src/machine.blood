@@ -201,8 +201,8 @@ priv fn close_windows(mut vm: Vm) {
 
 priv fn drain_marks(mut vm: Vm) {
   for i in 0..vm.context.marks {
-    let object = vm.spare[MARKS_START.to_u64() + i * 2]
-    let index = vm.spare[MARKS_START.to_u64() + i * 2 + 1]
+    let object = vm.spare[i * 2]
+    let index = vm.spare[i * 2 + 1]
     if index == 0 { vm.heap.recorded.push(object) } else {
       vm.heap.recorded_elements.push(RecordedElement { object, index: index - 1 })
       vm.heap.allocated += 8
@@ -212,38 +212,42 @@ priv fn drain_marks(mut vm: Vm) {
 }
 
 priv fn restock(mut vm: Vm) {
-  if vm.spare.is_empty() { vm.spare = Vec.filled(SPARE_WORDS, 0) }
-  let share: u64 = if vm.stress { 64 } else { 1 }
+  if vm.spare.is_empty() { vm.spare = Vec.filled((MOST_MARKS * 2).to_u64(), 0) }
+  let most = if vm.stress { LONGEST_RUN / 64 } else { LONGEST_RUN }
   if vm.context.spare_objects == 0 {
-    vm.context.spare_objects = SPARE_OBJECTS.to_u64() / share
-    for i in 0..vm.context.spare_objects { vm.spare[i] = vm.heap.add_object(Object { kind: .Ordinary }) }
+    let run = vm.heap.find_objects(most)
+    vm.heap.object_ids.lend(run)
+    vm.heap.allocated += run.len() * OBJECT_SIZE
+    vm.context.first_object = run.start
+    vm.context.spare_objects = run.len()
   }
   if vm.context.spare_cells == 0 {
-    vm.context.spare_cells = SPARE_CELLS.to_u64() / share
-    for i in 0..vm.context.spare_cells { vm.spare[SPARE_OBJECTS.to_u64() + i] = vm.heap.add_cell(UNDEFINED).id() }
+    let run = vm.heap.find_cells(most)
+    vm.heap.cell_ids.lend(run)
+    vm.heap.allocated += run.len() * CELL_SIZE
+    vm.context.first_cell = run.start
+    vm.context.spare_cells = run.len()
   }
   if vm.context.spare_strings == 0 {
-    vm.context.spare_strings = SPARE_STRINGS.to_u64() / share
-    for i in 0..vm.context.spare_strings { vm.spare[STRINGS_START.to_u64() + i] = vm.heap.add_text(Text { length: 0, bytes: [], units: [] }) }
+    let run = vm.heap.find_strings(most)
+    vm.heap.string_ids.lend(run)
+    vm.heap.allocated += run.len() * TEXT_SIZE
+    vm.context.first_string = run.start
+    vm.context.spare_strings = run.len()
   }
   if vm.context.spare_closures == 0 {
-    vm.context.spare_closures = SPARE_CLOSURES.to_u64() / share
-    for i in 0..vm.context.spare_closures { vm.spare[CLOSURES_START.to_u64() + i] = add_closure(mut vm, 0, 0).to_u32() }
+    let run = find_closures(mut vm, most)
+    vm.closure_ids.lend(run)
+    vm.heap.allocated += run.len() * CLOSURE_SIZE
+    vm.context.first_closure = run.start
+    vm.context.spare_closures = run.len()
   }
-  vm.context.spare_pairs = restock_blocks(mut vm, 1, vm.context.spare_pairs)
-  vm.context.spare_fours = restock_blocks(mut vm, 2, vm.context.spare_fours)
-  vm.context.spare_eights = restock_blocks(mut vm, 3, vm.context.spare_eights)
-  vm.context.spare_sixteens = restock_blocks(mut vm, 4, vm.context.spare_sixteens)
-  vm.context.spare_thirties = restock_blocks(mut vm, 5, vm.context.spare_thirties)
-  vm.context.spare_sixties = restock_blocks(mut vm, 6, vm.context.spare_sixties)
-}
-
-priv fn restock_blocks(mut vm: Vm, class: u8, left: u64) -> u64 {
-  if left > 1 { return left }
-  let start = SPARE_START.to_u64() + class.to_u64() * SPARE_BLOCKS.to_u64()
-  let filled = (SPARE_BLOCKS / 4 * 3).to_u64()
-  for i in left..filled { vm.spare[start + i] = vm.heap.take_slots(class) }
-  filled
+  if vm.context.spare_slots < SLOTS_AT_ONCE.to_u64() {
+    let run = vm.heap.lend_slots(if vm.stress { SLOTS_AT_ONCE.to_u64() * 2 } else { LONGEST_RUN })
+    vm.context.first_slot = run.start
+    vm.context.spare_slots = run.len()
+    if vm.stress { vm.heap.threshold += run.len() * 8 }
+  }
 }
 
 priv fn place_text(mut vm: Vm, value: Value) needs { Machine } {

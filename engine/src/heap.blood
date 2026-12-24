@@ -87,17 +87,25 @@ pub struct Heap {
   priv aliases: Vec<u32> = [0, 0]
   pub symbols: Vec<Symbol>
   pub cells: Vec<Value>
-  priv slots: Vec<Value> = [UNDEFINED, UNDEFINED]
+  priv slots: Vec<Value> = []
+  priv fresh: Vec<bool> = []
+  priv fresh_chunks: Vec<u32> = []
+  priv free_chunks: Vec<u32> = []
+  priv fresh_next: u64 = 0
+  priv fresh_end: u64 = 0
+  priv fresh_bytes: u64 = 0
+  priv settled_next: u64 = 0
+  priv settled_end: u64 = 0
   priv free_slots: Vec<Vec<u32>> = empty_lists()
   pub shapes: Vec<Shape>
   priv transitions: Map<Transition, u32>
   priv names: Map<u64, u32>
-  priv free_strings: Vec<u32>
   pub allocated: u64
   pub threshold: u64 = NURSERY
   pub live: u64 = 0
-  priv free_objects: Vec<u32> = []
-  priv free_cells: Vec<u32> = []
+  priv object_ids: Arena = Arena {}
+  priv cell_ids: Arena = Arena {}
+  priv string_ids: Arena = Arena {}
   priv free_shapes: Vec<u32> = []
   priv cell_ages: Vec<u8> = [0]
   priv color: u8 = 1
@@ -105,9 +113,8 @@ pub struct Heap {
   priv recorded_elements: Vec<RecordedElement> = []
   priv recorded_cells: Vec<u32> = []
   priv kept: Vec<Value> = []
-  priv young_objects: Vec<u32> = []
-  priv young_strings: Vec<u32> = []
-  priv young_cells: Vec<u32> = []
+  priv burdened_objects: Vec<u32> = []
+  priv burdened_strings: Vec<u32> = []
   priv young_bigints: Vec<u32> = []
   priv full_at: u64 = FULL_MINIMUM
   priv nursery_end: u64 = NURSERY
@@ -156,6 +163,18 @@ priv const RESERVED_CLOSURES: u64 = 1 << 22
 
 priv const PROTOTYPE_SLOT: u32 = 2
 
+priv const CHUNK_SHIFT: u64 = 14
+
+priv const CHUNK: u64 = 1 << CHUNK_SHIFT
+
+priv const SPARE_CHUNKS: u64 = 128
+
+priv const LARGEST_FRESH: u8 = 8
+
+priv const TEXT_SIZE: u64 = 64
+
+priv const CELL_SIZE: u64 = 16
+
 @derive(Copy)
 priv struct RecordedElement {
   object: u32
@@ -172,7 +191,6 @@ pub fn Heap.new() -> Heap {
     transitions: Map.new(),
     names: Map.new(),
     big_names: Map.new(),
-    free_strings: [],
     allocated: 0,
   }
   heap.intern(Value.string(EMPTY_STRING))
@@ -203,7 +221,13 @@ pub fn Heap.reserve(mut heap: Heap) {
 }
 
 pub fn Heap.empty() -> Heap {
-  Heap { objects: [], strings: [], symbols: [], cells: [], shapes: [], transitions: Map.new(), names: Map.new(), big_names: Map.new(), free_strings: [], allocated: 0 }
+  Heap { objects: [], strings: [], symbols: [], cells: [], shapes: [], transitions: Map.new(), names: Map.new(), big_names: Map.new(), allocated: 0 }
+}
+
+pub fn Heap.watch(mut heap: Heap, id: u64) {
+  if heap.objects[id].watched { return }
+  heap.objects[id].watched = true
+  if heap.objects[id].age == 0 { heap.burdened_objects.push(id.to_u32()) }
 }
 
 pub fn Heap.touch(mut heap: Heap, id: u64) {
@@ -216,16 +240,53 @@ pub fn Heap.touch(mut heap: Heap, id: u64) {
 }
 
 pub fn Heap.add_object(mut heap: Heap, move object: Object) -> u32 {
+  if heap.object_ids.next == heap.object_ids.end { heap.object_ids.open(heap.find_objects(LONGEST_RUN)) }
+  let id = heap.object_ids.next
+  heap.object_ids.next += 1
   heap.allocated += OBJECT_SIZE
-  if heap.free_objects.try_pop() is .Some(id) {
-    heap.objects[id.to_u64()] = object
-    heap.young_objects.push(id)
-    return id
+  if is_burden(object.kind) { heap.burdened_objects.push(id.to_u32()) }
+  heap.objects[id] = object
+  id.to_u32()
+}
+
+priv fn is_burden(kind: ObjectKind) -> bool {
+  match kind {
+    .Promise | .Map | .Set | .WeakMap | .WeakSet | .ArrayBuffer | .SharedBuffer | .TypedArray | .DataView | .Temporal | .Intl => true
+    _ => false
   }
-  let id = heap.objects.len().to_u32()
-  heap.objects.push(object)
-  heap.young_objects.push(id)
-  id
+}
+
+pub fn Heap.find_objects(mut heap: Heap, most: u64) -> Run {
+  let run = heap.object_ids.take(most)
+  if run.len() > 0 { return run }
+  let run = heap.object_ids.extend(heap.objects.len())
+  for _ in run.start..run.end { heap.objects.push(Object { kind: .Free }) }
+  run
+}
+
+pub fn Heap.find_cells(mut heap: Heap, most: u64) -> Run {
+  let run = heap.cell_ids.take(most)
+  if run.len() > 0 { return run }
+  let run = heap.cell_ids.extend(heap.cells.len())
+  for _ in run.start..run.end {
+    heap.cells.push(UNDEFINED)
+    heap.cell_ages.push(0)
+  }
+  run
+}
+
+pub fn Heap.find_strings(mut heap: Heap, most: u64) -> Run {
+  let run = heap.string_ids.take(most)
+  if run.len() > 0 { return run }
+  let run = heap.string_ids.extend(heap.strings.len())
+  for _ in run.start..run.end {
+    heap.strings.push(Text { length: 0, bytes: [], units: [] })
+    heap.lengths.push(0)
+    heap.places.push(0)
+    heap.halves.push(0)
+    heap.aliases.push(0)
+  }
+  run
 }
 
 pub fn Heap.add_sized(mut heap: Heap, move object: Object, size: u64) -> u32 {
@@ -233,7 +294,10 @@ pub fn Heap.add_sized(mut heap: Heap, move object: Object, size: u64) -> u32 {
     object.room = room_for(size)
     object.start = heap.take_slots(object.room)
   }
-  heap.add_object(move object)
+  let large = object.room > LARGEST_FRESH
+  let id = heap.add_object(move object)
+  if large { heap.burdened_objects.push(id) }
+  id
 }
 
 pub fn Heap.add_filled(mut heap: Heap, move object: Object, values: [Value]) -> u32 {
@@ -257,11 +321,105 @@ priv fn room_for(size: u64) -> u8 {
 }
 
 pub fn Heap.take_slots(mut heap: Heap, room: u8) -> u32 {
-  heap.allocated += 8u64 << room
+  if room > LARGEST_FRESH { return heap.take_settled(room) }
+  let size = 1u64 << room
+  if heap.fresh_end - heap.fresh_next < size { heap.open_chunk() }
+  let start = heap.fresh_next
+  heap.fresh_next += size
+  heap.fresh_bytes += size * 8
+  heap.allocated += size * 8
+  start.to_u32()
+}
+
+pub fn Heap.take_settled(mut heap: Heap, room: u8) -> u32 {
+  let size = 1u64 << room
+  heap.allocated += size * 8
   if heap.free_slots[room.to_u64()].try_pop() is .Some(start) { return start }
-  let start = heap.slots.len().to_u32()
-  if room < 6 { for _ in 0u64..1u64 << room { heap.slots.push(UNDEFINED) } } else { heap.slots.append_copy(Vec.filled(1u64 << room, UNDEFINED)) }
-  start
+  if size >= CHUNK { return (heap.add_chunks(size / CHUNK, false) << CHUNK_SHIFT).to_u32() }
+  if heap.settled_end - heap.settled_next < size { heap.open_settled() }
+  let start = heap.settled_next
+  heap.settled_next += size
+  start.to_u32()
+}
+
+pub fn Heap.take_block(mut heap: Heap, id: u64, room: u8) -> u32 {
+  if heap.objects[id].age != 0 { return heap.take_settled(room) }
+  if room > LARGEST_FRESH { heap.burdened_objects.push(id.to_u32()) }
+  heap.take_slots(room)
+}
+
+pub fn Heap.add_chunks(mut heap: Heap, count: u64, fresh: bool) -> u64 {
+  if heap.fresh.is_empty() {
+    heap.slots.append_copy(Vec.filled(CHUNK, UNDEFINED))
+    heap.fresh.push(false)
+    heap.settled_next = 1
+    heap.settled_end = CHUNK
+  }
+  let first = heap.fresh.len()
+  heap.slots.append_copy(Vec.filled(count * CHUNK, UNDEFINED))
+  for _ in 0..count { heap.fresh.push(fresh) }
+  first
+}
+
+pub fn Heap.open_chunk(mut heap: Heap) {
+  let chunk = if heap.free_chunks.try_pop() is .Some(chunk) { chunk.to_u64() } else { heap.add_chunks(1, true) }
+  heap.fresh_chunks.push(chunk.to_u32())
+  heap.fresh_next = chunk << CHUNK_SHIFT
+  heap.fresh_end = heap.fresh_next + CHUNK
+}
+
+pub fn Heap.open_settled(mut heap: Heap) {
+  for room in 0u8..CHUNK_SHIFT.to_u8() {
+    let room = CHUNK_SHIFT.to_u8() - 1 - room
+    if room > 0 && heap.settled_end - heap.settled_next >= 1u64 << room {
+      heap.free_slots[room.to_u64()].push(heap.settled_next.to_u32())
+      heap.settled_next += 1u64 << room
+    }
+  }
+  let spare = heap.free_chunks.len() > SPARE_CHUNKS
+  let chunk = if spare && heap.free_chunks.try_pop() is .Some(chunk) { chunk.to_u64() } else { heap.add_chunks(1, false) }
+  heap.fresh[chunk] = false
+  heap.settled_next = chunk << CHUNK_SHIFT
+  heap.settled_end = heap.settled_next + CHUNK
+}
+
+pub fn Heap.lend_slots(mut heap: Heap, most: u64) -> Run {
+  if heap.fresh_end - heap.fresh_next < most { heap.open_chunk() }
+  let start = heap.fresh_next
+  let end = if most < LONGEST_RUN { start + most } else { heap.fresh_end }
+  heap.fresh_next = end
+  heap.fresh_bytes += (end - start) * 8
+  heap.allocated += (end - start) * 8
+  Run { start, end }
+}
+
+@inline
+pub fn Heap.is_fresh(heap: Heap, start: u32) -> bool { heap.fresh[start.to_u64() >> CHUNK_SHIFT] }
+
+pub fn Heap.move_block(mut heap: Heap, room: u8, start: u32, count: u32) -> u32 {
+  let next = heap.take_settled(room)
+  for i in 0..count.to_u64() { heap.slots[next.to_u64() + i] = heap.slots[start.to_u64() + i] }
+  next
+}
+
+pub fn Heap.settle_blocks(mut heap: Heap, id: u64) {
+  let Object { room, span, start, count, elements, length, .. } = heap.objects[id]
+  if room > 0 && heap.is_fresh(start) { heap.objects[id].start = heap.move_block(room, start, count) }
+  if span > 0 && heap.is_fresh(elements) { heap.objects[id].elements = heap.move_block(span, elements, length) }
+}
+
+pub fn Heap.release_chunks(mut heap: Heap, poisons: bool) {
+  while heap.fresh_chunks.try_pop() is .Some(chunk) {
+    if poisons {
+      let start = chunk.to_u64() << CHUNK_SHIFT
+      let end = if heap.fresh_end == start + CHUNK { heap.fresh_next } else { start + CHUNK }
+      for i in start..end { heap.slots[i] = Value.object(NOT_FOUND) }
+    }
+    heap.free_chunks.push(chunk)
+  }
+  heap.fresh_next = 0
+  heap.fresh_end = 0
+  heap.fresh_bytes = 0
 }
 
 pub fn Heap.drop_slots(mut heap: Heap, id: u64) {
@@ -270,6 +428,7 @@ pub fn Heap.drop_slots(mut heap: Heap, id: u64) {
 }
 
 pub fn Heap.release_slots(mut heap: Heap, room: u8, start: u32) {
+  if heap.is_fresh(start) { return }
   heap.allocated -= std.num.min(heap.allocated, 8u64 << room)
   heap.free_slots[room.to_u64()].push(start)
 }
@@ -318,7 +477,7 @@ pub fn Heap.reserve_elements(mut heap: Heap, id: u64, size: u64) {
 @inline(never)
 priv fn Heap.grow_elements(mut heap: Heap, id: u64, size: u64) {
   let span = room_for(size)
-  let start = heap.take_slots(span)
+  let start = heap.take_block(id, span)
   heap.slots.copy_within(start.to_u64(), heap.objects[id].elements.to_u64(), heap.objects[id].length.to_u64())
   let old = heap.objects[id].span
   if old > 0 { heap.release_slots(old, heap.objects[id].elements) }
@@ -439,24 +598,34 @@ pub fn Heap.set_cell(mut heap: Heap, cell: Value, value: Value) {
 }
 
 pub fn Heap.free_cell(mut heap: Heap, id: u32) -> u64 {
-  heap.cells[id.to_u64()] = UNDEFINED
   heap.cell_ages[id.to_u64()] = 0
-  heap.free_cells.push(id)
-  16
+  heap.cell_ids.vacate(Run { start: id.to_u64(), end: id.to_u64() + 1 })
+  CELL_SIZE
 }
 
 pub fn Heap.free_string(mut heap: Heap, id: u32) -> u64 {
+  let size = heap.clear_string(id)
+  heap.string_ids.vacate(Run { start: id.to_u64(), end: id.to_u64() + 1 })
+  TEXT_SIZE + size
+}
+
+pub fn Heap.clear_string(mut heap: Heap, id: u32) -> u64 {
   let size = text_size(heap.strings[id.to_u64()])
   if heap.strings[id.to_u64()].interned { heap.forget_name(id) }
   heap.strings[id.to_u64()] = Text { length: 0, bytes: [], units: [] }
   heap.places[id.to_u64()] = 0
   heap.halves[id.to_u64()] = 0
   heap.aliases[id.to_u64()] = 0
-  heap.free_strings.push(id)
   size
 }
 
-priv fn text_size(text: Text) -> u64 { 64 + text.bytes.len() + text.units.len() * 2 }
+priv fn text_size(text: Text) -> u64 { text.bytes.len() + text.units.len() * 2 }
+
+@inline
+pub fn Heap.darken_string(mut heap: Heap, id: u32) {
+  if heap.strings[id.to_u64()].age == 0 { heap.string_ids.survivors.push(id) }
+  heap.strings[id.to_u64()].age = heap.color
+}
 
 pub fn Heap.forget_name(mut heap: Heap, id: u32) {
   let hash = heap.strings[id.to_u64()].hash
@@ -488,7 +657,7 @@ pub fn Heap.push_slot(mut heap: Heap, id: u64, value: Value) {
 
 pub fn Heap.grow_slots(mut heap: Heap, id: u64) {
   let room = heap.objects[id].room + 1
-  let start = heap.take_slots(room)
+  let start = heap.take_block(id, room)
   for i in 0..heap.objects[id].count.to_u64() { heap.slots[start.to_u64() + i] = heap.slot_of(id, i) }
   heap.drop_slots(id)
   heap.objects[id].start = start
@@ -496,17 +665,12 @@ pub fn Heap.grow_slots(mut heap: Heap, id: u64) {
 }
 
 pub fn Heap.add_cell(mut heap: Heap, value: Value) -> Value {
-  heap.allocated += 16
-  if heap.free_cells.try_pop() is .Some(id) {
-    heap.cells[id.to_u64()] = value
-    heap.young_cells.push(id)
-    return Value.cell(id)
-  }
-  let id = heap.cells.len().to_u32()
-  heap.cells.push(value)
-  heap.cell_ages.push(0)
-  heap.young_cells.push(id)
-  Value.cell(id)
+  if heap.cell_ids.next == heap.cell_ids.end { heap.cell_ids.open(heap.find_cells(LONGEST_RUN)) }
+  let id = heap.cell_ids.next
+  heap.cell_ids.next += 1
+  heap.allocated += CELL_SIZE
+  heap.cells[id] = value
+  Value.cell(id.to_u32())
 }
 
 pub fn Heap.name(mut heap: Heap, source: [u8]) -> Key {
@@ -531,7 +695,7 @@ pub fn Heap.key_of_string(mut heap: Heap, string: Value) -> Key {
   let id = string.id().to_u64()
   let alias = heap.aliases[id]
   if alias != 0 {
-    heap.strings[alias.to_u64()].age = heap.color
+    heap.darken_string(alias)
     return Key.name(alias)
   }
   if heap.lengths[id] <= 10 {

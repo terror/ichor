@@ -1,0 +1,22 @@
+namespace ichor
+
+test "ids around survivors are taken again" {
+  let arena = Arena {}
+  let foo = arena.extend(0)
+  arena.open(foo)
+  arena.next = 130
+  arena.survivors.push(64)
+  arena.close(0)
+  assert arena.reclaim() == 129
+  assert [arena.take(16), arena.take(1000), arena.take(1000), arena.take(1000)] == [Run { start: 0, end: 16 }, Run { start: 16, end: 64 }, Run { start: 65, end: 1024 }, Run {}]
+}
+
+test "only ids that were used are taken" {
+  let arena = Arena {}
+  let foo = arena.extend(0)
+  arena.lend(foo)
+  arena.close(1000)
+  assert arena.keep_all() == [Run { start: 1000, end: 1024 }]
+  assert arena.take(2000) == Run { start: 0, end: 960 }
+  assert arena.take(2000) == Run { start: 960, end: 1000 }
+}

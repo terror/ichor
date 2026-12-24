@@ -1,0 +1,115 @@
+namespace ichor
+
+priv const WORD: u64 = 64
+
+priv const FULL_WORD: u64 = 0xffff_ffff_ffff_ffff
+
+priv const LONGEST_RUN: u64 = 1024
+
+@derive(Copy, Eq, Show)
+pub struct Run {
+  pub start: u64 = 0
+  pub end: u64 = 0
+}
+
+pub struct Arena {
+  pub next: u64 = 0
+  pub end: u64 = 0
+  first: u64 = 0
+  lent: Run = Run {}
+  vacant: Vec<u64> = []
+  cursor: u64 = 0
+  taken: Vec<Run> = []
+  survivors: Vec<u32> = []
+}
+
+pub fn Run.len(run: Run) -> u64 { run.end - run.start }
+
+pub fn Arena.vacate(mut a: Arena, run: Run) {
+  if run.start == run.end { return }
+  let first = run.start / WORD
+  let last = (run.end - 1) / WORD
+  let low = FULL_WORD << run.start % WORD
+  let high = FULL_WORD >> WORD - 1 - (run.end - 1) % WORD
+  if first == last { a.vacant[first] |= low & high } else {
+    a.vacant[first] |= low
+    for word in first + 1..last { a.vacant[word] = FULL_WORD }
+    a.vacant[last] |= high
+  }
+  a.cursor = std.num.min(a.cursor, first)
+}
+
+pub fn Arena.take(mut a: Arena, most: u64) -> Run {
+  while a.cursor < a.vacant.len() {
+    let bits = a.vacant[a.cursor]
+    if bits != 0 {
+      let low = bits.trailing_zeros()
+      let start = a.cursor * WORD + low
+      let left = bits >> low
+      let count = std.num.min(if left == FULL_WORD { WORD } else { (~left).trailing_zeros() }, most)
+      a.vacant[a.cursor] = bits & ~(FULL_WORD >> WORD - count << low)
+      let end = start + count
+      while end % WORD == 0 && end - start < most && a.cursor + 1 < a.vacant.len() && a.vacant[a.cursor + 1] == FULL_WORD {
+        a.cursor += 1
+        a.vacant[a.cursor] = 0
+        end += WORD
+      }
+      return Run { start, end }
+    }
+    a.cursor += 1
+  }
+  Run {}
+}
+
+pub fn Arena.extend(mut a: Arena, size: u64) -> Run {
+  let end = (size / WORD + LONGEST_RUN / WORD) * WORD
+  for _ in a.vacant.len()..end / WORD { a.vacant.push(0) }
+  a.cursor = a.vacant.len()
+  Run { start: size, end }
+}
+
+pub fn Arena.open(mut a: Arena, run: Run) {
+  if a.next > a.first { a.taken.push(Run { start: a.first, end: a.next }) }
+  a.first = run.start
+  a.next = run.start
+  a.end = run.end
+}
+
+pub fn Arena.lend(mut a: Arena, run: Run) {
+  if a.lent.len() > 0 { a.taken.push(a.lent) }
+  a.lent = run
+}
+
+pub fn Arena.close(mut a: Arena, unused: u64) {
+  let left = Run { start: a.next, end: a.end }
+  a.open(Run {})
+  a.vacate(left)
+  let left = Run { start: a.lent.start, end: a.lent.start + unused }
+  a.lent.start = left.end
+  a.lend(Run {})
+  a.vacate(left)
+}
+
+pub fn Arena.reclaim(mut a: Arena) -> u64 {
+  let freed: u64 = 0
+  for run in std.mem.take(mut a.taken) {
+    a.vacate(run)
+    freed += run.len()
+  }
+  for id in std.mem.take(mut a.survivors) {
+    let word = id.to_u64() / WORD
+    let bit = 1u64 << id.to_u64() % WORD
+    if a.vacant[word] & bit != 0 {
+      a.vacant[word] ^= bit
+      freed -= 1
+    }
+  }
+  freed
+}
+
+pub fn Arena.is_vacant(a: Arena, id: u64) -> bool { a.vacant[id / WORD] >> id % WORD & 1 == 1 }
+
+pub fn Arena.keep_all(mut a: Arena) -> Vec<Run> {
+  a.survivors.clear()
+  std.mem.take(mut a.taken)
+}

@@ -6,22 +6,13 @@ priv const WORK: u64 = 20_000
 
 priv const SLICE: u64 = 500_000
 
-priv const STRESS_SLICE: u64 = 4_000
+priv const STRESS_SLICE: u64 = 8_000
 
 @repr(u8)
 @derive(Copy, Eq)
 priv enum Phase { Idle, Marking, Sweeping }
 
-priv struct Young {
-  objects: Vec<u32> = []
-  strings: Vec<u32> = []
-  cells: Vec<u32> = []
-  bigints: Vec<u32> = []
-  coroutines: Vec<u32> = []
-}
-
 priv struct Sweeper {
-  young: Young = Young {}
   objects: u64 = 0
   objects_end: u64 = 0
   strings: u64 = 0
@@ -65,22 +56,26 @@ priv fn trace(mut vm: Vm, mut m: Marker, value: Value) {
   }
   if value.is_object() {
     let id = value.id().to_u64()
-    if vm.heap.objects[id].age & 3 == color { return }
+    let age = vm.heap.objects[id].age
+    if age & 3 == color { return }
     vm.heap.objects[id].age = color
+    if age == 0 { vm.heap.object_ids.survivors.push(value.id()) }
     m.pending.push(value)
   } else if value.is_string() {
     let id = value.id().to_u64()
     if vm.heap.strings[id].age == color { return }
-    vm.heap.strings[id].age = color
+    vm.heap.darken_string(value.id())
     let alias = vm.heap.aliases[id]
-    if alias != 0 { vm.heap.strings[alias.to_u64()].age = color }
+    if alias != 0 { vm.heap.darken_string(alias) }
     if vm.heap.is_rope(id) { m.pending.push(value) }
   } else if value.is_bigint() {
     vm.heap.bigints[value.id().to_u64()].age = color
   } else if value.is_cell() {
     let id = value.id().to_u64()
-    if vm.heap.cell_ages[id] & 3 == color { return }
+    let age = vm.heap.cell_ages[id]
+    if age & 3 == color { return }
     vm.heap.cell_ages[id] = color
+    if age == 0 { vm.heap.cell_ids.survivors.push(value.id()) }
     m.pending.push(value)
   }
 }
@@ -302,9 +297,6 @@ priv fn collect(mut vm: Vm) {
 
 priv fn collect_step(mut vm: Vm, budget: u64) {
   for i in vm.top..vm.stack.len() { vm.stack[i] = UNDEFINED }
-  vm.context.spare_objects = 0
-  vm.context.spare_cells = 0
-  vm.context.spare_strings = 0
   vm.primed.pattern = ENDLESS
   for number in mut vm.decimals { number = 0 }
   match vm.phase {
@@ -366,37 +358,120 @@ priv fn finish_marking(mut vm: Vm, mut m: Marker) {
   }
   for id in m.weak { clear_dead(mut vm, id.to_u64()) }
   if vm.stress { check_marks(mut vm) }
+  let _ = reclaim(mut vm)
   vm.phase = .Sweeping
-  vm.sweeper = Sweeper { young: take_young(mut vm), objects: 1, objects_end: vm.heap.objects.len(), strings_end: vm.heap.strings.len(), cells_end: vm.heap.cells.len(), bigints_end: vm.heap.bigints.len(), coroutines_end: vm.coroutines.len() }
+  vm.sweeper = Sweeper { objects: 1, objects_end: vm.heap.objects.len(), strings_end: vm.heap.strings.len(), cells_end: vm.heap.cells.len(), bigints_end: vm.heap.bigints.len(), coroutines_end: vm.coroutines.len() }
   vm.heap.nursery_end = vm.heap.allocated + NURSERY
 }
 
-priv fn take_young(mut vm: Vm) -> Young {
-  Young {
-    objects: std.mem.take(mut vm.heap.young_objects),
-    strings: std.mem.take(mut vm.heap.young_strings),
-    cells: std.mem.take(mut vm.heap.young_cells),
-    bigints: std.mem.take(mut vm.heap.young_bigints),
-    coroutines: std.mem.take(mut vm.young_coroutines),
+priv fn close_arenas(mut vm: Vm) {
+  let context: Context = vm.context
+  let unused = context.spare_objects * OBJECT_SIZE + context.spare_cells * CELL_SIZE + context.spare_strings * TEXT_SIZE + context.spare_closures * CLOSURE_SIZE
+  forget_freed(mut vm, unused)
+  vm.heap.object_ids.close(context.spare_objects)
+  vm.heap.cell_ids.close(context.spare_cells)
+  vm.heap.string_ids.close(context.spare_strings)
+  vm.closure_ids.close(context.spare_closures)
+  vm.context.spare_objects = 0
+  vm.context.spare_cells = 0
+  vm.context.spare_strings = 0
+  vm.context.spare_closures = 0
+  vm.context.spare_slots = 0
+}
+
+priv fn settle_closure(mut vm: Vm, id: u64) {
+  let closure = vm.closures[id]
+  if closure.room > 0 && vm.heap.is_fresh(closure.start) { vm.closures[id].start = vm.heap.move_block(closure.room.to_u8(), closure.start, closure.count) }
+}
+
+priv fn settle_object(mut vm: Vm, id: u64) {
+  vm.heap.settle_blocks(id)
+  let kind = vm.heap.objects[id].kind
+  if kind == .Closure || kind == .Bound { settle_closure(mut vm, vm.heap.objects[id].data) }
+}
+
+priv fn reclaim(mut vm: Vm) -> u64 {
+  close_arenas(mut vm)
+  let before = vm.heap.allocated
+  for i in 0..vm.heap.object_ids.survivors.len() {
+    let id = vm.heap.object_ids.survivors[i].to_u64()
+    settle_object(mut vm, id)
+    let kind = vm.heap.objects[id].kind
+    if kind == .Closure || kind == .Bound { vm.closure_ids.survivors.push(vm.heap.objects[id].data.to_u32()) }
+  }
+  let freed: u64 = 0
+  for id in std.mem.take(mut vm.heap.burdened_objects) {
+    let id = id.to_u64()
+    if vm.heap.objects[id].age == 0 && vm.heap.objects[id].kind != .Free {
+      freed += shed_burden(mut vm, id)
+      vm.heap.objects[id] = Object { kind: .Free }
+    }
+  }
+  for id in std.mem.take(mut vm.heap.burdened_strings) {
+    if vm.heap.strings[id.to_u64()].age == 0 { freed += vm.heap.clear_string(id) }
+  }
+  if vm.stress { poison_objects(mut vm) }
+  freed += vm.heap.object_ids.reclaim() * OBJECT_SIZE
+  freed += vm.heap.cell_ids.reclaim() * CELL_SIZE
+  freed += vm.heap.string_ids.reclaim() * TEXT_SIZE
+  freed += vm.closure_ids.reclaim() * CLOSURE_SIZE
+  for id in std.mem.take(mut vm.large_closures) {
+    if vm.closure_ids.is_vacant(id.to_u64()) { vm.heap.release_slots(vm.closures[id.to_u64()].room.to_u8(), vm.closures[id.to_u64()].start) }
+  }
+  for id in std.mem.take(mut vm.heap.young_bigints) {
+    if vm.heap.bigints[id.to_u64()].age == 0 { freed += vm.heap.free_bigint(id) }
+  }
+  for id in std.mem.take(mut vm.young_coroutines) {
+    if vm.coroutines[id.to_u64()].age == 0 { freed += free_coroutine(mut vm, id) }
+  }
+  freed += vm.heap.fresh_bytes
+  vm.heap.release_chunks(vm.stress)
+  forget_freed(mut vm, freed)
+  before - std.num.min(before, vm.heap.allocated)
+}
+
+priv fn poison_objects(mut vm: Vm) {
+  for i in 0..vm.heap.object_ids.taken.len() {
+    let run = vm.heap.object_ids.taken[i]
+    for id in run.start..run.end {
+      if vm.heap.objects[id].age == 0 { vm.heap.objects[id] = Object { kind: .Free, start: NOT_FOUND, elements: NOT_FOUND } }
+    }
   }
 }
 
-priv fn collect_young(mut vm: Vm) {
+priv fn keep_young(mut vm: Vm) {
+  close_arenas(mut vm)
   let color = vm.heap.color
-  let since = vm.heap.allocated + NURSERY - std.num.min(vm.heap.nursery_end, vm.heap.allocated + NURSERY)
-  if vm.promotions > 0 {
-    vm.promotions -= 1
-    let young = take_young(mut vm)
-    for id in young.objects {
-      let id = id.to_u64()
+  for run in vm.heap.object_ids.keep_all() {
+    for id in run.start..run.end {
       vm.heap.objects[id].age = color
+      settle_object(mut vm, id)
       let kind = vm.heap.objects[id].kind
       if kind == .Map || kind == .Set || kind == .WeakMap || kind == .WeakSet { settle_table(mut vm, vm.heap.objects[id].data) }
     }
-    for id in young.strings { vm.heap.strings[id.to_u64()].age = color }
-    for id in young.cells { vm.heap.cell_ages[id.to_u64()] = color }
-    for id in young.bigints { vm.heap.bigints[id.to_u64()].age = color }
-    for id in young.coroutines { vm.coroutines[id.to_u64()].age = color }
+  }
+  for run in vm.heap.string_ids.keep_all() {
+    for id in run.start..run.end { vm.heap.strings[id].age = color }
+  }
+  for run in vm.heap.cell_ids.keep_all() {
+    for id in run.start..run.end { vm.heap.cell_ages[id] = color }
+  }
+  let _ = vm.closure_ids.keep_all()
+  for id in std.mem.take(mut vm.heap.young_bigints) { vm.heap.bigints[id.to_u64()].age = color }
+  for id in std.mem.take(mut vm.young_coroutines) { vm.coroutines[id.to_u64()].age = color }
+  vm.heap.burdened_objects.clear()
+  vm.heap.burdened_strings.clear()
+  vm.large_closures.clear()
+  let bytes = vm.heap.fresh_bytes
+  vm.heap.release_chunks(vm.stress)
+  forget_freed(mut vm, bytes)
+}
+
+priv fn collect_young(mut vm: Vm) {
+  let since = vm.heap.allocated + NURSERY - std.num.min(vm.heap.nursery_end, vm.heap.allocated + NURSERY)
+  if vm.promotions > 0 {
+    vm.promotions -= 1
+    keep_young(mut vm)
     if vm.stress { check_marks(mut vm) }
   } else {
     let m = Marker { full: false, seen: Set.new() }
@@ -404,34 +479,11 @@ priv fn collect_young(mut vm: Vm) {
     mark_roots(mut vm, mut m)
     let _ = drain(mut vm, mut m, MAX_WORK)
     if vm.stress { check_marks(mut vm) }
-    let before = vm.heap.allocated
-    let young = take_young(mut vm)
-    let _ = sweep_young(mut vm, mut young, MAX_WORK)
-    vm.promotions = if vm.stress { 1 } else if (before - vm.heap.allocated) * 4 < since { 8 } else { 0 }
+    let freed = reclaim(mut vm)
+    vm.promotions = if vm.stress { 1 } else if freed * 4 < since { 8 } else { 0 }
   }
   note_scanned(mut vm)
   vm.heap.nursery_end = vm.heap.allocated + NURSERY
-}
-
-priv fn sweep_young(mut vm: Vm, mut young: Young, budget: u64) -> u64 {
-  let freed: u64 = 0
-  let left = budget
-  while left > 0 {
-    left -= 1
-    if young.objects.try_pop() is .Some(id) {
-      if vm.heap.objects[id.to_u64()].age == 0 { freed += free_object(mut vm, id.to_u64()) }
-    } else if young.strings.try_pop() is .Some(id) {
-      if vm.heap.strings[id.to_u64()].age == 0 { freed += vm.heap.free_string(id) }
-    } else if young.cells.try_pop() is .Some(id) {
-      if vm.heap.cell_ages[id.to_u64()] == 0 { freed += vm.heap.free_cell(id) }
-    } else if young.bigints.try_pop() is .Some(id) {
-      if vm.heap.bigints[id.to_u64()].age == 0 { freed += vm.heap.free_bigint(id) }
-    } else if young.coroutines.try_pop() is .Some(id) {
-      if vm.coroutines[id.to_u64()].age == 0 { freed += free_coroutine(mut vm, id) }
-    } else { break }
-  }
-  forget_freed(mut vm, freed)
-  left
 }
 
 priv fn forget_freed(mut vm: Vm, freed: u64) { vm.heap.allocated = if freed < vm.heap.allocated { vm.heap.allocated - freed } else { 0 } }
@@ -440,7 +492,7 @@ priv fn sweep_slice(mut vm: Vm, budget: u64) {
   let dead = 3 - vm.heap.color
   let sweeper = std.mem.replace(mut vm.sweeper, Sweeper {})
   let before = vm.heap.allocated
-  let left = sweep_young(mut vm, mut sweeper.young, budget)
+  let left = budget
   let freed: u64 = 0
   while left > 0 && sweeper.objects < sweeper.objects_end {
     if vm.heap.objects[sweeper.objects].age & 3 == dead { freed += free_object(mut vm, sweeper.objects) }
@@ -482,41 +534,41 @@ priv fn free_coroutine(mut vm: Vm, id: u32) -> u64 {
   160
 }
 
-priv fn object_size(vm: Vm, i: u64) -> u64 {
-  let object: view Object = vm.heap.objects[i]
-  let bytes = match object.kind {
-    .SharedBuffer => vm.buffers[object.data].limit
-    .ArrayBuffer => vm.buffers[object.data].bytes.len()
-    _ => 0
+priv fn free_object(mut vm: Vm, i: u64) -> u64 {
+  let size = OBJECT_SIZE + shed_burden(mut vm, i)
+  let Object { kind, data, .. } = vm.heap.objects[i]
+  if kind == .Closure || kind == .Bound {
+    size += CLOSURE_SIZE
+    let closure = vm.closures[data]
+    if closure.room > 0 { vm.heap.release_slots(closure.room.to_u8(), closure.start) }
+    vm.closures[data] = Closure {}
+    vm.closure_ids.vacate(Run { start: data, end: data + 1 })
   }
-  OBJECT_SIZE + bytes
+  vm.heap.objects[i] = Object { kind: .Free }
+  vm.heap.object_ids.vacate(Run { start: i, end: i + 1 })
+  size
 }
 
-priv fn free_object(mut vm: Vm, i: u64) -> u64 {
-  let size = object_size(vm, i)
+priv fn shed_burden(mut vm: Vm, i: u64) -> u64 {
+  let size: u64 = 0
   let data = vm.heap.objects[i].data
   match vm.heap.objects[i].kind {
-    .Closure | .Bound => {
-      size += CLOSURE_SIZE
-      let closure = vm.closures[data]
-      if closure.room > 0 { vm.heap.release_slots(closure.room.to_u8(), closure.start) }
-      vm.closures[data] = Closure {}
-      vm.free_closures.push(data.to_u32())
-    }
     .Promise => {
       vm.promises[data] = Promise {}
       vm.free_promises.push(data.to_u32())
     }
     .Map | .Set | .WeakMap | .WeakSet => {
-      size += vm.tables[data].entries.len() * 24
+      size = vm.tables[data].entries.len() * 24
       vm.tables[data] = Table { entries: [], index: Map.new() }
       vm.free_tables.push(data.to_u32())
     }
     .ArrayBuffer => {
+      size = vm.buffers[data].bytes.len()
       vm.buffers[data] = Buffer { bytes: [] }
       vm.free_buffers.push(data.to_u32())
     }
     .SharedBuffer => {
+      size = vm.buffers[data].limit
       drop_memory(mut vm, data)
       vm.buffers[data] = Buffer { bytes: [] }
       vm.free_buffers.push(data.to_u32())
@@ -537,7 +589,5 @@ priv fn free_object(mut vm: Vm, i: u64) -> u64 {
   }
   vm.heap.drop_slots(i)
   vm.heap.drop_elements(i)
-  vm.heap.objects[i] = Object { kind: .Free }
-  vm.heap.free_objects.push(i.to_u32())
   size
 }

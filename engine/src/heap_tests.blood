@@ -65,3 +65,12 @@ test "capacity changes when a table moves" {
   for _ in 0..1000 { heap.add_text(Text { length: 0, bytes: [], units: [] }) }
   assert first < second && second < third && third < heap.capacity()
 }
+
+test "blocks of survivors leave the nursery" {
+  let heap = Heap.new()
+  let foo = heap.add_filled(Object { kind: .Ordinary }, [TRUE])
+  let bar = heap.add_list(Object { kind: .Array }, [FALSE])
+  for id in [foo, bar] { heap.settle_blocks(id.to_u64()) }
+  heap.release_chunks(true)
+  assert [heap.slot_of(foo.to_u64(), 0), heap.element(bar.to_u64(), 0)] == [TRUE, FALSE]
+}
