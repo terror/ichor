@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Compile hot functions through a new optimizing compiler, which assigns
+  registers across whole functions
+- Call getters and setters directly from compiled code, and inline small ones
+- Allocate young objects from a nursery, so that those that die young cost
+  nothing to free
+
+### Fixed
+
+- Throw when a default parameter of an arrow function without braces reads a
+  later parameter
+
 ## [0.2.0](https://github.com/terror/ichor/releases/tag/0.2.0) - 2026-12-23
 
 Machine code now runs on every platform with a binary. The Linux and Windows
