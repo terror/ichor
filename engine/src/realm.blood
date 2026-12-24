@@ -558,6 +558,7 @@ priv fn build_globals(mut vm: Vm) {
   vm.heap.define(vm.realm.function.id(), vm.names.name, Value.string(EMPTY_STRING), CONFIGURABLE)
   vm.realm.global = new_object(mut vm, parent)
   let global = vm.realm.global
+  vm.heap.follow(global.id().to_u64())
   hidden(mut vm, global, "globalThis", global)
   fixed(mut vm, global, "undefined", UNDEFINED)
   fixed(mut vm, global, "NaN", NAN)

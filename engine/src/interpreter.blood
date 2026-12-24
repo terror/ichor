@@ -81,7 +81,7 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
           let cache = vm.caches[pc - 1]
           if cache.epoch == vm.heap.epoch {
             if cache.holder != LEXICAL {
-              vm.heap.set_slot(cache.holder.to_u64(), cache.slot.to_u64(), vm.stack[b])
+              vm.heap.store_slot(cache.holder.to_u64(), cache.slot.to_u64(), vm.stack[b])
               continue
             }
             if vm.heap.cells[cache.slot.to_u64()] != HOLE {
@@ -101,6 +101,7 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
           let key = vm.program.keys[keys + i.b.to_u64()]
           let cell = vm.heap.add_cell(HOLE)
           vm.realm.lexicals.insert(key, Binding { cell: cell.id(), constant: i.x != 0 })
+          vm.heap.unsettle(vm.realm.global.id().to_u64())
           vm.heap.epoch += 1
           vm.stack[a] = cell
         }
@@ -519,7 +520,7 @@ priv fn execute(mut vm: Vm, steps: u64) -> Signal fails { Throw } {
             let cache = vm.caches[pc - 1]
             if cache.shape == shape {
               if cache.holder == 0 || cache.holder != LEXICAL && cache.epoch == vm.heap.epoch {
-                vm.heap.set_slot(id, cache.slot.to_u64(), vm.stack[c])
+                vm.heap.store_slot(id, cache.slot.to_u64(), vm.stack[c])
                 continue
               }
               if cache.holder == LEXICAL && fits(vm, id, cache) && vm.heap.objects[id].extensible && !vm.heap.objects[id].watched {
@@ -1110,7 +1111,7 @@ priv fn cache_global(mut vm: Vm, key: Key, pc: u64, write: bool) {
   let shape = vm.heap.objects[holder.to_u64()].shape.to_u64()
   let slot = vm.heap.shapes[shape].find(key)
   let flags = vm.heap.shapes[shape].properties[slot.to_u64()].flags
-  if flags & ACCESSOR != 0 || write && flags & WRITABLE == 0 { return }
+  if flags & ACCESSOR != 0 || write && (flags & WRITABLE == 0 || !vm.heap.may_store(holder.to_u64(), slot.to_u64())) { return }
   vm.caches[pc] = Cache { slot, holder, epoch: vm.heap.epoch }
 }
 
@@ -1239,7 +1240,8 @@ priv fn store_cached(mut vm: Vm, object: Value, key: Key, value: Value, strict: 
     if slot != NOT_FOUND {
       if vm.heap.shapes[shape.to_u64()].properties[slot.to_u64()].flags & (ACCESSOR | WRITABLE) == WRITABLE {
         let unique = vm.heap.shapes[shape.to_u64()].unique
-        if !unique || vm.heap.objects[id].unrest < MOST_UNREST {
+        let calm = !unique || vm.heap.objects[id].unrest < MOST_UNREST
+        if calm && (!vm.heap.follows(id) || vm.heap.may_store(id, slot.to_u64())) {
           if unique { vm.heap.watch(id) }
           let cache = Cache { shape, slot, holder: if unique { object.id() } else { 0 }, epoch: vm.heap.epoch }
           keep_cache(mut vm, pc, cache)

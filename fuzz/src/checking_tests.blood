@@ -27,6 +27,15 @@ test "calls agree in every mode" {
   } }
 }
 
+test "globals agree in every mode" {
+  provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native } {
+    agree([
+      "var foo = 1; var bar = { a: 2 }; const baz = { b: 3 }; let bob = 4; var count = 0; function call() { return foo } const run = () => { let sum = 0; for (let i = 0; i < 400; i++) { sum += foo + bar.a + baz.b + bob + call(); count++ } return sum }; for (let i = 0; i < 40; i++) { if (i === 12) foo = 1.5; if (i === 15) globalThis.foo = 'a'; if (i === 16) foo = 2; if (i === 18) bar = { b: 0, a: 5 }; if (i === 20) bar.a = 6; if (i === 22) baz.b = 7; if (i === 24) bob = 8; if (i === 26) call = () => 9; if (i === 28) new Function('later' + i + ' = 1')(); if (i === 30) Object.defineProperty(globalThis, 'foo', { value: 10 }); if (i === 34) Object.defineProperty(globalThis, 'foo', { get: () => i }); console.log(run(), count) }",
+      "foo = 1; const run = () => { let sum = 0; for (let i = 0; i < 400; i++) sum += foo; return sum }; for (let i = 0; i < 30; i++) { if (i === 12) { bar = 3; delete globalThis.foo; foo = 2 } if (i === 18) delete globalThis.foo; if (i === 22) Object.prototype.foo = 5; try { console.log(run()) } catch (baz) { console.log(baz.message) } }",
+    ])
+  } }
+}
+
 test "prototypes agree in every mode" {
   provide { std.Unsafe } { provide { ichor.Machine = ichor.native.Native } {
     agree([

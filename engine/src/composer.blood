@@ -33,6 +33,7 @@ priv const DO_SET_ELEMENT: u64 = 48
 priv const DO_ALLOCATE: u64 = 49
 priv const DO_GLOBAL: u64 = 50
 priv const DO_CHECK_VARIANTS: u64 = 51
+priv const DO_LEXICAL: u64 = 52
 
 priv const LEAVE_STRIKE: u64 = 60
 priv const LEAVE_GENERAL: u64 = 61
@@ -191,7 +192,17 @@ pub fn Composer.bits(mut c: Composer, place: u16, mask: u8) -> u32 {
   c.pure(WRAP_REAL, value, ichor.jit.NONE, IN_INTEGER)
 }
 
+pub fn Composer.known_object(c: Composer, place: u16) -> u32 {
+  let node = c.g.nodes[c.values[place.to_u64()].to_u64()]
+  let value = Value { bits: node.data }
+  if c.kind(place) == IN_FRAME && node.operation == .Constant && value.is_object() { value.id() } else { NOT_FOUND }
+}
+
+pub fn Composer.holder(mut c: Composer, id: u32) -> u32 { c.pure(HOLDER_OF | id.to_u64() << 8, ichor.jit.NONE, ichor.jit.NONE, IN_FRAME) }
+
 pub fn Composer.object(mut c: Composer, place: u16) -> u32 {
+  let known = c.known_object(place)
+  if known != NOT_FOUND { return c.holder(known) }
   let value = c.values[place.to_u64()]
   c.check(TAKE_OBJECT, value, ichor.jit.NONE, IN_INTEGER)
 }
@@ -523,12 +534,29 @@ pub fn Composer.get_property(mut c: Composer, i: Instruction, key: Key) -> bool 
   let object = c.object(i.b)
   let result = if known.len() > 1 { c.act(DO_GET_VARIANT, object, ichor.jit.NONE, false, IN_FRAME) } else {
     let cache = known[0]
-    c.require_fit(object, cache)
-    let holder = if cache.holder == 0 { object } else { c.pure(HOLDER_OF | cache.holder.to_u64() << 8, ichor.jit.NONE, ichor.jit.NONE, IN_FRAME) }
+    if cache.holder == 0 || c.known_object(i.b) != cache.holder { c.require_fit(object, cache) }
+    let holder = if cache.holder == 0 { object } else { c.holder(cache.holder) }
     let start = c.load(holder, FIELD_START)
     c.load(start, FIELD_FIRST + cache.slot.to_u64())
   }
   c.narrow(i.a, result, sight.result)
+  true
+}
+
+pub fn Composer.get_global(mut c: Composer, i: Instruction) -> bool {
+  let known = c.o.variants[c.o.m.pc - c.o.m.first].clone()
+  if known.is_empty() { return false }
+  let cache = known[0]
+  if cache.holder == SETTLED {
+    c.constant(i.a, cache.prototype)
+    return true
+  }
+  let result = if cache.holder == LEXICAL { c.act(DO_LEXICAL, ichor.jit.NONE, ichor.jit.NONE, false, IN_FRAME) } else {
+    let holder = c.holder(cache.holder)
+    let start = c.load(holder, FIELD_START)
+    c.load(start, FIELD_FIRST + cache.slot.to_u64())
+  }
+  c.put(i.a, result)
   true
 }
 
@@ -621,6 +649,7 @@ pub fn Composer.special(mut c: Composer, program: Program, i: Instruction) -> bo
       return true
     }
     .Move => { return c.transfer(i) }
+    .GetGlobal => { return c.get_global(i) }
     _ => {}
   }
   if c.o.sight().site == SITE_MIXED { return false }

@@ -135,6 +135,7 @@ pub fn Heap.remove_property(mut heap: Heap, object: u32, key: Key) {
   let slot = heap.shapes[shape].find(key)
   if slot == NOT_FOUND { return }
   heap.touch(object.to_u64())
+  heap.unsettle(object.to_u64())
   let _ = heap.shapes[shape].properties.remove(slot.to_u64()) ?? Property { key, flags: 0 }
   let id = object.to_u64()
   let last = heap.objects[id].count.to_u64() - 1
@@ -148,6 +149,7 @@ pub fn Heap.set_flags(mut heap: Heap, object: u32, slot: u32, flags: u8) {
   let shape = heap.objects[object.to_u64()].shape.to_u64()
   if heap.shapes[shape].properties[slot.to_u64()].flags == flags { return }
   heap.touch(object.to_u64())
+  heap.unsettle(object.to_u64())
   let shape = heap.own_shape(object)
   heap.shapes[shape].properties[slot.to_u64()].flags = flags
 }

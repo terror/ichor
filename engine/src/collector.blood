@@ -586,12 +586,16 @@ priv fn shed_burden(mut vm: Vm, i: u64) -> u64 {
   }
   let shape = vm.heap.objects[i].shape
   if vm.heap.shapes[shape.to_u64()].unique {
+    if vm.heap.follows(i) {
+      vm.heap.unsettle(i)
+      let _ = vm.heap.steadies.remove(i.to_u32())
+    }
     vm.heap.shapes[shape.to_u64()] = new_shape([], true)
     vm.heap.free_shapes.push(shape)
   }
   if vm.heap.objects[i].watched {
     vm.heap.epoch += 1
-    if vm.heap.tracks { vm.heap.disturbed.push(i.to_u32()) }
+    if vm.heap.tracks { vm.heap.disturbed.push(i) }
   }
   vm.heap.drop_slots(i)
   vm.heap.drop_elements(i)

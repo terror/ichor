@@ -351,7 +351,7 @@ pub linear struct Vm {
   priv glance: u32 = 0
   priv lessons: u32 = 0
   priv learned: Vec<u32> = []
-  priv dependents: Map<u32, Vec<u32>> = Map.new()
+  priv dependents: Map<u64, Vec<u32>> = Map.new()
   priv absent: u32 = 0
   priv located_realm: u32 = 0
   priv routes: Vec<u64> = []
@@ -414,6 +414,7 @@ priv const DECIMALS: u64 = 4096
 priv const LEXICAL: u32 = 0xffff_ffff
 priv const VIEW: u32 = 0xffff_fffe
 priv const ACCESS: u32 = 0xffff_fffd
+priv const SETTLED: u32 = 0xffff_fffc
 
 @repr(u8)
 @derive(Copy, Eq)

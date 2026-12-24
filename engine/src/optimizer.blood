@@ -65,7 +65,7 @@ priv struct Optimized {
   code: Vec<u8>
   heads: Vec<Entry>
   landings: Vec<Entry>
-  depends: Vec<u32>
+  depends: Vec<u64>
 }
 
 priv struct Scope {
@@ -106,7 +106,7 @@ pub struct Optimizer {
   fixed: Vec<u64> = []
   outs: Vec<u64> = []
   epoch: u64 = 0
-  depends: Vec<u32> = []
+  depends: Vec<u64> = []
   end: u64
   instructions: Vec<Instruction>
   sights: Vec<Sight>
@@ -1744,14 +1744,14 @@ priv fn analyze(mut vm: Vm, code: u64, origin: u64, platform: ichor.jit.Platform
   let source = vm.program.codes[code].clone()
   let first = source.entry.to_u64()
   let end = first + source.size.to_u64()
-  if source.size == 0 || source.size > LARGEST_OPTIMIZED || source.registers > MOST_REGISTERS || source.generator || source.asynchronous { return .None }
+  if source.size == 0 || source.size > LARGEST_OPTIMIZED || source.registers > MOST_REGISTERS || source.generator || source.asynchronous || source.realm != vm.current { return .None }
   let a = ichor.jit.Assembler.new(platform, value_registers())
   a.origin = origin
   let m = Builder { a, first, code: code.to_u32(), registers: source.registers, keys: source.keys.to_u64(), length: vm.names.length, call: vm.names.call, apply: vm.names.apply, plain: source.simple, optimizing: true }
   let box = m.a.label()
   let host = Scope { code, keys: source.keys.to_u64(), start: first, entry: first, registers: source.registers.to_u64() }
   let count = end - first
-  let depends: Vec<u32> = []
+  let depends: Vec<u64> = []
   let variants = Vec.from_fn(count, |at| variants_at(mut vm, source.keys.to_u64(), first + at, mut depends))
   let o = Optimizer {
     m,
@@ -1824,8 +1824,12 @@ priv fn kind_number(kind: ObjectKind) -> Option<u32> {
   }
 }
 
-priv fn variants_at(mut vm: Vm, keys: u64, pc: u64, mut depends: Vec<u32>) -> Vec<Cache> {
+priv fn variants_at(mut vm: Vm, keys: u64, pc: u64, mut depends: Vec<u64>) -> Vec<Cache> {
   let i = vm.program.instructions[pc]
+  if i.op == .GetGlobal {
+    let key = vm.program.keys[keys + i.b.to_u64()]
+    return global_at(mut vm, key, mut depends)
+  }
   if i.op != .GetProperty && i.op != .SetProperty { return [] }
   let key = vm.program.keys[keys + (if i.op == .GetProperty { i.c } else { i.b }).to_u64()]
   let known: Vec<Cache> = if vm.variants.get_view(pc.to_u32()) is .Some(variants) { Vec.from_fn(variants.len(), |k| variants[k]) } else { [] }
@@ -1838,7 +1842,25 @@ priv fn variants_at(mut vm: Vm, keys: u64, pc: u64, mut depends: Vec<u32>) -> Ve
   result
 }
 
-priv fn refresh(mut vm: Vm, key: Key, cache: Cache, stores: bool, callee: Value, mut depends: Vec<u32>) -> Option<Cache> {
+priv fn global_at(mut vm: Vm, key: Key, mut depends: Vec<u64>) -> Vec<Cache> {
+  if vm.realm.lexicals.lookup(key) is .Some(binding) {
+    let value = vm.heap.cells[binding.cell.to_u64()]
+    return if value == HOLE { [] } else { [Cache { slot: binding.cell, holder: if binding.constant { SETTLED } else { LEXICAL }, prototype: value }] }
+  }
+  let global = vm.realm.global.id().to_u64()
+  let shape = vm.heap.objects[global].shape.to_u64()
+  let slot = vm.heap.shapes[shape].find(key)
+  if slot == NOT_FOUND || slot >= 4096 { return [] }
+  let flags = vm.heap.shapes[shape].properties[slot.to_u64()].flags
+  let value = vm.heap.slot_of(global, slot.to_u64())
+  if flags & ACCESSOR != 0 || value.is_cell() || value == HOLE { return [] }
+  depend(mut depends, layout_dependency(global))
+  let settled = flags & (WRITABLE | CONFIGURABLE) == 0 || value != UNDEFINED && vm.heap.rely(global, slot.to_u64())
+  if settled { depend(mut depends, slot_dependency(global, slot.to_u64())) }
+  [Cache { slot, holder: if settled { SETTLED } else { global.to_u32() }, prototype: value }]
+}
+
+priv fn refresh(mut vm: Vm, key: Key, cache: Cache, stores: bool, callee: Value, mut depends: Vec<u64>) -> Option<Cache> {
   if cache.holder == 0 || cache.holder == VIEW { return .Some(cache) }
   let shape = cache.shape.to_u64()
   if vm.heap.shapes[shape].unique {
@@ -1849,7 +1871,8 @@ priv fn refresh(mut vm: Vm, key: Key, cache: Cache, stores: bool, callee: Value,
     let flags = vm.heap.shapes[shape].properties[slot.to_u64()].flags
     if flags & ACCESSOR != 0 || stores && flags & WRITABLE == 0 { return .None }
     vm.heap.watch(holder)
-    depend(mut depends, cache.holder)
+    if stores { vm.heap.vary(holder, slot.to_u64()) }
+    depend(mut depends, holder)
     return .Some(Cache { shape: cache.shape, slot, holder: cache.holder, kind: cache.kind, epoch: vm.heap.epoch, prototype: HOLE })
   }
   let prototype = if vm.heap.shapes[shape].home != NOT_FOUND { HOLE } else { cache.prototype }
@@ -1862,7 +1885,7 @@ priv fn refresh(mut vm: Vm, key: Key, cache: Cache, stores: bool, callee: Value,
   let holder = find_holder(mut vm, start, key) ?? return .None
   let current = Value.object(start.to_u32())
   while current.is_object() {
-    depend(mut depends, current.id())
+    depend(mut depends, current.id().to_u64())
     if current.id() == holder { break }
     current = vm.heap.objects[current.id().to_u64()].prototype
   }
@@ -1885,7 +1908,7 @@ priv fn gives_access(variants: Vec<Cache>) -> bool {
   !variants.is_empty()
 }
 
-priv fn depend(mut depends: Vec<u32>, id: u32) { if !depends.contains(id) { depends.push(id) } }
+priv fn depend(mut depends: Vec<u64>, id: u64) { if !depends.contains(id) { depends.push(id) } }
 
 priv fn moves_along(op: Opcode) -> bool {
   if op == .CopyCell || op == .Closure { return false }

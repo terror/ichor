@@ -562,6 +562,12 @@ pub fn Emitter.act(mut e: Emitter, program: Program, data: u64, step: view ichor
     DO_APPEND => e.append(step)
     DO_GET_ELEMENT => e.get_element(step)
     DO_SET_ELEMENT => e.set_element(i, step)
+    DO_LEXICAL => {
+      let to = e.target(step.to, 8)
+      e.c.o.m.a.load(16, e.c.o.variants[data >> 8][0].slot.to_u64())
+      e.c.o.m.a.three(LOAD_INDEXED, to, CELLS, 16)
+      e.keep(step.to, to)
+    }
     DO_ALLOCATE => {
       let scope = e.c.o.entered[data >> 8].to_u64()
       let place = e.c.o.scopes[scope].offset.to_u16()
