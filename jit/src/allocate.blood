@@ -63,6 +63,9 @@ priv struct Allocator {
   waiting: Vec<u32> = []
   active: Vec<u32> = []
   calls: Vec<u32> = []
+  loops: Vec<Span> = []
+  free: Vec<u32> = []
+  next: Vec<u32> = []
 }
 
 priv const LAST: u32 = 0xffff_fff0
@@ -217,13 +220,16 @@ priv fn Allocator.build(mut o: Allocator, g: Graph) {
     for phi in nodes.phis { if g.nodes[phi.to_u64()].operation == .Phi { o.intervals[phi.to_u64()].define(start + 2, false) } }
   }
   o.calls.reverse()
+  let queue: Vec<u64> = []
   for id in 0..g.nodes.len() {
     if o.intervals[id].spans.is_empty() { continue }
     o.intervals[id].spans.reverse()
     o.intervals[id].uses.reverse()
     o.parts[id].push(id.to_u32())
-    o.enqueue(id.to_u32())
+    queue.push((LAST - o.intervals[id].start()).to_u64() << 32 | id)
   }
+  std.slice.sort(mut queue)
+  for key in queue { o.waiting.push((key & 0xffff_ffff).to_u32()) }
 }
 
 priv fn Interval.define(mut i: Interval, at: u32, required: bool) {
@@ -270,10 +276,26 @@ priv fn Allocator.spill(mut o: Allocator, id: u32, at: u32) {
   }
   let next = o.intervals[i].next_required(0)
   if next == LAST { return }
-  let reload = node_start(next)
-  assert reload > o.intervals[i].start()
+  let start = o.intervals[i].start()
+  let reload = o.before_loops(start, node_start(next))
+  assert reload > start
   let child = o.split(id, reload)
   o.enqueue(child)
+}
+
+priv fn Allocator.before_loops(o: Allocator, start: u32, at: u32) -> u32 {
+  let best = at
+  for span in o.loops { if span.start > start && span.start < best && at < span.end { best = span.start } }
+  best
+}
+
+priv fn Allocator.find_loops(mut o: Allocator, g: Graph) {
+  for block in o.blocks {
+    let start = o.starts[block.to_u64()]
+    let end = 0u32
+    for from in g.blocks[block.to_u64()].before { if o.starts[from.to_u64()] >= start { end = std.num.max(end, o.ends[from.to_u64()]) } }
+    if end > 0 { o.loops.push(Span { start, end }) }
+  }
 }
 
 priv fn Allocator.range(o: Allocator, g: Graph, value: u32) -> (u32, u32) { if g.nodes[value.to_u64()].kind == .Real { (o.words, o.words + o.reals) } else { (0, o.words) } }
@@ -313,6 +335,11 @@ priv fn Allocator.hint(o: Allocator, g: Graph, value: u32) -> u32 {
 priv fn Allocator.place(mut o: Allocator, g: Graph, id: u32) {
   let i = id.to_u64()
   let start = o.intervals[i].start()
+  let owner = o.intervals[i].value.to_u64()
+  if o.parts[owner][0] == id && o.parts[owner].len() == 1 && g.home(owner.to_u32()) != NONE {
+    o.spill(id, start)
+    return
+  }
   let call = o.next_call(o.intervals[i])
   if call != LAST {
     let at = node_start(call)
@@ -322,8 +349,12 @@ priv fn Allocator.place(mut o: Allocator, g: Graph, id: u32) {
   let value = o.intervals[i].value
   let end = o.intervals[i].end()
   let (low, high) = o.range(g, value)
-  let free: Vec<u32> = Vec.filled(high.to_u64(), LAST)
-  let next: Vec<u32> = Vec.filled(high.to_u64(), LAST)
+  let free = std.mem.take(mut o.free)
+  let next = std.mem.take(mut o.next)
+  for register in 0..high.to_u64() {
+    free[register] = LAST
+    next[register] = LAST
+  }
   for other in o.active {
     let interval: view Interval = o.intervals[other.to_u64()]
     let register = interval.register.to_u64()
@@ -337,25 +368,30 @@ priv fn Allocator.place(mut o: Allocator, g: Graph, id: u32) {
   let best = low
   for register in low..high { if free[register.to_u64()] > free[best.to_u64()] { best = register } }
   let best = if hint != NONE && hint >= low && hint < high && free[hint.to_u64()] >= end { hint } else { best }
-  if free[best.to_u64()] >= end {
+  let cut = node_start(free[best.to_u64()])
+  let fits = free[best.to_u64()] >= end
+  let first = o.intervals[i].next_required(start)
+  let farthest = low
+  for register in low..high { if next[register.to_u64()] > next[farthest.to_u64()] { farthest = register } }
+  let reach = next[farthest.to_u64()]
+  o.free = free
+  o.next = next
+  if fits {
     o.assign(id, best)
     return
   }
-  let cut = node_start(free[best.to_u64()])
   if cut > start {
     let rest = o.split(id, cut)
     o.enqueue(rest)
     o.assign(id, best)
     return
   }
-  let first = o.intervals[i].next_required(start)
-  let best = low
-  for register in low..high { if next[register.to_u64()] > next[best.to_u64()] { best = register } }
-  if first == LAST || node_start(first) > start && next[best.to_u64()] <= first {
+  let best = farthest
+  if first == LAST || node_start(first) > start && reach <= first {
     o.spill(id, start)
     return
   }
-  assert next[best.to_u64()] > start
+  assert reach > start
   let evicted: Vec<u32> = []
   let kept: Vec<u32> = []
   for other in o.active {
@@ -382,26 +418,50 @@ priv fn Allocator.at(o: Allocator, g: Graph, value: u32, at: u32) -> Location {
   .Nowhere
 }
 
+priv fn Location.key(place: Location) -> u64 {
+  match place {
+    .Nowhere => 0
+    .Scratch => 1
+    .Register(k) => 1u64 << 32 | k.to_u64()
+    .Slot(k) => 2u64 << 32 | k.to_u64()
+    .Literal(_) => 2
+  }
+}
+
 priv fn in_order(moves: Vec<Move>) -> Vec<Move> {
   let left: Vec<Move> = []
   for item in moves { if item.from != item.to { left.push(item) } }
+  if left.len() < 2 { return left }
+  let readers: Map<u64, u32> = Map.new()
+  let writers: Map<u64, u64> = Map.new()
+  for k in 0..left.len() {
+    let from = left[k].from.key()
+    readers.insert(from, (readers.get(from) ?? 0) + 1)
+    writers.insert(left[k].to.key(), k)
+  }
+  let ready: Vec<u64> = []
+  for k in 0..left.len() { if !readers.contains(left[k].to.key()) { ready.push(k) } }
+  let done: Vec<bool> = Vec.filled(left.len(), false)
   let result: Vec<Move> = []
-  while !left.is_empty() {
-    let ready = left.len()
-    for k in 0..left.len() {
-      let blocked = false
-      for j in 0..left.len() { if j != k && left[j].from == left[k].to { blocked = true } }
-      if !blocked { ready = k }
+  let next = 0u64
+  while true {
+    let freed = left[0].from.key()
+    if ready.try_pop() is .Some(k) {
+      done[k] = true
+      result.push(left[k])
+      freed = left[k].from.key()
+    } else {
+      while next < left.len() && done[next] { next += 1 }
+      if next == left.len() { return result }
+      freed = left[next].from.key()
+      result.push(Move { from: left[next].from, to: .Scratch })
+      left[next].from = .Scratch
     }
-    if ready < left.len() {
-      result.push(left[ready])
-      let last = left.len() - 1
-      left[ready] = left[last]
-      let _ = left.try_pop()
-      continue
-    }
-    result.push(Move { from: left[0].from, to: .Scratch })
-    left[0].from = .Scratch
+    let count = readers.lookup(freed) ?? continue
+    let count = count - 1
+    readers.insert(freed, count)
+    if count > 0 { continue }
+    if writers.lookup(freed) is .Some(k) { if !done[k] { ready.push(k) } }
   }
   result
 }
@@ -442,13 +502,20 @@ pub fn Graph.allocate(g: Graph, words: u32, reals: u32) -> Allocation {
     at += 4 + g.blocks[block.to_u64()].nodes.len().to_u32() * 4
     ends[block.to_u64()] = at
   }
-  let o = Allocator { words, reals, blocks: blocks.clone(), starts, ends, live: Vec.from_fn(g.blocks.len(), |_| Vec.new()), parts: Vec.from_fn(count, |_| Vec.new()), hints: Vec.filled(count, NONE), slot_of: Vec.filled(count, NONE) }
+  let o = Allocator { words, reals, blocks: blocks.clone(), starts, ends, live: Vec.from_fn(g.blocks.len(), |_| Vec.new()), parts: Vec.from_fn(count, |_| Vec.new()), hints: Vec.filled(count, NONE), slot_of: Vec.filled(count, NONE), free: Vec.filled((words + reals).to_u64(), LAST), next: Vec.filled((words + reals).to_u64(), LAST) }
+  o.find_loops(g)
+  for id in 0..count { o.slot_of[id] = g.home(id.to_u32()) }
   o.build(g)
   while o.waiting.try_pop() is .Some(id) {
     let start = o.intervals[id.to_u64()].start()
-    let active: Vec<u32> = []
-    for other in o.active { if o.intervals[other.to_u64()].end() > start { active.push(other) } }
-    o.active = active
+    let kept = 0u64
+    for k in 0..o.active.len() {
+      let other = o.active[k]
+      if o.intervals[other.to_u64()].end() <= start { continue }
+      o.active[kept] = other
+      kept += 1
+    }
+    while o.active.len() > kept { let _ = o.active.try_pop() }
     o.place(g, id)
   }
   let arrivals: Map<u32, Vec<Move>> = Map.new()

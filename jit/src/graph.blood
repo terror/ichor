@@ -1,6 +1,7 @@
 namespace ichor.jit
 
 pub const NONE: u32 = 0xffff_ffff
+pub const HOME: u32 = 0x1000_0000
 
 @repr(u8)
 @derive(Copy, Eq, Hash, Show)
@@ -70,6 +71,13 @@ pub struct Graph {
   pub blocks: Vec<Block> = []
   pub inputs: Map<u32, Vec<u32>> = Map.new()
   pub frames: Vec<Vec<u32>> = []
+  pub inverses: Vec<(u64, u64)> = []
+  pub homed: Vec<bool> = []
+}
+
+pub fn Graph.home(g: Graph, value: u32) -> u32 {
+  let node = g.nodes[value.to_u64()]
+  if node.operation == .Parameter && node.data < g.homed.len() && g.homed[node.data] { HOME + node.data.to_u32() } else { NONE }
 }
 
 pub fn Operation.is_pure(operation: Operation) -> bool {
@@ -165,6 +173,12 @@ pub fn Graph.split_edges(mut g: Graph) {
 }
 
 pub fn Graph.write(mut g: Graph, block: u32, place: u32, value: u32) { g.blocks[block.to_u64()].places.insert(place, value) }
+
+pub fn Graph.gather(mut g: Graph, block: u32, kind: Kind) -> u32 {
+  let id = g.phi(block)
+  g.nodes[id.to_u64()].kind = kind
+  id
+}
 
 priv fn Graph.phi(mut g: Graph, block: u32) -> u32 {
   let id = g.nodes.len().to_u32()

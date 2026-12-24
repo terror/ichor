@@ -125,6 +125,26 @@ priv fn Graph.reduce(g: Graph, node: Node) -> Option<Node> {
   }
 }
 
+priv fn Graph.undone(g: Graph, node: Node) -> u32 {
+  if node.operation != .Check || node.a == NONE { return NONE }
+  let source = g.nodes[node.a.to_u64()]
+  if source.operation != .Pure { return NONE }
+  for (check, pure) in g.inverses { if node.data == check && source.data == pure { return g.resolve(source.a) } }
+  NONE
+}
+
+pub fn Graph.settle_all(mut g: Graph) {
+  let changed = true
+  while changed {
+    changed = false
+    for block in 0..g.blocks.len() {
+      for phi in g.blocks[block].phis.clone() {
+        if g.nodes[phi.to_u64()].operation == .Phi && g.settle(phi) != phi { changed = true }
+      }
+    }
+  }
+}
+
 priv fn Memory.version(memory: Memory, place: u64) -> u32 { memory.versions.get(place) ?? memory.all }
 
 priv fn merge(incoming: Vec<u32>, memories: Vec<Memory>, mut fresh: u32) -> Memory {
@@ -150,6 +170,7 @@ priv fn merge(incoming: Vec<u32>, memories: Vec<Memory>, mut fresh: u32) -> Memo
 }
 
 pub fn Graph.simplify(mut g: Graph) {
+  g.settle_all()
   let order = g.dominators()
   let table: Map<Meaning, Vec<u32>> = Map.new()
   let memories: Vec<Memory> = Vec.from_fn(g.blocks.len(), |_| Memory {})
@@ -171,9 +192,11 @@ pub fn Graph.simplify(mut g: Graph) {
       let b = g.resolve(old.b)
       let (a, b) = if old.operation.commutes() && (g.known(a) is .Some(_) || a > b && g.known(b) is .None) { (b, a) } else { (a, b) }
       let node = Node { operation: old.operation, kind: old.kind, a, b, data: old.data, frame: old.frame, block: old.block }
-      let node = g.reduce(node) ?? node
+      let original = g.undone(node)
+      let node = if original != NONE { Node { operation: .Copy, a: original, block: node.block } } else { g.reduce(node) ?? node }
       g.nodes[id.to_u64()] = node
       if node.operation == .Copy { continue }
+      if node.operation == .Guard && node.data & 1 == 1 && node.a == node.b { continue }
       if node.operation == .Guard && node.data == 0 && g.known(node.a) is .Some(truth) && truth != 0 { continue }
       if node.operation == .Call || node.operation == .Effect {
         fresh += 1
@@ -219,6 +242,7 @@ priv fn keep(ids: Vec<u32>, used: Vec<bool>) -> Vec<u32> {
 pub fn Graph.sweep(mut g: Graph) {
   let blocks = g.order()
   let used: Vec<bool> = Vec.filled(g.nodes.len(), false)
+  let framed: Vec<bool> = Vec.filled(g.frames.len(), false)
   let work: Vec<u32> = []
   for block in blocks {
     for id in g.blocks[block.to_u64()].nodes {
@@ -233,7 +257,10 @@ pub fn Graph.sweep(mut g: Graph) {
     let node = g.nodes[id.to_u64()]
     work.push(node.a)
     work.push(node.b)
-    if node.frame != NONE { for value in g.frames[node.frame.to_u64()] { work.push(value) } }
+    if node.frame != NONE && !framed[node.frame.to_u64()] {
+      framed[node.frame.to_u64()] = true
+      for value in g.frames[node.frame.to_u64()] { work.push(value) }
+    }
     if g.inputs.get_view(id) is .Some(inputs) { for input in inputs[..] { work.push(input) } }
   }
   for block in blocks {

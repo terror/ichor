@@ -266,6 +266,7 @@ priv fn evaluate(g: Graph, parameters: [u64]) -> Vec<u64> {
 priv struct Machine {
   registers: Vec<u64>
   slots: Vec<u64>
+  homes: Vec<u64>
   scratch: u64 = 0
 }
 
@@ -273,7 +274,7 @@ priv fn Machine.read(m: Machine, from: Location) -> u64 {
   match from {
     .Nowhere => 0
     .Register(k) => m.registers[k.to_u64()]
-    .Slot(k) => m.slots[k.to_u64()]
+    .Slot(k) => if k >= HOME { m.homes[(k - HOME).to_u64()] } else { m.slots[k.to_u64()] }
     .Literal(value) => value
     .Scratch => m.scratch
   }
@@ -282,14 +283,14 @@ priv fn Machine.read(m: Machine, from: Location) -> u64 {
 priv fn Machine.write(mut m: Machine, to: Location, value: u64) {
   match to {
     .Register(k) => m.registers[k.to_u64()] = value
-    .Slot(k) => m.slots[k.to_u64()] = value
+    .Slot(k) => if k < HOME { m.slots[k.to_u64()] = value }
     .Scratch => m.scratch = value
     .Nowhere | .Literal(_) => {}
   }
 }
 
 priv fn evaluate_allocated(g: Graph, allocation: Allocation, parameters: [u64], count: u64) -> Vec<u64> {
-  let m = Machine { registers: Vec.filled(count, 0xdead), slots: Vec.filled(allocation.slots.to_u64(), 0xbeef) }
+  let m = Machine { registers: Vec.filled(count, 0xdead), slots: Vec.filled(allocation.slots.to_u64(), 0xbeef), homes: Vec.from_fn(6, |k| parameters[k]) }
   let place: Vec<u64> = Vec.filled(g.blocks.len(), 0)
   for k in 0..allocation.blocks.len() { place[allocation.blocks[k].to_u64()] = k }
   let memory: Map<(u64, u64), u64> = Map.new()
@@ -387,6 +388,7 @@ test "allocated graphs behave the same" {
       if seed % 3 != 0 { g.simplify() }
       g.sweep()
       g.split_edges()
+      g.homed = Vec.from_fn(6, |k| seed >> k & 1 == 1)
       let allocation = g.allocate(words, reals)
       for parameters in [[0u64, 0, 0, 0, 0, 0], [1, 2, 3, 4, 5, 6], [0x7fff_ffff, 0xffff_ffff, 1, 0x8000_0000, 9, 0]] {
         if evaluate(g, parameters) != evaluate_allocated(g, allocation, parameters, (words + reals).to_u64()) && !wrong.contains((seed, words)) { wrong.push((seed, words)) }
