@@ -153,6 +153,6 @@ test('the docs show how to install', async () => {
   await render(<DocsPage />);
 
   expect(host.querySelector('#install pre')!.textContent).toContain(
-    'ichor-0.1.0-aarch64-apple-darwin/ichor program.js'
+    'ichor-0.2.0-aarch64-apple-darwin/ichor program.js'
   );
 });

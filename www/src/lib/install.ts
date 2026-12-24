@@ -1,7 +1,7 @@
 export type Method = { name: string; commands: string[]; note: string };
 
 const BLOOD = '0.0.19';
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 
 const unpack = (target: string): string[] => [
   `curl -fsSL https://github.com/terror/ichor/releases/download/${VERSION}/ichor-${VERSION}-${target}.tar.gz | tar -xz`,
@@ -17,7 +17,12 @@ export const INSTALL: Method[] = [
   {
     name: 'Linux',
     commands: unpack('$(uname -m)-unknown-linux-gnu'),
-    note: 'For ARM64 and x86-64, with glibc 2.35 or newer. x86-64 needs AVX2 and only interprets so far.',
+    note: 'For ARM64 and x86-64, with glibc 2.35 or newer. x86-64 needs AVX2.',
+  },
+  {
+    name: 'Homebrew',
+    commands: ['brew install terror/tap/ichor', 'ichor program.js'],
+    note: 'For Macs with Apple silicon, and for Linux.',
   },
   {
     name: 'Windows',
@@ -26,7 +31,7 @@ export const INSTALL: Method[] = [
       `tar.exe -xf ichor-${VERSION}-x86_64-pc-windows-msvc.zip`,
       `.\\ichor-${VERSION}-x86_64-pc-windows-msvc\\ichor.exe program.js`,
     ],
-    note: 'For x86-64 processors with AVX2. It interprets for now.',
+    note: 'For x86-64 processors with AVX2.',
   },
   {
     name: 'From source',
