@@ -257,6 +257,7 @@ pub struct Code {
   pub entry: u32 = 0
   pub size: u32 = 0
   pub heat: u32 = 0
+  pub roots: u32 = 0
   pub constants: u32 = 0
   pub keys: u32 = 0
   pub handlers: Vec<Handler> = []

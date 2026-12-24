@@ -44,6 +44,17 @@ test "objects share shapes until a property is deleted" {
   assert heap.own_property(bar, a) is .Some(slot) && slot.value == TRUE
 }
 
+test "prototypes get a shape of their own" {
+  let heap = Heap.new()
+  let foo = Value.object(heap.add_object(Object { kind: .Ordinary }))
+  let bar = Value.object(heap.add_object(Object { kind: .Ordinary }))
+  let shape = heap.root_shape(foo, true)
+  assert shape != 0
+  assert heap.root_shape(foo, false) == shape
+  for _ in 0..8 { assert heap.root_shape(bar, false) == 0 }
+  assert heap.root_shape(bar, false) == shape + 1
+}
+
 test "keys are ordered by index, then insertion" {
   let heap = Heap.new()
   let foo = heap.add_object(Object { kind: .Ordinary })

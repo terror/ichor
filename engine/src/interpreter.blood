@@ -1036,6 +1036,13 @@ priv fn cache_native(mut vm: Vm, id: u64, pc: u64) {
   vm.caches[pc] = Cache { shape, slot, epoch: vm.heap.epoch }
 }
 
+priv fn first_shape(mut vm: Vm, code: u64, prototype: Value) -> u32 {
+  let count = vm.heap.shapes.len()
+  let shape = vm.heap.root_shape(prototype, vm.program.codes[code].roots < SOON_ROOTS)
+  if vm.heap.shapes.len() > count { vm.program.codes[code].roots += 1 }
+  shape
+}
+
 priv fn construct_simple(mut vm: Vm, callee: Value, start: u64, count: u64, dst: u16, pc: u64) -> bool {
   if !callee.is_object() { return false }
   let id = callee.id().to_u64()
@@ -1053,7 +1060,7 @@ priv fn construct_simple(mut vm: Vm, callee: Value, start: u64, count: u64, dst:
   let base = vm.top
   ensure(mut vm, base + vm.program.codes[code].registers.to_u64() + 1)
   let room = vm.program.codes[code].room.to_u64()
-  let shape = vm.heap.root_shape(prototype)
+  let shape = first_shape(mut vm, code, prototype)
   vm.stack[base] = Value.object(vm.heap.add_sized(Object { kind: .Ordinary, prototype, shape }, room))
   push_simple(mut vm, code, base, start, count, callee, callee, Landing { delivery: .Construct, dst })
   true

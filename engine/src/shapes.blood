@@ -40,6 +40,7 @@ priv const SHARED_LIMIT: u64 = 64
 priv const NAMED_LIMIT: u64 = 512
 priv const ROOTED: u64 = 1 << 32
 priv const ROOT_USES: u64 = 8
+priv const SOON_ROOTS: u32 = 64
 
 pub fn Key.name(id: u32) -> Key { Key { bits: id.to_u64() } }
 
@@ -93,12 +94,12 @@ pub fn Heap.extend_shape(mut heap: Heap, shape: u32, key: Key, flags: u8) -> u32
   next
 }
 
-pub fn Heap.root_shape(mut heap: Heap, prototype: Value) -> u32 {
+pub fn Heap.root_shape(mut heap: Heap, prototype: Value, soon: bool) -> u32 {
   let id = prototype.id().to_u64()
   if heap.objects[id].kind != .Ordinary { return 0 }
   let data = heap.objects[id].data
   if data >= ROOTED { return data.to_u32() }
-  if data < ROOT_USES {
+  if data < ROOT_USES && !soon {
     heap.objects[id].data = data + 1
     return 0
   }
