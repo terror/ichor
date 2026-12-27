@@ -330,7 +330,7 @@ priv fn resize_bytes(mut vm: Vm, buffer: u64, size: u64) {
   }
   vm.heap.allocated += size - current
   vm.buffers[buffer].bytes.reserve(size - current)
-  for _ in current..size { vm.buffers[buffer].bytes.push(0) }
+  vm.buffers[buffer].bytes.append_copy(Vec.filled(size - current, 0u8))
 }
 
 priv fn buffer_freeze(mut vm: Vm, call: Call, buffer: u64) -> Value fails { Throw } {
@@ -363,8 +363,22 @@ priv fn buffer_slice(mut vm: Vm, call: Call, buffer: u64) -> Value fails { Throw
   if target == buffer { fail type_error(mut vm, "ArrayBuffer subclass returned this from species constructor") }
   if vm.buffers[target].bytes.len() < count { fail type_error(mut vm, "Species constructor returned a too small ArrayBuffer") }
   check_attached(mut vm, buffer)?
-  for i in start..std.num.min(start + count, vm.buffers[buffer].bytes.len()) { vm.buffers[target].bytes[i - start] = vm.buffers[buffer].bytes[i] }
+  let end = std.num.min(start + count, vm.buffers[buffer].bytes.len())
+  if end > start { copy_bytes(mut vm, buffer, start, target, 0, end - start) }
   result
+}
+
+priv fn copy_bytes(mut vm: Vm, source: u64, start: u64, target: u64, at: u64, count: u64) {
+  if source == target {
+    vm.buffers[target].bytes.copy_within(at, start, count)
+    return
+  }
+  for i in 0..count / 8 {
+    let offset = i * 8
+    let bits = std.bytes.load_u64_le(vm.buffers[source].bytes, start + offset)
+    std.bytes.store_u64_le_slice(mut vm.buffers[target].bytes[..], at + offset, bits)
+  }
+  for i in count / 8 * 8..count { vm.buffers[target].bytes[at + i] = vm.buffers[source].bytes[start + i] }
 }
 
 priv fn view_window(mut vm: Vm, buffer: Value, offset: u64, length: Value, size: u64) -> Option<u64> fails { Throw } {
@@ -443,9 +457,15 @@ priv fn copy_typed(mut vm: Vm, source: Value, from: u64, target: Value, to: u64,
   let start = left.offset + from * size
   if left.element == right.element {
     let place = right.offset + to * size
+    let total = count * size
+    let overlap = input == output && start < place + total && place < start + total
+    if vm.buffers[input].memory == 0 && vm.buffers[output].memory == 0 && !(forward && overlap) {
+      copy_bytes(mut vm, input, start, output, place, total)
+      return
+    }
     let backward = !forward && input == output && start < place
-    for n in 0..count * size {
-      let i = if backward { count * size - 1 - n } else { n }
+    for n in 0..total {
+      let i = if backward { total - 1 - n } else { n }
       store_bits(mut vm, output, place + i, 1, load_bits(vm, input, start + i, 1))
     }
     return
@@ -551,7 +571,9 @@ priv fn typed_method(mut vm: Vm, call: Call) -> Value fails { Throw } {
       let start = relative(mut vm, second, length, 0)?
       let end = relative(mut vm, argument(vm, call, 2), length, length)?
       let end = std.num.min(end, check_typed(mut vm, this)?)
-      for i in start..std.num.max(start, end) { typed_put(mut vm, this, i, number) }
+      let view = view_of(vm, this)
+      let bits = element_bits(vm, number, view.element)
+      for i in start..std.num.max(start, end) { store_bits(mut vm, view.buffer.to_u64(), view.offset + i * element_size(view.element), element_size(view.element), bits) }
       this
     }
     3 | 4 | 5 => typed_search(mut vm, call, length)?

@@ -37,7 +37,7 @@ priv fn text_of(lines: Vec<Line>) -> str {
 }
 
 test "programs" {
-  let cases: [(str, str); 171] = [
+  let cases: [(str, str); 172] = [
     ("let foo = { bar: 1, baz: 2 }; let bar; ({ bar: foo, baz: bar } = foo); var bob = { bar: 3, bob: 4 }; var { bar: bob, bob: baz } = bob; console.log(foo, bar, bob, baz)", "1 2 3 4"),
     ("function foo() { var bar = 1; try { bar = baz } catch {} try { var bar = baz; let baz } catch (e) { console.log(e.message) } return bar } console.log(foo()); try { try { throw {} } catch ({ foo = foo }) {} } catch (e) { console.log(e.message) }", "Cannot access 'baz' before initialization\n1\nCannot access 'foo' before initialization"),
     ("const foo = { toString() { console.log('foo') } }; let bar; try { delete bar[foo] } catch (e) { console.log(e.message) } try { bar[foo] = 1 } catch (e) { console.log(e.message) }", "Cannot convert undefined or null to object\nCannot set properties of undefined"),
@@ -209,6 +209,7 @@ test "programs" {
     ("const foo = {}; for (let i = 0; i < 70; i++) foo['a' + i] = i; for (let i = 0; i < 70; i += 2) delete foo['a' + i]; let sum = 0; for (const key in foo) sum += foo[key]; console.log(sum, Object.keys(foo).length, foo.a1, foo.a69, foo.a2); const bar = []; for (let i = 0; i < 300000; i++) { const item = { a: i }; if (i % 3 === 0) item.b = i; if (i % 5 === 0) { item.c = i; item.d = i; item.e = [i] } if (i % 1000 === 0) bar.push(item) } console.log(bar.length, bar.every((item, i) => item.a === i * 1000 && item.d === item.a && item.e[0] === item.a && (item.b ?? item.a) === item.a))", "1225 35 1 69 undefined\n300 true"),
     ("function foo() {} foo.bar = 1; function bar() {} bar.prototype = { baz: 2 }; function baz() {} Object.freeze(baz); console.log(Object.keys(foo).join(), Object.getOwnPropertyNames(foo).join(), foo.prototype.constructor === foo, new bar().baz, delete baz.prototype, Object.getOwnPropertyNames(baz.prototype).join(), new (function () {})() instanceof Object)", "bar length,name,prototype,bar true 2 false constructor true"),
     ("let x; let x", "SyntaxError: `x` has already been declared"),
+    ("const foo = new Float64Array([1, 2, 3, 4]); console.log(foo.slice(1, 3)); const bar = new Float64Array([1, 2, 3, 4]); bar.constructor = { [Symbol.species]: function (n) { return new Float64Array(bar.buffer, 8, n) } }; console.log(bar.slice(0, 3)); const baz = new Uint8Array([1, 2, 3, 4]); baz.set(baz.subarray(0, 3), 1); console.log(baz); const a = new ArrayBuffer(2, { maxByteLength: 4 }); const b = new Uint8Array(a); b[0] = 7; a.resize(4); console.log(b)", "Float64Array(2) [ 2, 3 ]\nFloat64Array(3) [ 1, 1, 1 ]\nUint8Array(4) [ 1, 1, 2, 3 ]\nUint8Array(4) [ 7, 0, 0, 0 ]"),
   ]
   for case in cases { assert printed(case.0) == case.1 }
 }
