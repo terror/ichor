@@ -125,9 +125,11 @@ priv fn store_object(mut c: Compiler, pattern: ichor.syntax.Node, source: u16, d
     let property = node(c, item(c, pattern.a, i))
     let value = allocate(mut c)
     if property.kind == .Rest {
+      let simple = is_direct(c, property.a, declares)
+      let place = if simple { Place.None } else { open_place(mut c, property.a)? }
       emit_one(mut c, .NewObject, value)
       let _ = emit_full(mut c, .CopyProperties, 1, value, source, excluded)
-      store_target(mut c, property.a, value, declares)?
+      if simple { store_target(mut c, property.a, value, declares)? } else { store_place(mut c, place, value) }
       release(mut c, inner)
       continue
     }
