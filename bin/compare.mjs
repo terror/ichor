@@ -87,6 +87,7 @@ const EXPLAINED = [
 
 const SAME = [
   [/^/, /\u2009/g, ' '],
+  [/ call (sloppy|strict) .*(\[|, ),/, / done ; value ;/g, ' done ;'],
   [/ DateTimeFormat\.resolvedOptions /, /timeZone: "(Etc\/)?(UTC|GMT)"/g, ''],
   [/ DurationFormat\.resolvedOptions /, /hours: "2-digit"/, 'hours: "numeric"'],
   [/ DurationFormat\./, /(?<=\p{Nd})[.:٫](?=\p{Nd}{2}(?!\p{Nd}))/gu, ':'],
