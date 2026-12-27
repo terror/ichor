@@ -15,7 +15,7 @@ function isNode(value: unknown): value is SyntaxNode {
   return typeof value === 'object' && value !== null && 'type' in value;
 }
 
-export function childrenOf(node: SyntaxNode): Child[] {
+function childrenOf(node: SyntaxNode): Child[] {
   return Object.entries(node).flatMap(([field, value]) => {
     if (Array.isArray(value)) {
       return value.flatMap((node, index) =>

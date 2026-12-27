@@ -3,6 +3,7 @@ import path from 'path';
 import { type ReactNode, act } from 'react';
 import { type Root, createRoot } from 'react-dom/client';
 
+import { DOCS } from '../lib/pages';
 import { ChangelogPage } from './changelog';
 import { ComparePage } from './compare';
 import { DocsPage } from './docs';
@@ -49,7 +50,7 @@ const texts = (selector: string) =>
   [...host.querySelectorAll(selector)].map((element) => element.textContent);
 
 test('the playground runs a sample and shows its tree and scopes', async () => {
-  await render(<PlaygroundPage code={null} />);
+  await render(<PlaygroundPage />);
   await until(() => texts('[role=log] pre').length >= 3);
 
   expect(texts('[role=log] pre')[0]).toBe(
@@ -74,33 +75,26 @@ test('the playground runs a sample and shows its tree and scopes', async () => {
 });
 
 test('the playground runs the code in a link', async () => {
-  await render(<PlaygroundPage code="console.log('foo')" />);
+  await render(
+    <PlaygroundPage
+      link={{ kind: 'script', source: "console.log(await 'foo')" }}
+    />
+  );
   await until(() => texts('[role=log] pre').length > 0);
 
   expect(texts('[role=log] pre')).toEqual(['foo']);
+  expect(texts('[aria-label="Source type"] [aria-pressed=true]')).toEqual([
+    'Module',
+  ]);
 });
 
 test('the home page runs its program', async () => {
   await render(<Home />);
   await until(() => texts('[role=log] pre').length > 0);
 
-  expect(texts('[role=log] pre')).toEqual([
-    '[ 0, 2, 8, 34, 144, 610, 2584, 10946 ]',
-  ]);
-});
-
-test('the engine answers the quiz', async () => {
-  await render(<Home />);
-
-  const choices = '[aria-label=Quiz] button';
-
-  await until(() => !host.querySelector<HTMLButtonElement>(choices)!.disabled);
-
-  await press('[aria-label=Quiz]', '[ 1, 10, 9 ]');
-
-  expect(texts('[aria-label=Quiz] [role=status]')).toEqual([
-    'Right. Without a comparator, sort compares its items as text. Open in the playground',
-  ]);
+  expect(texts('[role=log] pre').join('\n')).toMatch(
+    /^Born on a Monday\nAge \d+ years(, \d+ months?)?(, \d+ days?)?\nNext birthday is on a [A-Z][a-z]+day$/
+  );
 });
 
 test('the comparison page groups engines and leaves gaps', async () => {
@@ -165,10 +159,8 @@ test('the changelog lists releases', async () => {
   expect(texts('h2').at(-1)).toBe('0.1.0 - 2026-12-23');
 });
 
-test('the docs show how to install', async () => {
+test('the docs list their pages', async () => {
   await render(<DocsPage />);
 
-  expect(host.querySelector('#install pre')!.textContent).toContain(
-    'ichor-0.2.0-aarch64-apple-darwin/ichor program.js'
-  );
+  expect(texts('main h2')).toEqual(DOCS.sections.map(({ name }) => name));
 });

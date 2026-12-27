@@ -1,20 +1,23 @@
 import { expect, test } from 'bun:test';
 import path from 'path';
 
+import { settle } from './draft';
 import { execute } from './execute';
-import type { Line } from './ichor';
+import { type Line, createInspect } from './ichor';
 import { SAMPLES } from './samples';
 
 const wasm = path.resolve(import.meta.dirname, '../../public/ichor.wasm');
 
 const module = await WebAssembly.compile(await Bun.file(wasm).arrayBuffer());
 
+const inspect = createInspect(module);
+
 test('samples run without errors', async () => {
   for (const { source } of SAMPLES.filter(({ name }) => name !== 'Life')) {
     const lines: Line[] = [];
 
     await execute(
-      { module, source, kind: 'script' },
+      { module, source, kind: settle(inspect, { source, kind: 'script' }) },
       new AbortController().signal,
       (added) => lines.push(...added)
     );

@@ -4,7 +4,7 @@ import { type Page, REPOSITORY, pageUrl } from '../lib/links';
 import { Nav } from './nav';
 
 const LINKS = [
-  { name: 'Install', url: `${pageUrl('docs/')}#install` },
+  { name: 'Install', url: `${pageUrl('docs/')}start/install/` },
   { name: 'Changelog', url: pageUrl('changelog/') },
   { name: 'Other engines', url: pageUrl('compare/') },
   { name: 'github.com/terror/ichor', url: REPOSITORY },

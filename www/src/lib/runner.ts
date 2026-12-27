@@ -28,6 +28,7 @@ export function append(run: Run, added: Line[]): Run {
 
 export class Runner {
   #id = 0;
+  #busy = false;
   #run = IDLE;
   #worker: Worker | null = null;
   #timeout: ReturnType<typeof setTimeout> | undefined;
@@ -41,7 +42,12 @@ export class Runner {
   snapshot = () => this.#run;
 
   start(program: Program) {
+    if (this.#busy) {
+      this.close();
+    }
+
     this.#id += 1;
+    this.#busy = true;
     this.#update({ ...IDLE, state: 'running' });
     this.#send({ type: 'run', id: this.#id, program });
   }
@@ -60,6 +66,7 @@ export class Runner {
     clearTimeout(this.#timeout);
     this.#worker?.terminate();
     this.#worker = null;
+    this.#busy = false;
   };
 
   #update(run: Run) {
@@ -84,6 +91,7 @@ export class Runner {
 
       if (data.type === 'finish') {
         clearTimeout(this.#timeout);
+        this.#busy = false;
       }
 
       if (this.#run.state !== 'running') {
@@ -99,6 +107,20 @@ export class Runner {
           elapsed: data.elapsed,
         });
       }
+    });
+
+    worker.addEventListener('error', () => {
+      this.close();
+      this.#update(
+        append({ ...this.#run, state: 'stopped' }, [
+          {
+            level: 'error',
+            depth: 0,
+            position: -1,
+            parts: [['error', 'The engine stopped. Run the program again.']],
+          },
+        ])
+      );
     });
 
     return worker;

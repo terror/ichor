@@ -1,5 +1,6 @@
 import { memo, useLayoutEffect, useRef } from 'react';
 
+import { textStyle } from '../lib/drawing';
 import type { Level, Line, PartKind, Span } from '../lib/ichor';
 import { describePosition } from '../lib/position';
 import type { Run } from '../lib/runner';
@@ -37,7 +38,7 @@ const Entry = memo(function Entry({
       className={`flex items-start gap-4 px-5 py-0.5 ${LEVELS[level] ?? ''}`}
     >
       <pre
-        className='min-w-0 flex-1 font-mono break-words whitespace-pre-wrap'
+        className={`min-w-0 flex-1 break-words whitespace-pre-wrap ${textStyle(parts.map(([, text]) => text).join(''))}`}
         style={{ paddingLeft: depth * 16 }}
       >
         {level === 'result' && <span className='text-dim'>← </span>}
@@ -106,6 +107,9 @@ export function Console({
           onReveal={onReveal}
         />
       ))}
+      {state === 'idle' && (
+        <p className='text-haze px-5'>Loading the engine.</p>
+      )}
       {lines.length === 0 && state === 'finished' && (
         <p className='text-haze px-5'>
           The program finished without printing anything.

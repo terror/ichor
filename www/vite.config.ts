@@ -3,6 +3,8 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import { defineConfig } from 'vite';
 
+import { docs } from './docs.ts';
+
 const root = import.meta.dirname;
 
 export default defineConfig({
@@ -15,7 +17,7 @@ export default defineConfig({
       ),
     },
   },
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), docs()],
   resolve: {
     alias: {
       '@': path.resolve(root, './src'),

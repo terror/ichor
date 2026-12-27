@@ -1,19 +1,44 @@
 import { expect, test } from 'bun:test';
 import path from 'path';
 
+import { SNIPPETS, askIchor } from './ahead';
+import { PRESETS, dotsSource } from './dots';
 import { duel } from './duel';
-import { evaluate } from './evaluate';
-import { QUESTIONS } from './quiz';
+import { EXAMPLES } from './examples';
+import { createSession } from './ichor';
+import { play } from './play';
 import { RACERS, Track } from './race';
-import { shapeTree } from './shapes';
 
 const wasm = path.resolve(import.meta.dirname, '../../public/ichor.wasm');
 
 const module = await WebAssembly.compile(await Bun.file(wasm).arrayBuffer());
 
-test('every question offers the right answer', () => {
-  for (const { choices, code } of QUESTIONS) {
-    expect(choices).toContain(evaluate(module, code));
+test('every example runs without an error', async () => {
+  for (const { source } of EXAMPLES) {
+    const lines = await play(module, source);
+
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.filter(({ level }) => level === 'error')).toEqual([]);
+  }
+}, 30_000);
+
+test('Ichor runs every snippet', () => {
+  for (const { answer, source } of SNIPPETS) {
+    expect(askIchor(module, source)).toBe(answer);
+  }
+});
+
+test('every preset draws', async () => {
+  for (const { code } of PRESETS) {
+    const session = createSession(module, dotsSource(code), 'script');
+
+    await Bun.sleep(session.advance(200_000));
+    session.advance(200_000);
+
+    const sizes = session.output()[0].parts[0][1].split(' ').map(Number);
+
+    expect(sizes.length).toBe(256);
+    expect(sizes.every((size) => Math.abs(size) <= 100)).toBe(true);
   }
 });
 
@@ -37,13 +62,4 @@ test('random expressions agree with the host engine', () => {
       duel(module, seed, 25).filter(({ browser, ichor }) => browser !== ichor)
     ).toEqual([]);
   }
-});
-
-test('objects share shapes up to their first difference', () => {
-  expect(
-    shapeTree([
-      ['x', 'y'],
-      ['x', 'z'],
-    ]).map(({ path }) => path)
-  ).toEqual(['{}', '{} › x', '{} › x › y', '{} › x › z']);
 });

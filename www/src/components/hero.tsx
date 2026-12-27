@@ -1,35 +1,26 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from 'react';
+import { useRef, useState } from 'react';
 
-import { createInspect } from '../lib/ichor';
 import { pageUrl } from '../lib/links';
-import { Runner } from '../lib/runner';
+import { useProgram } from '../lib/use-program';
 import { Console } from './console';
 import { Editor, type EditorHandle } from './editor';
 import { Panel } from './panel';
 
-const DELAY = 200;
-const LIMIT = 5000;
+const PROGRAM = `const born = Temporal.PlainDate.from('1995-12-04');
+const today = Temporal.Now.plainDateISO();
+const age = born.until(today, {
+  largestUnit: 'year',
+});
+const next = born.add({ years: age.years + 1 });
 
-const PROGRAM = `function* fibonacci() {
-  let [a, b] = [0, 1];
+const weekday = (date) =>
+  date.toLocaleString('en', { weekday: 'long' });
 
-  while (true) {
-    yield a;
-    [a, b] = [b, a + b];
-  }
-}
+const long = { style: 'long' };
 
-const even = fibonacci()
-  .filter((n) => n % 2 === 0)
-  .take(8);
-
-console.log(even.toArray());`;
+console.log('Born on a', weekday(born));
+console.log('Age', age.toLocaleString('en', long));
+console.log('Next birthday is on a', weekday(next));`;
 
 export function Hero({
   failed,
@@ -39,39 +30,8 @@ export function Hero({
   module: WebAssembly.Module | null;
 }) {
   const editor = useRef<EditorHandle>(null);
-  const [runner] = useState(() => new Runner());
-  const run = useSyncExternalStore(runner.subscribe, runner.snapshot);
   const [source, setSource] = useState(PROGRAM);
-
-  const inspect = useMemo(
-    () => (module === null ? null : createInspect(module)),
-    [module]
-  );
-
-  const problems = useMemo(
-    () => inspect?.(source, 'script').errors ?? [],
-    [inspect, source]
-  );
-
-  useEffect(() => runner.close, [runner]);
-
-  useEffect(() => {
-    if (module === null) {
-      return;
-    }
-
-    const start = setTimeout(
-      () => runner.start({ module, source, kind: 'script' }),
-      DELAY
-    );
-
-    const stop = setTimeout(runner.stop, DELAY + LIMIT);
-
-    return () => {
-      clearTimeout(start);
-      clearTimeout(stop);
-    };
-  }, [module, runner, source]);
+  const { problems, run } = useProgram({ module, source });
 
   return (
     <header className='grid grid-cols-[minmax(0,1fr)] gap-12 md:pt-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,500px)] lg:gap-16'>
@@ -80,9 +40,12 @@ export function Hero({
           A JavaScript engine written in Blood
         </h1>
         <p className='text-haze mt-5 max-w-[46ch] text-[18px] leading-[1.6] text-pretty'>
-          Ichor is built from scratch, from the parser down to the machine code.
-          It is running on this page, so change the program and see what it
-          prints.
+          Ichor is built from scratch in{' '}
+          <a href='https://github.com/anomalyco/blood' className='link'>
+            Blood
+          </a>
+          , from the parser down to the machine code. It is running on this
+          page, so change the program and see what it prints.
         </p>
         <div className='mt-8 flex flex-wrap gap-3'>
           <a href={pageUrl('playground/')} className='button button-glow'>
@@ -97,11 +60,11 @@ export function Hero({
           network or packages yet.
         </p>
       </div>
-      <Panel className='self-start' title='Edit this program'>
+      <Panel className='self-start' title='Put your birthday in'>
         <Editor
           ref={editor}
-          initial={PROGRAM}
           problems={problems}
+          source={source}
           onChange={setSource}
         />
         <div className='border-line flex h-[112px] flex-col border-t'>

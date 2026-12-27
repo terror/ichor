@@ -1,7 +1,12 @@
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentWithTab,
+  isolateHistory,
+} from '@codemirror/commands';
 import { javascript } from '@codemirror/lang-javascript';
 import {
-  HighlightStyle,
   bracketMatching,
   indentOnInput,
   syntaxHighlighting,
@@ -16,7 +21,6 @@ import {
   keymap,
   lineNumbers,
 } from '@codemirror/view';
-import { tags } from '@lezer/highlight';
 import {
   type Ref,
   useEffect,
@@ -25,10 +29,12 @@ import {
   useRef,
 } from 'react';
 
+import { highlighter } from '../lib/highlight';
 import type { Problem, Span } from '../lib/ichor';
 
 export type EditorHandle = {
   jump: (span: Span) => void;
+  replace: (source: string) => void;
   reveal: (span: Span) => void;
 };
 
@@ -118,40 +124,25 @@ const theme = EditorView.theme(
   { dark: true }
 );
 
-const highlighting = HighlightStyle.define([
-  { tag: tags.comment, color: 'var(--color-dim)' },
-  { tag: tags.keyword, color: 'var(--color-glow)' },
-  { tag: [tags.string, tags.regexp], color: 'var(--color-sand)' },
-  { tag: [tags.number, tags.bool, tags.null], color: 'var(--color-sky)' },
-  {
-    tag: [
-      tags.function(tags.variableName),
-      tags.function(tags.propertyName),
-      tags.className,
-    ],
-    color: 'var(--color-lilac)',
-  },
-]);
-
 function clamp({ start, end }: Span, length: number): Span {
   return { start: Math.min(start, length), end: Math.min(end, length) };
 }
 
 export function Editor({
   highlight = null,
-  initial,
   numbers = false,
   problems,
   ref,
+  source,
   onChange,
   onCursor,
   onRun,
 }: {
   highlight?: Span | null;
-  initial: string;
   numbers?: boolean;
   problems: Problem[];
   ref: Ref<EditorHandle>;
+  source: string;
   onChange: (source: string) => void;
   onCursor?: (position: number) => void;
   onRun?: () => void;
@@ -159,6 +150,7 @@ export function Editor({
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView>(null);
 
+  const initial = useEffectEvent(() => source);
   const change = useEffectEvent(onChange);
   const move = useEffectEvent((position: number) => onCursor?.(position));
   const run = useEffectEvent(() => onRun?.());
@@ -176,6 +168,16 @@ export function Editor({
         editor.focus();
       }
     },
+    replace(source) {
+      const editor = view.current;
+
+      editor?.dispatch({
+        annotations: isolateHistory.of('full'),
+        changes: { from: 0, insert: source, to: editor.state.doc.length },
+        scrollIntoView: true,
+        selection: { anchor: 0 },
+      });
+    },
     reveal(span) {
       const editor = view.current;
 
@@ -192,7 +194,7 @@ export function Editor({
     const editor = new EditorView({
       parent: host.current!,
       state: EditorState.create({
-        doc: initial,
+        doc: initial(),
         extensions: [
           numbers ? lineNumbers() : [],
           history(),
@@ -207,11 +209,12 @@ export function Editor({
                 return true;
               },
             },
+            indentWithTab,
             ...defaultKeymap,
             ...historyKeymap,
           ]),
           javascript(),
-          syntaxHighlighting(highlighting),
+          syntaxHighlighting(highlighter),
           highlightField,
           theme,
           EditorView.contentAttributes.of({
@@ -236,7 +239,7 @@ export function Editor({
       view.current = null;
       editor.destroy();
     };
-  }, [initial, numbers]);
+  }, [numbers]);
 
   useEffect(() => {
     const editor = view.current;

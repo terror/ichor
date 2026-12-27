@@ -18,5 +18,5 @@
     "types": ["bun", "vite/client"],
     "useDefineForClassFields": true
   },
-  "include": ["src", "happydom.ts", "vite.config.ts"]
+  "include": ["src", "docs.ts", "happydom.ts", "vite.config.ts"]
 }

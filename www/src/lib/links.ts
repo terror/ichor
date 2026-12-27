@@ -16,18 +16,6 @@ export function codeUrl(source: string): string {
   return `${pageUrl('playground/')}${CODE}${encodeURIComponent(source)}`;
 }
 
-export function readCode(hash: string): string | null {
-  if (!hash.startsWith(CODE)) {
-    return null;
-  }
-
-  try {
-    return decodeURIComponent(hash.slice(CODE.length));
-  } catch {
-    return null;
-  }
-}
-
 export function forward(hash: string): string | null {
   if (hash === '#playground') {
     return pageUrl('playground/');
