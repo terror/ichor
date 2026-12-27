@@ -3,37 +3,37 @@ import { Drop } from './drop';
 
 const LINKS: { name: string; page: Page }[] = [
   { name: 'Playground', page: 'playground/' },
-  { name: 'Compare', page: 'compare/' },
   { name: 'Documentation', page: 'docs/' },
+  { name: 'Changelog', page: 'changelog/' },
 ];
-
-const LINK = 'text-ink-2 hover:text-ink transition-colors';
 
 export function Nav({ page }: { page: Page }) {
   return (
-    <nav className='sticky top-0 z-20 bg-black/85 backdrop-blur-md'>
-      <div className='mx-auto flex h-14 max-w-[1280px] items-center justify-between gap-4 px-4 sm:px-6'>
-        <a href={pageUrl('')} className='flex items-center gap-2'>
-          <Drop size={18} />
-          <span className='font-mono text-[15px] font-bold max-[359px]:sr-only'>
-            ichor
-          </span>
-        </a>
-        <div className='flex items-center gap-2.5 font-mono text-[12px] sm:gap-6 sm:text-[13px]'>
-          {LINKS.map((link) => (
-            <a
-              key={link.page}
-              href={pageUrl(link.page)}
-              aria-current={link.page === page ? 'page' : undefined}
-              className={`${LINK} aria-[current=page]:text-ink`}
-            >
-              {link.name}
-            </a>
-          ))}
-          <a href={REPOSITORY} className={`${LINK} max-[419px]:hidden`}>
-            GitHub <span className='text-ink-3 hidden sm:inline'>↗</span>
+    <nav className='mx-auto flex h-16 w-full max-w-[1080px] shrink-0 items-center justify-between gap-4 px-5'>
+      <a
+        href={pageUrl('')}
+        aria-label='ichor home'
+        className='-ml-1 flex min-h-11 items-center'
+      >
+        <Drop size={30} />
+      </a>
+      <div className='text-haze -mr-2 flex items-center gap-1 text-[14px] sm:gap-3 sm:text-[15px]'>
+        {LINKS.map((link) => (
+          <a
+            key={link.page}
+            href={pageUrl(link.page)}
+            aria-current={link.page === page ? 'page' : undefined}
+            className={`hover:text-cream aria-[current]:text-cream flex min-h-11 items-center px-2 ${link.page === 'changelog/' ? 'max-sm:hidden' : ''}`}
+          >
+            {link.name}
           </a>
-        </div>
+        ))}
+        <a
+          href={REPOSITORY}
+          className='hover:text-cream flex min-h-11 items-center px-2'
+        >
+          GitHub
+        </a>
       </div>
     </nav>
   );

@@ -12,48 +12,23 @@ export function Section({
   title: string;
 }) {
   return (
-    <section
-      id={id}
-      aria-labelledby={`${id}-title`}
-      className='mx-auto max-w-[1120px] scroll-mt-16 px-5 pb-20 sm:px-6 sm:pb-28'
-    >
-      <h2
-        id={`${id}-title`}
-        className='text-[30px] leading-[1.1] font-[540] tracking-[-0.04em] text-balance sm:text-[40px]'
-      >
+    <section id={id} aria-labelledby={`${id}-title`} className='scroll-mt-8'>
+      <h2 id={`${id}-title`} className='heading text-[clamp(26px,3vw,32px)]'>
         {title}
       </h2>
-      <p className='text-ink-2 mt-3 mb-7 max-w-[620px] text-[16px] leading-[1.65] text-pretty'>
+      <p className='text-haze mt-3 max-w-[62ch] text-[17px] leading-[1.6] text-pretty'>
         {text}
       </p>
-      {children}
+      <div className='mt-8'>{children}</div>
     </section>
-  );
-}
-
-export function Panel({
-  children,
-  className = '',
-}: {
-  children: ReactNode;
-  className?: string;
-}) {
-  return (
-    <div
-      className={`rounded-[14px] p-4 shadow-[0_0_0_1px_#ffffff1a] sm:p-6 ${className}`}
-    >
-      {children}
-    </div>
   );
 }
 
 export function PageHeader({ text, title }: { text: string; title: string }) {
   return (
-    <header className='mx-auto max-w-[1120px] px-5 pt-12 pb-12 sm:px-6 sm:pt-20 sm:pb-16'>
-      <h1 className='text-[40px] leading-none font-[540] tracking-[-0.05em] sm:text-[60px]'>
-        {title}
-      </h1>
-      <p className='text-ink-2 mt-4 max-w-[620px] text-[16px] leading-[1.65] text-pretty sm:text-[18px]'>
+    <header>
+      <h1 className='heading text-[clamp(32px,4vw,44px)]'>{title}</h1>
+      <p className='text-haze mt-5 max-w-[56ch] text-[18px] leading-[1.6] text-pretty'>
         {text}
       </p>
     </header>

@@ -18,10 +18,12 @@ import { describePosition } from '../lib/position';
 import { type Row, rowAt, scopeRows, treeRows } from '../lib/rows';
 import { type Run, Runner } from '../lib/runner';
 import { SAMPLES } from '../lib/samples';
-import { Choice } from './choice';
+import { Button } from './button';
 import { Console } from './console';
 import { Editor, type EditorHandle } from './editor';
 import { Rows } from './rows';
+import { Select } from './select';
+import { Tabs } from './tabs';
 
 type View = 'console' | 'tree' | 'scopes';
 
@@ -167,49 +169,44 @@ export function Playground({ code }: { code: string | null }) {
   const chosen = picked === null ? null : (rows[active] ?? null);
 
   return (
-    <section
-      id='playground'
-      className='mx-auto max-w-[1280px] scroll-mt-16 px-3 pb-24 sm:px-6 sm:pb-32'
-    >
-      <div className='grid overflow-hidden rounded-[10px] shadow-[0_0_0_1px_#ffffff1a] sm:rounded-[14px] md:h-[min(720px,calc(100svh-6rem))] md:grid-cols-2'>
-        <div className='flex h-[420px] min-h-0 min-w-0 flex-col md:h-auto'>
-          <Choice
-            label='Source type'
-            options={KINDS}
-            value={kind}
-            onChange={setKind}
-          >
-            <div className='flex items-center gap-2'>
-              <select
-                aria-label='Example'
-                value={sample.name}
-                onChange={(event) => open(event.target.value)}
-                className='text-ink-3 hover:text-ink h-7 max-w-[13ch] cursor-pointer bg-transparent transition-colors'
-              >
-                {samples.map(({ name }) => (
-                  <option key={name}>{name}</option>
-                ))}
-              </select>
-              <button
-                type='button'
-                title='Ctrl+Enter or ⌘+Enter'
-                disabled={module === null}
-                onClick={
-                  run.state === 'running'
-                    ? runner.stop
-                    : () => start(source, kind)
-                }
-                className='bg-ink h-7 w-14 rounded-[6px] font-bold text-black transition-opacity hover:opacity-90 disabled:opacity-40'
-              >
-                {run.state === 'running' ? 'Stop' : 'Run'}
-              </button>
-            </div>
-          </Choice>
+    <main className='mx-auto flex min-h-0 w-full max-w-[1080px] flex-1 flex-col px-5 pt-3 pb-5'>
+      <h1 className='sr-only'>Playground</h1>
+      <div className='flex flex-wrap items-center gap-2 sm:gap-3'>
+        <Button
+          look='glow'
+          title='Ctrl+Enter or ⌘+Enter'
+          disabled={module === null}
+          onClick={
+            run.state === 'running' ? runner.stop : () => start(source, kind)
+          }
+          className='min-w-[76px]'
+        >
+          {run.state === 'running' ? 'Stop' : 'Run'}
+        </Button>
+        <Select
+          label='Example'
+          options={samples.map(({ name }) => name)}
+          value={sample.name}
+          onChange={open}
+        />
+        <Tabs
+          label='Source type'
+          options={KINDS}
+          value={kind}
+          onChange={setKind}
+        />
+      </div>
+      <div className='bg-field border-line mt-5 grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_minmax(0,1fr)] overflow-hidden rounded-[10px] border lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]'>
+        <section aria-label='Program' className='flex min-h-0 min-w-0 flex-col'>
+          <h2 className='border-line text-haze flex h-12 shrink-0 items-center border-b px-5 text-[14px]'>
+            Program
+          </h2>
           <Editor
             key={sample.name}
             ref={editor}
             initial={sample.source}
             highlight={hovered ?? chosen}
+            numbers
             problems={inspection.errors}
             onChange={change}
             onCursor={(position) => {
@@ -221,7 +218,7 @@ export function Playground({ code }: { code: string | null }) {
           {inspection.errors.length > 0 && (
             <ul
               aria-label='Syntax errors'
-              className='border-line max-h-28 shrink-0 overflow-auto border-t px-4 py-2 font-mono text-[13px]'
+              className='border-line max-h-28 shrink-0 overflow-auto border-t px-5 py-2 font-mono text-[14px]'
             >
               {inspection.errors.map((error, index) => (
                 <li key={index}>
@@ -230,24 +227,31 @@ export function Playground({ code }: { code: string | null }) {
                     onClick={() => editor.current?.jump(error)}
                     className='flex gap-3 py-1 text-left'
                   >
-                    <span className='text-ink-3 shrink-0'>
+                    <span className='text-haze shrink-0'>
                       {describePosition(deferred, error.start)}
                     </span>
-                    <span className='text-fault'>{error.message}</span>
+                    <span className='text-rose'>{error.message}</span>
                   </button>
                 </li>
               ))}
             </ul>
           )}
-        </div>
-        <div className='border-line flex h-[420px] min-h-0 min-w-0 flex-col border-t md:h-auto md:border-t-0 md:border-l'>
-          <Choice label='Output' options={VIEWS} value={view} onChange={show}>
-            <span role='status' className='text-ink-3 pr-2'>
+        </section>
+        <section
+          aria-label='Results'
+          className='border-line flex min-h-0 min-w-0 flex-col border-t lg:border-t-0 lg:border-l'
+        >
+          <div className='border-line flex h-12 shrink-0 items-center justify-between gap-4 border-b pr-5 pl-2'>
+            <Tabs label='Output' options={VIEWS} value={view} onChange={show} />
+            <span
+              role='status'
+              className='text-haze text-[14px] whitespace-nowrap'
+            >
               {describeRun(run)}
             </span>
-          </Choice>
+          </div>
           {failed ? (
-            <p className='text-ink-2 p-4 font-mono text-[13px]'>
+            <p className='text-haze p-5 text-[15px]'>
               The engine did not load. Reload the page to try again.
             </p>
           ) : view === 'console' ? (
@@ -267,8 +271,8 @@ export function Playground({ code }: { code: string | null }) {
               onToggle={toggle}
             />
           )}
-        </div>
+        </section>
       </div>
-    </section>
+    </main>
   );
 }

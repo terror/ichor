@@ -53,7 +53,7 @@ function Box({
         event.stopPropagation();
         onChoose({ start: node.start, end: node.end, label: node.type });
       }}
-      className={`mx-[2px] inline-block rounded-[6px] border px-[5px] py-[3px] transition-colors ${active ? 'border-gold bg-gold/15 text-gold' : 'border-line-strong'}`}
+      className={`mx-[2px] inline-block rounded-[6px] border px-[5px] py-[3px] transition-colors ${active ? 'border-glow bg-glow/15 text-glow' : 'border-edge'}`}
     >
       {parts}
     </span>
@@ -85,7 +85,7 @@ export function Anatomy({ module }: { module: WebAssembly.Module | null }) {
   };
 
   return (
-    <div className='rounded-[14px] p-4 shadow-[0_0_0_1px_#ffffff1a] sm:p-6'>
+    <div className='bg-field border-line rounded-[10px] border p-5'>
       <input
         aria-label='JavaScript to take apart'
         value={source}
@@ -100,11 +100,11 @@ export function Anatomy({ module }: { module: WebAssembly.Module | null }) {
         onSelect={({ currentTarget }) =>
           choose(currentTarget.selectionStart ?? 0)
         }
-        className='bg-raised h-11 w-full rounded-[8px] px-3.5 font-mono text-[16px] sm:text-[14px]'
+        className='bg-raised h-11 w-full rounded-[8px] px-3.5 font-mono text-[16px] sm:text-[15px]'
       />
-      <div className='mt-5 flex min-h-32 items-center overflow-x-auto font-mono text-[14px] whitespace-pre sm:text-[15px]'>
+      <div className='mt-5 flex min-h-32 items-center overflow-x-auto font-mono text-[15px] whitespace-pre'>
         {problem !== undefined ? (
-          <p className='text-fault whitespace-normal'>{problem.message}</p>
+          <p className='text-rose whitespace-normal'>{problem.message}</p>
         ) : (
           tree !== null && (
             <Box
@@ -116,12 +116,12 @@ export function Anatomy({ module }: { module: WebAssembly.Module | null }) {
           )
         )}
       </div>
-      <p role='status' className='text-ink-3 mt-4 font-mono text-[13px]'>
+      <p role='status' className='text-haze mt-4 text-[15px]'>
         {chosen === null ? (
           'Point at a box, or move the cursor in the text.'
         ) : (
           <>
-            <span className='text-gold'>{chosen.label}</span>, characters{' '}
+            <span className='text-glow'>{chosen.label}</span>, characters{' '}
             {chosen.start} to {chosen.end}
           </>
         )}

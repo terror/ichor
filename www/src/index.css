@@ -1,21 +1,26 @@
 @import 'tailwindcss';
-@import '@fontsource-variable/inter';
-@import '@fontsource/commit-mono/400.css';
-@import '@fontsource/commit-mono/700.css';
+@import '@fontsource-variable/recursive/full.css';
 
 @theme {
-  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
-  --font-mono: 'Commit Mono', ui-monospace, monospace;
-  --color-bg: #000000;
-  --color-raised: #141414;
+  --font-sans: 'Recursive Variable', ui-rounded, system-ui, sans-serif;
+  --font-sans--font-variation-settings: 'MONO' 0, 'CASL' 0, 'slnt' 0, 'CRSV' 0;
+  --font-mono: 'Recursive Variable', ui-monospace, monospace;
+  --font-mono--font-variation-settings: 'MONO' 1, 'CASL' 0, 'slnt' 0, 'CRSV' 0;
+  --color-night: #111614;
+  --color-field: #171d1b;
+  --color-raised: #212927;
   --color-line: #ffffff1a;
-  --color-line-strong: #ffffff2e;
-  --color-ink: #f2f2ef;
-  --color-ink-2: #a3a3a3;
-  --color-ink-3: #8f8f8f;
-  --color-soft: #c8c8c6;
-  --color-gold: #e8bd58;
-  --color-fault: #ff8a7a;
+  --color-edge: #3b4844;
+  --color-selected: #24493f;
+  --color-pine: #0c1812;
+  --color-cream: #e9ece6;
+  --color-haze: #b0bbb5;
+  --color-dim: #87948e;
+  --color-glow: #8fd6a8;
+  --color-rose: #ec9a92;
+  --color-sand: #e2c48c;
+  --color-sky: #9cc3e2;
+  --color-lilac: #c4b5ea;
   --animate-appear: appear 0.35s ease-out;
   --animate-pour: pour 1.4s linear;
   --animate-wobble: wobble 0.9s ease-in-out;
@@ -45,28 +50,141 @@
 }
 
 @layer base {
+  html {
+    color-scheme: dark;
+    scroll-behavior: smooth;
+    scrollbar-gutter: stable;
+    background: var(--color-night);
+  }
+
+  body {
+    @apply text-cream font-sans antialiased;
+  }
+
   button:not(:disabled) {
     cursor: pointer;
   }
 
+  ::selection {
+    background: var(--color-selected);
+  }
+
   :focus-visible {
-    outline: 1px solid var(--color-gold);
-    outline-offset: 2px;
+    outline: 2px solid var(--color-glow);
+    outline-offset: 3px;
   }
 }
 
-html {
-  color-scheme: dark;
-  scroll-behavior: smooth;
-}
+@layer components {
+  .heading {
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+    text-wrap: balance;
+  }
 
-body {
-  @apply bg-bg text-ink font-sans antialiased;
-}
+  .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 44px;
+    padding: 0 1.15rem;
+    border-radius: 8px;
+    font-weight: 600;
+    transition: background 120ms ease-out;
+  }
 
-::selection {
-  background: var(--color-gold);
-  color: #000;
+  .button:disabled {
+    opacity: 0.5;
+  }
+
+  .button-glow {
+    background: var(--color-glow);
+    color: var(--color-pine);
+  }
+
+  .button-glow:not(:disabled):hover {
+    background: #aee5c1;
+  }
+
+  .button-plain {
+    background: var(--color-raised);
+    color: var(--color-cream);
+  }
+
+  .button-plain:not(:disabled):hover {
+    background: #2b3532;
+  }
+
+  .tab {
+    min-height: 36px;
+    padding: 0 0.8rem;
+    border-radius: 8px;
+    color: var(--color-haze);
+    font-size: 15px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .tab:hover {
+    color: var(--color-cream);
+  }
+
+  .tab[aria-pressed='true'] {
+    background: var(--color-raised);
+    color: var(--color-glow);
+  }
+
+  .link,
+  .prose a {
+    color: var(--color-cream);
+    text-decoration: underline;
+    text-decoration-color: var(--color-glow);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 4px;
+  }
+
+  .prose {
+    color: var(--color-haze);
+    font-size: 16px;
+    line-height: 1.7;
+  }
+
+  .prose h3 {
+    margin-top: 2rem;
+    color: var(--color-cream);
+    font-size: 19px;
+    font-weight: 700;
+  }
+
+  .prose p,
+  .prose ul {
+    margin-top: 1.1rem;
+    max-width: 66ch;
+    text-wrap: pretty;
+  }
+
+  .prose ul {
+    padding-left: 1.2rem;
+    list-style: disc;
+  }
+
+  .prose li + li {
+    margin-top: 0.45rem;
+  }
+
+  .prose li::marker {
+    color: var(--color-glow);
+  }
+
+  .prose code {
+    padding: 0.1em 0.35em;
+    border-radius: 6px;
+    background: var(--color-raised);
+    color: var(--color-cream);
+    font-size: 0.9em;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

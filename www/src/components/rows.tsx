@@ -100,7 +100,7 @@ export function Rows({
       onKeyDown={press}
       onPointerLeave={() => onHover(null)}
       onScroll={(event) => setTop(event.currentTarget.scrollTop)}
-      className='min-h-0 flex-1 overflow-auto font-mono text-[13px] outline-none'
+      className='min-h-0 flex-1 overflow-auto font-mono text-[14px] outline-none'
     >
       <div
         role='presentation'
@@ -123,7 +123,7 @@ export function Rows({
               className='hover:bg-raised aria-selected:bg-raised absolute right-0 left-0 flex cursor-default items-center gap-2 pr-4 whitespace-pre'
               style={{
                 height: ROW_HEIGHT,
-                paddingLeft: 12 + Math.min(row.depth, MAX_INDENT) * 16,
+                paddingLeft: 14 + Math.min(row.depth, MAX_INDENT) * 16,
                 top: PADDING + index * ROW_HEIGHT,
               }}
             >
@@ -136,16 +136,16 @@ export function Rows({
                     onToggle(row);
                   }
                 }}
-                className={`text-ink-3 flex size-4 shrink-0 items-center justify-center transition-transform ${row.open === true ? 'rotate-90' : ''}`}
+                className={`text-dim flex size-4 shrink-0 items-center justify-center transition-transform ${row.open === true ? 'rotate-90' : ''}`}
               >
                 {row.open === null ? '' : '›'}
               </span>
               {row.field !== '' && (
-                <span className='text-ink-3'>{row.field}</span>
+                <span className='text-dim'>{row.field}</span>
               )}
               <span>{row.label}</span>
               {row.detail !== '' && (
-                <span className='text-gold max-w-[28ch] truncate'>
+                <span className='text-sand max-w-[28ch] truncate'>
                   {row.detail}
                 </span>
               )}

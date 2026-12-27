@@ -1,13 +1,11 @@
-import { Layout } from '../components/layout';
+import { Nav } from '../components/nav';
 import { Playground } from '../components/playground';
 
 export function PlaygroundPage({ code }: { code: string | null }) {
   return (
-    <Layout page='playground/'>
-      <h1 className='sr-only'>Playground</h1>
-      <div className='pt-3 sm:pt-6'>
-        <Playground code={code} />
-      </div>
-    </Layout>
+    <div className='flex h-svh min-h-[600px] flex-col'>
+      <Nav page='playground/' />
+      <Playground code={code} />
+    </div>
   );
 }

@@ -56,45 +56,80 @@ const highlightField = StateField.define<DecorationSet>({
 
 const theme = EditorView.theme(
   {
-    '&': { height: '100%', fontSize: '13px' },
-    '&.cm-focused': { outline: 'none' },
-    '.cm-content': { caretColor: 'var(--color-gold)', padding: '14px 0' },
-    '.cm-cursor': { borderLeftColor: 'var(--color-gold)' },
-    '.cm-gutters': {
-      background: 'transparent',
-      border: 'none',
-      color: '#5c5c5c',
+    '&': {
+      backgroundColor: 'transparent',
+      color: 'var(--color-cream)',
+      fontSize: '15px',
+      height: '100%',
     },
-    '.cm-lineNumbers .cm-gutterElement': { padding: '0 14px 0 16px' },
-    '.cm-line': { padding: '0 16px 0 0' },
-    '.cm-node': { background: '#e8bd5826', borderRadius: '3px' },
-    '.cm-scroller': {
-      fontFamily: 'var(--font-mono)',
-      lineHeight: '1.7',
-      overflow: 'auto',
+    '&.cm-focused': { outline: 'none' },
+    '&.cm-focused .cm-matchingBracket': {
+      backgroundColor: '#8fd6a833',
+      borderRadius: '3px',
+    },
+    '&.cm-focused .cm-nonmatchingBracket': {
+      backgroundColor: '#ec9a9233',
+      borderRadius: '3px',
     },
     '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground':
-      { background: '#ffffff26' },
-    '&.cm-focused .cm-matchingBracket': {
-      background: 'transparent',
-      color: 'var(--color-gold)',
+      { backgroundColor: 'var(--color-selected)' },
+    '.cm-content': { caretColor: 'var(--color-glow)', padding: '0 20px' },
+    '.cm-cursor': {
+      borderLeft: '2px solid var(--color-glow)',
+      marginLeft: '-1px',
+    },
+    '.cm-diagnostic': { padding: '0' },
+    '.cm-diagnostic-error': { borderLeft: 'none' },
+    '.cm-gutters': {
+      backgroundColor: 'var(--color-field)',
+      border: 'none',
+      color: 'var(--color-dim)',
+    },
+    '.cm-gutters ~ .cm-content': { paddingLeft: '4px' },
+    '.cm-line': { padding: '0' },
+    '.cm-lineNumbers .cm-gutterElement': { padding: '0 12px 0 20px' },
+    '.cm-lintRange-error': {
+      backgroundImage: 'none',
+      textDecoration: 'underline wavy var(--color-rose) 1px',
+      textDecorationSkipInk: 'none',
+      textUnderlineOffset: '4px',
+    },
+    '.cm-node': { backgroundColor: '#8fd6a82e', borderRadius: '3px' },
+    '.cm-scroller': {
+      fontFamily: 'var(--font-mono)',
+      fontVariationSettings: 'var(--font-mono--font-variation-settings)',
+      lineHeight: '1.65',
+      overflow: 'auto',
+      padding: '20px 0',
     },
     '.cm-tooltip': {
-      background: 'var(--color-raised)',
-      border: '1px solid var(--color-line-strong)',
+      backgroundColor: 'var(--color-raised)',
+      border: '1px solid var(--color-edge)',
       borderRadius: '8px',
-      overflow: 'hidden',
+      boxShadow: '0 8px 24px #00000066',
+      color: 'var(--color-cream)',
+      fontSize: '14px',
+      lineHeight: '1.5',
+      maxWidth: 'min(420px, calc(100vw - 32px))',
+      padding: '8px 12px',
     },
+    '.cm-tooltip-lint': { margin: '0' },
   },
   { dark: true }
 );
 
 const highlighting = HighlightStyle.define([
-  { tag: tags.comment, color: 'var(--color-ink-3)' },
-  { tag: tags.keyword, color: 'var(--color-ink-2)' },
+  { tag: tags.comment, color: 'var(--color-dim)' },
+  { tag: tags.keyword, color: 'var(--color-glow)' },
+  { tag: [tags.string, tags.regexp], color: 'var(--color-sand)' },
+  { tag: [tags.number, tags.bool, tags.null], color: 'var(--color-sky)' },
   {
-    tag: [tags.string, tags.number, tags.regexp, tags.bool, tags.null],
-    color: 'var(--color-gold)',
+    tag: [
+      tags.function(tags.variableName),
+      tags.function(tags.propertyName),
+      tags.className,
+    ],
+    color: 'var(--color-lilac)',
   },
 ]);
 
@@ -103,28 +138,30 @@ function clamp({ start, end }: Span, length: number): Span {
 }
 
 export function Editor({
-  highlight,
+  highlight = null,
   initial,
+  numbers = false,
   problems,
   ref,
   onChange,
   onCursor,
   onRun,
 }: {
-  highlight: Span | null;
+  highlight?: Span | null;
   initial: string;
+  numbers?: boolean;
   problems: Problem[];
   ref: Ref<EditorHandle>;
   onChange: (source: string) => void;
-  onCursor: (position: number) => void;
-  onRun: () => void;
+  onCursor?: (position: number) => void;
+  onRun?: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView>(null);
 
   const change = useEffectEvent(onChange);
-  const move = useEffectEvent(onCursor);
-  const run = useEffectEvent(onRun);
+  const move = useEffectEvent((position: number) => onCursor?.(position));
+  const run = useEffectEvent(() => onRun?.());
 
   useImperativeHandle(ref, () => ({
     jump(span) {
@@ -157,7 +194,7 @@ export function Editor({
       state: EditorState.create({
         doc: initial,
         extensions: [
-          lineNumbers(),
+          numbers ? lineNumbers() : [],
           history(),
           drawSelection(),
           indentOnInput(),
@@ -199,7 +236,7 @@ export function Editor({
       view.current = null;
       editor.destroy();
     };
-  }, [initial]);
+  }, [initial, numbers]);
 
   useEffect(() => {
     const editor = view.current;

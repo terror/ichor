@@ -53,7 +53,7 @@ function Bars({
       {lane.bars.map((value, index) => (
         <div
           key={index}
-          className={`flex-1 rounded-t-[2px] ${index === lane.touched || lane.place > 0 ? 'bg-gold' : 'bg-ink-3/60'}`}
+          className={`flex-1 rounded-t-[2px] ${index === lane.touched || lane.place > 0 ? 'bg-glow' : 'bg-dim/60'}`}
           style={{ height: `${(value / BARS) * 100}%` }}
         />
       ))}
@@ -86,7 +86,7 @@ export function RaceTrack({ module }: { module: WebAssembly.Module | null }) {
     <>
       <div className='mb-5 flex flex-wrap items-center gap-2.5'>
         <Button
-          look='solid'
+          look='glow'
           disabled={module === null}
           onClick={() => (running ? track.pause() : track.run(module!))}
         >
@@ -107,8 +107,8 @@ export function RaceTrack({ module }: { module: WebAssembly.Module | null }) {
         >
           Nearly sorted
         </Button>
-        <label className='text-ink-2 flex items-center gap-3 font-mono text-[13px] sm:ml-auto'>
-          <span className='w-[15ch] text-right tabular-nums'>
+        <label className='text-haze flex items-center gap-3 text-[15px] sm:ml-auto'>
+          <span className='w-[17ch] text-right tabular-nums'>
             {2 ** speed} {speed === 0 ? 'step' : 'steps'} a frame
           </span>
           <input
@@ -117,28 +117,28 @@ export function RaceTrack({ module }: { module: WebAssembly.Module | null }) {
             max={FASTEST}
             value={speed}
             onChange={(event) => setSpeed(Number(event.target.value))}
-            className='accent-gold w-28'
+            className='accent-glow w-28'
           />
         </label>
       </div>
-      <div className='grid gap-3 sm:grid-cols-2'>
+      <div className='grid gap-4 sm:grid-cols-2'>
         {race.lanes.map((lane, index) => (
           <div
             key={lane.name}
-            className='rounded-[14px] p-4 shadow-[0_0_0_1px_#ffffff1a]'
+            className='bg-field border-line rounded-[10px] border p-5'
           >
-            <div className='mb-3 flex items-baseline justify-between gap-3 font-mono text-[13px]'>
+            <div className='mb-3 flex items-baseline justify-between gap-3 text-[15px]'>
               <a
                 href={codeUrl(raceSource(RACERS[index].code, track.start))}
                 title='Open this program in the playground'
-                className='hover:text-gold transition-colors'
+                className='hover:text-glow font-semibold'
               >
-                {lane.name} <span className='text-ink-3'>↗</span>
+                {lane.name}
               </a>
-              <span role='status' className='text-gold'>
+              <span role='status' className='text-glow'>
                 {PLACES[lane.place]}
               </span>
-              <span className='text-ink-3 ml-auto tabular-nums'>
+              <span className='text-haze ml-auto tabular-nums'>
                 {lane.steps.toLocaleString()} steps
               </span>
             </div>

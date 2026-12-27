@@ -15,11 +15,11 @@ export function Shapes() {
     setObjects(objects.with(index, [...objects[index], key]));
 
   return (
-    <div className='grid gap-6 rounded-[14px] p-4 shadow-[0_0_0_1px_#ffffff1a] sm:grid-cols-2 sm:p-6'>
+    <div className='bg-field border-line grid gap-8 rounded-[10px] border p-5 sm:grid-cols-2'>
       <div className='flex flex-col gap-5'>
         {NAMES.map((name, index) => (
           <div key={name}>
-            <p className='mb-2.5 font-mono text-[14px]'>
+            <p className='mb-2.5 font-mono text-[15px]'>
               {name} = {'{ '}
               {objects[index].join(', ')}
               {objects[index].length > 0 ? ' }' : '}'}
@@ -28,6 +28,7 @@ export function Shapes() {
               {KEYS.map((key) => (
                 <Button
                   key={key}
+                  className='font-mono text-[14px]'
                   disabled={objects[index].includes(key)}
                   onClick={() => add(index, key)}
                 >
@@ -53,16 +54,16 @@ export function Shapes() {
                 style={{ paddingLeft: depth * 28 }}
               >
                 <span
-                  className={`rounded-[6px] border px-2.5 py-1 ${users.length > 0 ? 'border-gold text-gold' : 'border-line-strong text-ink-3'}`}
+                  className={`rounded-[6px] border px-2.5 py-1 ${users.length > 0 ? 'border-glow text-glow' : 'border-edge text-dim'}`}
                 >
                   {depth === 0 ? key : `+ ${key}`}
                 </span>
-                <span className='text-ink-2'>{users.join(', ')}</span>
+                <span className='text-haze'>{users.join(', ')}</span>
               </li>
             );
           })}
         </ul>
-        <p role='status' className='text-ink-2 text-[15px] leading-[1.6]'>
+        <p role='status' className='text-haze text-[15px] leading-[1.6]'>
           {shared
             ? 'foo and bar share a hidden class. Code that found x in one finds it in the other without searching.'
             : 'foo and bar have different hidden classes. Code that reads both has to remember two places to look.'}

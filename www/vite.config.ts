@@ -10,7 +10,7 @@ export default defineConfig({
   base: process.env.BASE_PATH ?? '/',
   build: {
     rolldownOptions: {
-      input: ['', 'playground', 'compare', 'docs'].map((page) =>
+      input: ['', 'playground', 'compare', 'docs', 'changelog'].map((page) =>
         path.resolve(root, page, 'index.html')
       ),
     },

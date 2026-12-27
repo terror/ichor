@@ -1,4 +1,4 @@
-export type Page = '' | 'playground/' | 'compare/' | 'docs/';
+export type Page = '' | 'playground/' | 'compare/' | 'docs/' | 'changelog/';
 
 const BASE = import.meta.env.BASE_URL ?? '/';
 

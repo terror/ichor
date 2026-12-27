@@ -2,6 +2,7 @@ import { useState } from 'react';
 
 import { INSTALL } from '../lib/install';
 import { Commands } from './commands';
+import { Tabs } from './tabs';
 
 export function Install() {
   const [chosen, setChosen] = useState(INSTALL[0].name);
@@ -9,27 +10,18 @@ export function Install() {
 
   return (
     <>
-      {INSTALL.length > 1 && (
-        <div
-          role='group'
-          aria-label='How to install'
-          className='mb-3 flex flex-wrap gap-5 font-mono text-[13px]'
-        >
-          {INSTALL.map(({ name }) => (
-            <button
-              key={name}
-              type='button'
-              aria-pressed={name === chosen}
-              onClick={() => setChosen(name)}
-              className='text-ink-3 hover:text-ink aria-pressed:text-ink transition-colors'
-            >
-              {name}
-            </button>
-          ))}
-        </div>
-      )}
-      <Commands key={chosen} lines={method.commands} />
-      <p className='text-ink-3 mt-3 text-[14px] leading-[1.6]'>{method.note}</p>
+      <Tabs
+        label='How to install'
+        options={INSTALL.map(({ name }) => ({ label: name, value: name }))}
+        value={chosen}
+        onChange={setChosen}
+      />
+      <div className='mt-4'>
+        <Commands key={chosen} lines={method.commands} />
+      </div>
+      <p className='text-haze mt-4 max-w-[62ch] text-[15px] leading-[1.6]'>
+        {method.note}
+      </p>
     </>
   );
 }

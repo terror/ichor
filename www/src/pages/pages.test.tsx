@@ -3,6 +3,7 @@ import path from 'path';
 import { type ReactNode, act } from 'react';
 import { type Root, createRoot } from 'react-dom/client';
 
+import { ChangelogPage } from './changelog';
 import { ComparePage } from './compare';
 import { DocsPage } from './docs';
 import { Home } from './home';
@@ -79,6 +80,15 @@ test('the playground runs the code in a link', async () => {
   expect(texts('[role=log] pre')).toEqual(['foo']);
 });
 
+test('the home page runs its program', async () => {
+  await render(<Home />);
+  await until(() => texts('[role=log] pre').length > 0);
+
+  expect(texts('[role=log] pre')).toEqual([
+    '[ 0, 2, 8, 34, 144, 610, 2584, 10946 ]',
+  ]);
+});
+
 test('the engine answers the quiz', async () => {
   await render(<Home />);
 
@@ -147,6 +157,12 @@ test('the comparison page renders without results', async () => {
     'No results yet.',
     'No results yet.',
   ]);
+});
+
+test('the changelog lists releases', async () => {
+  await render(<ChangelogPage />);
+
+  expect(texts('h2').at(-1)).toBe('0.1.0 - 2026-12-23');
 });
 
 test('the docs show how to install', async () => {

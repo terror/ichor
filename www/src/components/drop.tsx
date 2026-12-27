@@ -6,7 +6,7 @@ const OUTLINE =
 export function Drop({ size }: { size: number }) {
   return (
     <svg width={size} height={size} viewBox='0 0 24 24' aria-hidden='true'>
-      <path className='fill-gold' d={OUTLINE} />
+      <path className='fill-glow' d={OUTLINE} />
     </svg>
   );
 }
@@ -39,11 +39,11 @@ export function Vessel({
           width='24'
           height='21'
           y='2'
-          className='fill-gold transition-transform duration-700 ease-out'
+          className='fill-glow transition-transform duration-700 ease-out'
           style={{ transform: `translateY(${(1 - level) * 21}px)` }}
         />
       </g>
-      <path d={OUTLINE} className='stroke-gold' fill='none' strokeWidth='0.7' />
+      <path d={OUTLINE} className='stroke-glow' fill='none' strokeWidth='0.7' />
     </svg>
   );
 }

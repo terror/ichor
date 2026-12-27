@@ -1,7 +1,14 @@
 import type { ReactNode } from 'react';
 
-import { type Page, REPOSITORY } from '../lib/links';
+import { type Page, REPOSITORY, pageUrl } from '../lib/links';
 import { Nav } from './nav';
+
+const LINKS = [
+  { name: 'Install', url: `${pageUrl('docs/')}#install` },
+  { name: 'Changelog', url: pageUrl('changelog/') },
+  { name: 'Other engines', url: pageUrl('compare/') },
+  { name: 'github.com/terror/ichor', url: REPOSITORY },
+];
 
 export function Layout({
   children,
@@ -13,22 +20,18 @@ export function Layout({
   return (
     <>
       <Nav page={page} />
-      <main>{children}</main>
-      <footer className='border-line border-t'>
-        <div className='text-ink-3 mx-auto flex max-w-[1120px] flex-wrap justify-between gap-x-6 gap-y-2 px-5 py-8 font-mono text-[13px] sm:px-6'>
-          <p>
-            This site and the engine on it are{' '}
-            <a
-              href={REPOSITORY}
-              className='text-ink-2 hover:text-ink transition-colors'
-            >
-              open source
+      <main className='mx-auto max-w-[1080px] px-5 pt-12 pb-28'>
+        {children}
+      </main>
+      <div className='mx-auto max-w-[1080px] px-5 pb-12'>
+        <footer className='border-line text-haze flex flex-wrap items-center gap-x-8 border-t pt-6 text-[15px]'>
+          {LINKS.map(({ name, url }) => (
+            <a key={name} href={url} className='hover:text-cream py-3'>
+              {name}
             </a>
-            .
-          </p>
-          <p>CC0 1.0</p>
-        </div>
-      </footer>
+          ))}
+        </footer>
+      </div>
     </>
   );
 }
