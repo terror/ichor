@@ -15,6 +15,8 @@ priv enum IntlKind {
   Segmenter
 }
 
+priv const INTL_SIZE: u64 = 1024
+
 priv const INTL_KINDS: [IntlKind; 10] = [
   .Locale,
   .Collator,
@@ -270,6 +272,7 @@ priv fn wrap_intl(mut vm: Vm, prototype: Value, move entry: IntlRecord) -> Value
     vm.intls.push(entry)
     vm.intls.len() - 1
   }
+  vm.heap.allocated += INTL_SIZE
   Value.object(vm.heap.add_object(Object { kind: .Intl, prototype, data }))
 }
 

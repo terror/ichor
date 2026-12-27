@@ -581,7 +581,10 @@ priv fn shed_burden(mut vm: Vm, i: u64) -> u64 {
     }
     .TypedArray | .DataView => vm.free_views.push(data.to_u32())
     .Temporal => drop_temporal(mut vm, data)
-    .Intl => drop_intl(mut vm, data)
+    .Intl => {
+      size = INTL_SIZE
+      drop_intl(mut vm, data)
+    }
     _ => {}
   }
   let shape = vm.heap.objects[i].shape
