@@ -33,6 +33,8 @@ priv struct Transition {
   key: Key
 }
 
+priv const SHAPE_SIZE: u64 = 64
+priv const PROPERTY_SIZE: u64 = 48
 priv const KEY_SYMBOL: u64 = 1
 priv const KEY_INDEX: u64 = 2
 priv const LINEAR_LIMIT: u64 = 8
@@ -77,6 +79,7 @@ pub fn Heap.extend_shape(mut heap: Heap, shape: u32, key: Key, flags: u8) -> u32
   if key.is_name() { heap.keep(Value.string(key.id())) }
   if heap.shapes[id].unique {
     let slot = heap.shapes[id].properties.len().to_u32()
+    heap.allocated += PROPERTY_SIZE
     heap.shapes[id].properties.push(Property { key, flags })
     heap.shapes[id].table.insert(key, slot)
     return shape
@@ -123,7 +126,7 @@ pub fn Heap.own_shape(mut heap: Heap, object: u32) -> u64 {
   let shape = heap.objects[id].shape.to_u64()
   if heap.shapes[shape].unique { return shape }
   let properties = heap.shapes[shape].properties.clone()
-  heap.allocated += 64 + properties.len() * 48
+  heap.allocated += SHAPE_SIZE + properties.len() * PROPERTY_SIZE
   let next = if heap.free_shapes.try_pop() is .Some(free) {
     heap.shapes[free.to_u64()] = new_shape(move properties, true)
     free.to_u64()
@@ -143,6 +146,7 @@ pub fn Heap.remove_property(mut heap: Heap, object: u32, key: Key) {
   heap.touch(object.to_u64())
   heap.unsettle(object.to_u64())
   let _ = heap.shapes[shape].properties.remove(slot.to_u64()) ?? Property { key, flags: 0 }
+  heap.forget(PROPERTY_SIZE)
   let id = object.to_u64()
   let last = heap.objects[id].count.to_u64() - 1
   for i in slot.to_u64()..last { heap.set_slot(id, i, heap.slot_of(id, i + 1)) }

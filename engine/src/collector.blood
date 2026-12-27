@@ -590,6 +590,7 @@ priv fn shed_burden(mut vm: Vm, i: u64) -> u64 {
       vm.heap.unsettle(i)
       let _ = vm.heap.steadies.remove(i.to_u32())
     }
+    size += SHAPE_SIZE + vm.heap.shapes[shape.to_u64()].properties.len() * PROPERTY_SIZE
     vm.heap.shapes[shape.to_u64()] = new_shape([], true)
     vm.heap.free_shapes.push(shape)
   }

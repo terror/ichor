@@ -490,9 +490,11 @@ pub fn Heap.drop_slots(mut heap: Heap, id: u64) {
   if room > 0 { heap.release_slots(room, heap.objects[id].start) }
 }
 
+pub fn Heap.forget(mut heap: Heap, size: u64) { heap.allocated -= std.num.min(heap.allocated, size) }
+
 pub fn Heap.release_slots(mut heap: Heap, room: u8, start: u32) {
   if heap.is_fresh(start) { return }
-  heap.allocated -= std.num.min(heap.allocated, 8u64 << room)
+  heap.forget(8u64 << room)
   heap.free_slots[room.to_u64()].push(start)
 }
 

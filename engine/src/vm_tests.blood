@@ -277,6 +277,27 @@ test "garbage is collected" {
   vm.close()
 }
 
+test "freed memory is not counted" {
+  let sources: [str; 8] = [
+    "const bar = new Map(); for (let i = 0; i < 100000; i++) { bar.set(1, 2); bar.delete(1) }",
+    "const bar = new Set(); for (let i = 0; i < 1000; i++) { for (let j = 0; j < 100; j++) bar.add(j); bar.clear() }",
+    "const bar = new WeakMap(); for (let i = 0; i < 100000; i++) { const baz = {}; bar.set(baz, 1); bar.delete(baz) }",
+    "for (let i = 0; i < 50000; i++) { const bar = { baz: 1, bob: 2 }; delete bar.baz; bar.qux = 3 }",
+    "for (let i = 0; i < 50000; i++) Object.freeze({ bar: i })",
+    "let bar = new ArrayBuffer(10000); for (let i = 0; i < 1000; i++) bar = bar.transfer()",
+    "const bar = new ArrayBuffer(0, { maxByteLength: 10000 }); for (let i = 0; i < 1000; i++) { bar.resize(10000); bar.resize(0) }",
+    "let bar = ''; for (let i = 0; i < 5000; i++) { bar += 'baz'; bar.charCodeAt(0) }",
+  ]
+  for source in sources {
+    let vm = Vm.new()
+    let _ = vm.start("", source, false)
+    let _ = vm.advance(100_000_000)
+    collect(mut vm)
+    assert vm.heap.live < 500_000
+    vm.close()
+  }
+}
+
 test "survivors are promoted" {
   let vm = Vm.new()
   let _ = vm.start("", "const foo = []; for (let i = 0; i < 500000; i++) foo.push({ i }); foo.reduce((x, y) => x + y.i, 0)", false)

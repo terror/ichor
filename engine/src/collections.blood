@@ -75,6 +75,7 @@ priv fn compact(mut vm: Vm, table: u64) {
     entries.push(old[i * 2 + 1])
   }
   moved.push(entries.len() / 2)
+  vm.heap.forget((old.len() - entries.len()) * 24)
   vm.tables[table].entries = entries
   let iterators = std.mem.take(mut vm.tables[table].iterators)
   iterators.sort()

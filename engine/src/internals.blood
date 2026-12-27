@@ -52,6 +52,7 @@ priv fn internals(mut vm: Vm, call: Call) -> Value fails { Throw } {
       let buffer = argument(vm, call, 0)
       if kind_of(vm, buffer) != .ArrayBuffer { fail type_error(mut vm, "Expected an ArrayBuffer") }
       let id = vm.heap.objects[buffer.id().to_u64()].data
+      vm.heap.forget(vm.buffers[id].bytes.len())
       vm.buffers[id].bytes = []
       vm.buffers[id].detached = true
       close_windows(mut vm)

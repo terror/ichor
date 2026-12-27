@@ -128,6 +128,7 @@ pub fn Heap.flatten(mut heap: Heap, string: Value) {
   }
   let TextBuilder { bytes, units, .. } = move built
   if heap.strings[id].age == 0 { heap.burdened_strings.push(string.id()) }
+  heap.allocated += bytes.len() + units.len() * 2
   heap.strings[id].bytes = bytes
   heap.strings[id].units = units
   heap.strings[id].length = heap.lengths[id]
